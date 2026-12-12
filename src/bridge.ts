@@ -1149,9 +1149,23 @@ export class TelegramBridge {
     } catch (err) {
       this.ctx.logger.warn(`dsh-telegram-channel: catalog via apiProxy failed: ${this.redact(err)}`)
     }
-    const fallback = catalogFromLiveAgents(this.liveAgents(), this.ctx)
-    this.lastCatalog = fallback
-    return fallback
+    try {
+      const fallback = catalogFromLiveAgents(this.liveAgents(), this.ctx)
+      this.lastCatalog = fallback
+      return fallback
+    } catch (err) {
+      // The fallback is the last resort; if it fails too, answer with an empty
+      // catalog instead of letting the exception escape and freeze the bot.
+      this.ctx.logger.warn(`dsh-telegram-channel: catalog fallback failed: ${this.redact(err)}`)
+      const empty: CatalogSnapshot = {
+        workspaces: [],
+        sessionsById: new Map(),
+        archivedIds: new Set(),
+        complete: false,
+      }
+      this.lastCatalog = empty
+      return empty
+    }
   }
 
   /** Chat remembering: any authorized contact may receive notifications. */
@@ -2112,7 +2126,16 @@ export class TelegramBridge {
         }
         for (const update of updates) {
           if (!this.polling) break
-          await this.processUpdate(update)
+          try {
+            await this.processUpdate(update)
+          } catch (err) {
+            // One poisoned update must not block every later message: log it and
+            // keep going. The offset still advances, so Telegram does not redeliver
+            // the same update forever (which used to freeze the whole bot).
+            this.ctx.logger.error(
+              `dsh-telegram-channel: update ${update.update_id} failed: ${this.redact(err)}`,
+            )
+          }
           this.offset = update.update_id + 1
         }
       } catch (err) {

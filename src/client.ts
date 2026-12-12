@@ -94,6 +94,12 @@ export interface TelegramClientOptions {
   pollingTimeoutSec?: number
 }
 
+/**
+ * An error the Bot API itself reported (`ok: false`). Retrying it would be
+ * pointless — the same request would fail the same way.
+ */
+class TelegramApiError extends Error {}
+
 export interface TelegramClientLike {
   getMe(): Promise<TelegramUser>
   /** `getChat` — resolves an id or `@username`; optional so partial mocks still satisfy the type. */
@@ -180,27 +186,39 @@ export class TelegramClient implements TelegramClientLike {
 
   private async call<T>(method: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     const url = `${this.baseUrl}/bot${this.token}/${method}`
-    try {
-      const init: RequestInit = {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+    let lastError: unknown
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const init: RequestInit = {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        }
+        if (body !== undefined) {
+          init.body = JSON.stringify(body)
+        }
+        // A long poll holds the request open for `pollingTimeoutSec`; without the
+        // signal a config reload (or shutdown) would wait for it to return.
+        if (signal !== undefined) init.signal = signal
+        const response = await this.fetchImpl(url, init)
+        const json = (await response.json()) as { ok: boolean; result: T; description?: string }
+        if (!json.ok) {
+          throw new TelegramApiError(json.description ?? 'Telegram API error')
+        }
+        return json.result
+      } catch (err) {
+        lastError = err
+        // A Bot API error (bad token, unknown method) will not fix itself.
+        if (err instanceof TelegramApiError) break
+        // Shutting down or reloading the bridge must not be retried.
+        if (signal?.aborted) break
+        // A transport failure is worth one more try: a reverse proxy that
+        // closes an idle keep-alive connection makes the next request on that
+        // socket fail with ECONNRESET, and undici dials a fresh one on retry.
+        if (attempt < 2) continue
       }
-      if (body !== undefined) {
-        init.body = JSON.stringify(body)
-      }
-      // A long poll holds the request open for `pollingTimeoutSec`; without the
-      // signal a config reload (or shutdown) would wait for it to return.
-      if (signal !== undefined) init.signal = signal
-      const response = await this.fetchImpl(url, init)
-      const json = (await response.json()) as { ok: boolean; result: T; description?: string }
-      if (!json.ok) {
-        throw new Error(json.description ?? 'Telegram API error')
-      }
-      return json.result
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      throw new Error(this.redact(message))
     }
+    const message = lastError instanceof Error ? lastError.message : String(lastError)
+    throw new Error(this.redact(message))
   }
 
   async getMe(): Promise<TelegramUser> {
