@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   catalogFromLiveAgents,
+  loadCatalogFromDisk,
   visibleSessionsForWorkspace,
   workspacesWithVisibleSessions,
   type CatalogSnapshot,
@@ -44,4 +48,56 @@ test('the live-agent fallback never lists a subagent child as a session', () => 
   assert.deepEqual([...catalog.sessionsById.keys()], ['main-1', 'main-2'])
   assert.deepEqual(catalog.workspaces[0]!.sessionIds, ['main-1', 'main-2'])
   assert.equal(catalog.complete, false)
+})
+
+test('the disk catalog stops probing agents once a lookup turns out slow', () => {
+  // Regression: `ctx.agents.get()` is synchronous and can be expensive on a
+  // cold session. One call per session blocked the event loop for minutes and
+  // stalled every Telegram message queued behind it, so a slow probe now
+  // disables the lookup for the rest of the catalog.
+  const home = mkdtempSync(join(tmpdir(), 'dsh-tg-catalog-'))
+  const previousHome = process.env.DSH_HOME
+  try {
+    mkdirSync(join(home, 'storages', 'session_projcache', 'sessions'), { recursive: true })
+    writeFileSync(
+      join(home, 'storages', 'workspace.json'),
+      JSON.stringify({
+        global: { workspaceIds: ['w1'], archivedSessionIds: [] },
+        tables: {
+          workspaces: {
+            w1: { path: '/w', title: 'W', sessionIds: ['s1', 's2', 's3', 's4', 's5', 's6'] },
+          },
+        },
+      }),
+    )
+    process.env.DSH_HOME = home
+
+    let probes = 0
+    const ctx = {
+      agents: {
+        get: () => {
+          probes += 1
+          // Burn 60ms of wall clock, the way a cold-session lookup does.
+          const until = Date.now() + 60
+          while (Date.now() < until) { /* block like a synchronous service call */ }
+          return undefined
+        },
+      },
+    }
+
+    const started = Date.now()
+    const snapshot = loadCatalogFromDisk(ctx as never)
+    const elapsed = Date.now() - started
+
+    assert.ok(snapshot, '磁盘目录应仍然可用')
+    assert.equal(snapshot!.sessionsById.size, 6, '会话应全部列出')
+    assert.equal(snapshot!.workspaces.length, 1)
+    // One slow probe is enough to give up on the cosmetic ▶/▷ marker.
+    assert.equal(probes, 1, '判定单次查询过慢后不应继续探测')
+    assert.ok(elapsed < 2000, `不应长时间阻塞事件循环，实际 ${elapsed}ms`)
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    rmSync(home, { recursive: true, force: true })
+  }
 })
