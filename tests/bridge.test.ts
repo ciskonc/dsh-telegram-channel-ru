@@ -2255,6 +2255,7 @@ test('a subagent session never notifies chats that follow every session', async 
     allowAllUsers: false,
     client: fakeClient(sent),
     sleep: async () => {},
+    completionNoticeDelayMs: 0,
   })
   startTestBridge(bridge)
   // Any authorized message remembers the chat; default scope is "every session".
@@ -2278,6 +2279,53 @@ test('a subagent session never notifies chats that follow every session', async 
     'a normal session still reports completion',
   )
   await bridge.stop()
+})
+
+test('a session that keeps working is announced once, not once per turn', async () => {
+  const sent: SentMessage[] = []
+  const followups: UserMessage[] = []
+  const main = makeAgent('main-agent-debounce', followups)
+  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: { list: () => [main], roots: () => [main], get: () => undefined },
+    on(event: string, handler: typeof listener) {
+      if (event === 'session/event') listener = handler
+      return () => {}
+    },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+    completionNoticeDelayMs: 30,
+  })
+  startTestBridge(bridge)
+  await bridge.processUpdate(messageUpdate(10, 1, '/help', 3))
+  sent.length = 0
+
+  const completions = (): SentMessage[] => sent.filter((message) => message.text.includes('会话已完成'))
+  const session = { id: SessionId('main-agent-debounce'), header: { cwd: '/proj/x' } }
+  try {
+    // Three turns in a row: the bot must not announce three completions.
+    for (let i = 0; i < 3; i++) {
+      listener!(session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+      listener!(session, { type: 'turn/start', data: {} })
+      await new Promise<void>((resolve) => setTimeout(resolve, 5))
+    }
+    assert.equal(completions().length, 0, '一个仍在工作的会话不应逐轮推送完成通知')
+
+    // Once the session stays idle, the announcement goes out — exactly once.
+    listener!(session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    await new Promise<void>((resolve) => setTimeout(resolve, 80))
+    assert.equal(completions().length, 1, '静默期后应只推送一条完成通知')
+  } finally {
+    // The polling loop never ends on its own; without this a failed assertion
+    // would hang the whole test process.
+    await bridge.stop()
+  }
 })
 
 test('a subagent turn end is not announced even when the catalog has not listed it yet', async () => {

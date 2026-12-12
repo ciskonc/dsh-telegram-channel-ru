@@ -14,6 +14,11 @@ export interface TelegramBridgeOptions {
     rendering?: 'rich' | 'html';
     /** Bot API base URL (Cloudflare proxy or the official endpoint). */
     baseUrl?: string;
+    /**
+     * How long a finished session must stay idle before the bot announces it.
+     * Tests set this to 0; production uses the default.
+     */
+    completionNoticeDelayMs?: number;
     /** `getUpdates` offset carried over from the previous bridge instance. */
     offset?: number;
 }
@@ -85,6 +90,18 @@ export declare class TelegramBridge {
      * fallback for an id seen only on disk. Remembered so one look suffices.
      */
     private readonly subagentSessions;
+    /** Session ids already inspected for a subagent marker (diagnostics only). */
+    private readonly probedOrigins;
+    /**
+     * Pending "session completed" announcements, per session. A session that
+     * keeps working produces one turn/end per turn, and announcing each of them
+     * floods the chat; the announcement waits until the session stays idle.
+     */
+    private readonly completionNotices;
+    /** Turn counters per session, used to tell "finished" from "kept working". */
+    private readonly turnCounters;
+    /** Idle window before a finished session is announced. */
+    private readonly completionNoticeDelayMs;
     /** sessionId → накопленные рассуждения текущего шага (уходят спойлером). */
     private readonly reasoningBuffers;
     /** chatId → курсор для листания истории (beforeSeq) и признак «есть ещё». */
@@ -186,6 +203,18 @@ export declare class TelegramBridge {
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;
     private notifyScopeFor;
+    /** Cancel a pending "session completed" announcement — the session kept working. */
+    private cancelCompletionNotice;
+    /**
+     * Announce "session completed" only once the session stays idle.
+     *
+     * A session that runs several turns — or a sweep of subagent sessions —
+     * produces one turn/end per turn, and announcing each of them floods the
+     * chat with the same line. The announcement waits for an idle window; if a
+     * new turn started in the meantime (`starts` moved past `startsAtSchedule`),
+     * the session was not finished after all and nothing is announced.
+     */
+    private scheduleCompletionNotice;
     /** Human name of a session for lifecycle notifications. */
     /**
      * Async label for notifications: when the catalog row has no real title yet
