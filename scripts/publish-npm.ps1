@@ -26,7 +26,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$RepoDir = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+# scripts/ 的父目录就是仓库根（src/）。不要多套一层 Parent。
+$RepoDir = Split-Path $PSScriptRoot -Parent
 $npmCli = Join-Path $env:APPDATA 'npm\node_modules\npm\bin\npm-cli.js'
 $node = 'C:\Program Files\nodejs\node.exe'
 
@@ -36,6 +37,9 @@ if (-not (Test-Path -LiteralPath $npmCli)) {
 if (-not (Test-Path -LiteralPath $node)) {
   $node = (Get-Command node -ErrorAction SilentlyContinue).Source
   if (-not $node) { throw '找不到 node 可执行文件' }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $RepoDir 'package.json'))) {
+  throw "仓库根目录不对（找不到 package.json）：$RepoDir"
 }
 
 Set-Location $RepoDir
@@ -47,8 +51,9 @@ if ($Login) {
   return
 }
 
-$args = @($npmCli, 'publish', '--access', 'public')
-if ($DryRun) { $args = @($npmCli, 'publish', '--dry-run') }
+# 注意：不要用 $args —— 它是 PowerShell 的自动变量，赋值会覆盖脚本实参。
+$npmArgs = @($npmCli, 'publish', '--access', 'public')
+if ($DryRun) { $npmArgs = @($npmCli, 'publish', '--dry-run') }
 
 Write-Host '=== 即将在真实控制台中运行 npm publish ===' -ForegroundColor Cyan
 Write-Host "工作目录：$RepoDir"
@@ -57,12 +62,18 @@ Write-Host ''
 
 # 关键：以 node 直接启动并继承当前控制台，stdin/stdout 才是 TTY。
 # 不能用 `npm publish *> file` 或 `| Tee-Object`，那会让 npm 失去 TTY。
-& $node @args
+& $node @npmArgs
 $code = $LASTEXITCODE
 
 if ($code -eq 0) {
   Write-Host ''
-  Write-Host "发布成功：$(& $node $npmCli view (Get-Content package.json -Raw | ConvertFrom-Json).name version)" -ForegroundColor Green
+  if ($DryRun) {
+    Write-Host 'DryRun 通过（**未**真正发布，registry 上还没有这个包）。' -ForegroundColor Green
+    Write-Host '去掉 -DryRun 再跑一次即正式发布：.\scripts\publish-npm.ps1' -ForegroundColor DarkGray
+  } else {
+    $pkgName = (Get-Content (Join-Path $RepoDir 'package.json') -Raw | ConvertFrom-Json).name
+    Write-Host "发布成功：$(& $node $npmCli view $pkgName version)" -ForegroundColor Green
+  }
 } else {
   Write-Host ''
   Write-Host "发布失败（退出码 $code）。常见原因：" -ForegroundColor Red
