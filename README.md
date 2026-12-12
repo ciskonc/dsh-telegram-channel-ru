@@ -128,8 +128,7 @@
 - **建议按「单用户 + 仅绑定回环 + 不进群」的方式使用。** 机器人不区分用户的
   会话访问权；多用户共用、或把 DSH 端口暴露到局域网/反向代理时，存在跨用户
   读取会话与信息泄露的风险。
-- **npm 首包尚未上传**（2026-12-12，发布账号被平台安全策略暂时限制）——当前请用
-  「从 GitHub 安装」一节的方式；账号恢复后 npm 包会补发。
+- **npm 首包尚未上传**（2026-12-12）—— 发布账号启用了安全密钥 2FA，手上的自动化令牌无发布新包的权限（**账号本身正常**）；补发后即可用。当前请用「从 GitHub 安装」一节的方式。
 - 机器人**不会拒绝群聊**：白名单用户在群里发言会让会话内容发进整个群。
 - 一条处理失败的 Telegram 更新可能卡住后续所有消息（机器人"假死"）。
 - `settings/info` 路由未做鉴权。
@@ -161,8 +160,7 @@ curl -fsSL https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/mai
 
 npm 包名已预留为 [`dsh-telegram-channel-zh`](https://www.npmjs.com/package/dsh-telegram-channel-zh)。
 
-> **当前 npm 首包尚未上传**（2026-12-12）：发布所用的 npm 账号被平台的安全策略
-> 暂时限制，账号恢复后即会补发。在此之前请用上面的 GitHub 方式安装。
+> **当前 npm 首包尚未上传**（2026-12-12）：发布所用的 npm 账号启用了安全密钥 2FA，手上的自动化令牌无发布新包的权限，账号本身正常。首包补发后即可用。在此之前请用上面的 GitHub 方式安装。
 
 ```bash
 dsh plugin --profile web add dsh-telegram-channel-zh
