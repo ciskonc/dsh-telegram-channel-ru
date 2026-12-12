@@ -1,29 +1,29 @@
-# dsh-telegram-channel-ru
+# dsh-telegram-channel-zh
 
-> **[hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
-> 的俄语克隆版，并带有大量增强。** 以 `0.3.5`（提交 `7af6cef`）为基础，加入：
-> 全俄语界面、在会话选择菜单中隐藏归档会话、按钮上显示会话名称、通过 DSH 0.2
-> 宿主服务读取会话目录（原版在这里等待远程 `apiProxy`），以及俄语机器人资料卡。
-> 上游仓库：<https://github.com/danilinao/dsh-telegram-channel-ru>。具体改了什么、
-> 如何与原版同步，见 [UPSTREAM.md](UPSTREAM.md)。
+> **DeepSeek Harness 的 Telegram 遥控器——简体中文版。**
 >
-> **包名与仓库名均为 `dsh-telegram-channel-ru`**（后缀 `-ru` 让俄语分支与原版在
-> 同一命名空间中区分开；npm 上该包自 0.8.1 起提供）。插件在 DSH 配置文件中的
-> `id` 同样是 `dsh-telegram-channel-ru`。旧地址 `danilinao/dsh-telegram-channel`
-> 仍然有效——GitHub 会将其重定向到新名称。
-
-**DeepSeek Harness** 的 Telegram 遥控器：手机接入电脑上正在进行的会话并继续
-它——**同一个对话，两端参与**。电脑始终是唯一事实来源：插件不启动第二个
-agent，也不复制上下文，而是直接操作 Web 界面里已打开的那批会话。插件运行在
-`dsh web` 进程内部，以 `link:` 形式接入配置文件。
+> 手机接入电脑上正在进行的会话并继续它——**同一个对话，两端参与**。电脑始终是
+> 唯一事实来源：插件不启动第二个 agent，也不复制上下文，而是直接操作 Web 界面里
+> 已打开的那批会话。插件运行在 `dsh web` 进程内部。
+>
+> - **npm 包**：`dsh-telegram-channel-zh` ｜ **插件 id**：`dsh-telegram-channel-zh`
+> - **仓库**：<https://github.com/ciskonc/dsh-telegram-channel-ru>
+> - **界面语言**：简体中文（ru / en 保留为回退）
+>
+> 本项目源自 [hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
+> （MIT），并融合俄语分支
+> [danilinao/dsh-telegram-channel-ru](https://github.com/danilinao/dsh-telegram-channel-ru)
+> 的功能增强。与上游的逐项差异见 [UPSTREAM.md](UPSTREAM.md)。
 
 ## 目录
 
 - [功能一览](#功能一览)
 - [环境要求](#环境要求)
-- [关于本 fork](#关于本-fork)
+- [与其他版本的关系](#与其他版本的关系)
 - [安装](#安装)
   - [一键安装脚本](#一键安装脚本)
+  - [从 npm 安装](#从-npm-安装)
+  - [从仓库安装（开发）](#从仓库安装开发)
   - [配置](#配置)
 - [在 Web 界面中设置](#在-web-界面中设置)
 - [命令](#命令)
@@ -36,13 +36,13 @@ agent，也不复制上下文，而是直接操作 Web 界面里已打开的那�
 
 - **Web 界面设置：「设置」中的「Telegram」标签页。** 令牌、用户列表、访问控制
   与消息格式——与 cost-meter、plugin-market 一致，无需重启 `dsh`，也无需手工
-  编辑 YAML。同一表单也能从插件卡片打开（**Plugins → dsh-telegram-channel-ru**）。
+  编辑 YAML。同一表单也能从插件卡片打开（**Plugins → dsh-telegram-channel-zh**）。
   白名单支持多人，可按 `@username` 或数字 id 添加。
 - **接入进行中的会话。** `/sessions` → 工作区 → 会话 → 绑定。此后你在 Telegram
   里写的所有内容都会进入同一会话；回答与工具调用在电脑上同样可见。
-- **俄语界面。** 命令、机器人菜单、选择器、`/status`、`/compact`、通知与机器人
-  资料卡——均为俄语；资料卡通过 `setMyDescription` /
-  `setMyShortDescription` 设置。
+- **简体中文界面。** 命令、机器人菜单、选择器、`/status`、`/compact`、通知与机器人
+  资料卡——均为中文；资料卡通过 `setMyDescription` /
+  `setMyShortDescription` 设置。设置页支持 ru / en / zh 三语，跟随宿主界面语言。
 - **归档会话已隐藏。** 菜单只显示存活的会话：同时匹配两种 id 写法
   （`session-<uuid>` 与 `<uuid>`），遵循逐条目的 `archived` / `archivedAt`
   投影标志，并合并宿主的 `archivedSessionIds` 列表。没有存活会话的工作区也会
@@ -101,52 +101,66 @@ agent，也不复制上下文，而是直接操作 Web 界面里已打开的那�
   HTTPS 客户端（支持环境变量代理）。
 - 不需要 Python，也不需要额外服务。
 
-## 关于本 fork
+## 与其他版本的关系
 
-本副本来自
-[ciskonc/dsh-telegram-channel-ru](https://github.com/ciskonc/dsh-telegram-channel-ru)
-（fork 自 [danilinao/dsh-telegram-channel-ru](https://github.com/danilinao/dsh-telegram-channel-ru)）。以下与上游的不一致**保留原样**（本仓库只做中文文档翻译，不改代码与配置）：
+本仓库是 **DeepSeek Harness Telegram 遥控器的简体中文版**，独立发布，npm 包名
+`dsh-telegram-channel-zh`。
 
-- 上游 `package.json` 的 `repository` / `bugs` / `homepage` 仍指向上游
-  `danilinao` 仓库；
-- `scripts/install.ps1`、`scripts/install.sh`、`scripts/manage.ps1` 的默认安装
-  源仍指向原版 `hi-wenw/dsh-telegram-channel`。
+| 版本 | npm 包 | 界面 | 说明 |
+|---|---|---|---|
+| **本项目** | `dsh-telegram-channel-zh` | 中文（ru/en 回退） | 你正在看的这个 |
+| 俄语分支 | `dsh-telegram-channel-ru` | 俄语 | 功能基础来自这里（作者 Alexey Danilin） |
+| 原版 | `dsh-telegram-channel` | 英文 | [hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)，本项目的源头 |
 
-因此用一键安装脚本装本 fork 时需要覆盖安装源（`install.ps1` / `manage.ps1`
-用 `-Source` 参数，`install.sh` 用环境变量 `DSH_TELEGRAM_SOURCE`），或者直接
-手工安装：
+三者同源于 MIT 许可的 hi-wenw 原版，作者版权声明保留在 [LICENSE](LICENSE)。
+本项目相对俄语分支的增量：**全部界面文案中文化**、包名与插件 id 统一、
+安装脚本默认源修正、README 去除俄英双份重复。
 
-```bash
-dsh plugin --profile web add github:ciskonc/dsh-telegram-channel-ru
-```
+> **仓库名带 `-ru`、包名带 `-zh`**：仓库是俄语分支 fork 时的名字，为避免与
+> 上游包在 npm 命名空间冲突，改用 `-zh` 作包名。**仓库地址用 `-ru`，npm 包名
+> 用 `-zh`**，两者不可混用。
+
+### 已知限制（请先读）
+
+本版本完成了中文化与发布链路改造，但**尚未修复上游的功能缺陷**。使用前请注意：
+
+- **建议按「单用户 + 仅绑定回环 + 不进群」的方式使用。** 机器人不区分用户的
+  会话访问权；多用户共用、或把 DSH 端口暴露到局域网/反向代理时，存在跨用户
+  读取会话与信息泄露的风险。
+- 机器人**不会拒绝群聊**：白名单用户在群里发言会让会话内容发进整个群。
+- 一条处理失败的 Telegram 更新可能卡住后续所有消息（机器人"假死"）。
+- `settings/info` 路由未做鉴权。
+
+完整的缺陷清单、严重级别与修复建议见项目审查报告。
 
 ## 安装
 
 ### 一键安装脚本
 
 仓库自带安装脚本（Windows：`scripts/install.ps1`；Linux/macOS：
-`scripts/install.sh`）。注意脚本默认源指向**原版**，安装本 fork 需覆盖源
-（见[关于本 fork](#关于本-fork)）：
+`scripts/install.sh`），**默认安装源就是本仓库**：
 
 ```powershell
-# Windows：下载后带 -Source 执行
+# Windows：下载后直接执行
 irm https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/main/scripts/install.ps1 -OutFile install.ps1
-.\install.ps1 -Source 'github:ciskonc/dsh-telegram-channel-ru'
+.\install.ps1
 ```
 
 ```bash
-# Linux / macOS：用 DSH_TELEGRAM_SOURCE 指向本 fork
-curl -fsSL https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/main/scripts/install.sh \
-  | DSH_TELEGRAM_SOURCE=github:ciskonc/dsh-telegram-channel-ru bash
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/main/scripts/install.sh | bash
 ```
+
+脚本默认安装 `github:ciskonc/dsh-telegram-channel-ru`；用 `-Source`（PowerShell）
+或 `DSH_TELEGRAM_SOURCE`（shell）可覆盖。
 
 ### 从 npm 安装
 
 npm 包
-[`dsh-telegram-channel-ru`](https://www.npmjs.com/package/dsh-telegram-channel-ru)：
+[`dsh-telegram-channel-zh`](https://www.npmjs.com/package/dsh-telegram-channel-zh)：
 
 ```bash
-dsh plugin --profile web add dsh-telegram-channel-ru
+dsh plugin --profile web add dsh-telegram-channel-zh
 systemctl restart dsh           # 插件仅在启动时挂载
 ```
 
@@ -155,8 +169,8 @@ systemctl restart dsh           # 插件仅在启动时挂载
 插件以 `link:` 接入，直接从项目目录运行：
 
 ```bash
-git clone https://github.com/danilinao/dsh-telegram-channel-ru
-dsh plugin --profile web add link:$PWD/dsh-telegram-channel
+git clone https://github.com/ciskonc/dsh-telegram-channel-ru.git
+dsh plugin --profile web add link:$PWD/dsh-telegram-channel-ru
 systemctl restart dsh
 ```
 
@@ -167,23 +181,22 @@ systemctl restart dsh
 ### 配置
 
 配置是 `~/.dsh/profiles/web/cordis.patch.yml` 中的一行
-`- id: dsh-telegram-channel-ru`（必须是按 `id` 定位的覆写行，而不是
+`- id: dsh-telegram-channel-zh`（必须是按 `id` 定位的覆写行，而不是
 `insert`：`id` 已由插件 bundle 插入，重复插入会被加载器拒绝）：
 
 ```yaml
-- id: dsh-telegram-channel-ru
-  name: dsh-telegram-channel-ru
+- id: dsh-telegram-channel-zh
+  name: dsh-telegram-channel-zh
   config:
     token: "<@BotFather 发给你的令牌>"
     allowedUserIds: [<你在 @userinfobot 查到的数字 id>]
 ```
 
-> **从 0.8.0 迁移到 0.8.1。** 包已更名为 `dsh-telegram-channel-ru`，插件在
-> 配置文件中的 `id` 也随之改变：旧行 `- id: dsh-telegram-channel` 与包名不再
-> 一致，配置（令牌与白名单）将不会生效。步骤：在 `cordis.patch.yml` 中加入
-> 带新 `id`（及 `name: dsh-telegram-channel-ru`）的行、`config` 保持原值，然后
-> 删除旧行并执行 `dsh plugin --profile web remove dsh-telegram-channel`；之后
-> 重启。
+> **从 `dsh-telegram-channel-ru` 迁移到 `dsh-telegram-channel-zh`。**
+> 包名与插件 id 都变了：旧行 `- id: dsh-telegram-channel-ru` 与新包名不再一致，
+> 配置（令牌与白名单）将不会生效。步骤：在 `cordis.patch.yml` 中加入带新 `id`
+> （及 `name: dsh-telegram-channel-zh`）的行、`config` 保持原值，然后删除旧行并
+> 执行 `dsh plugin --profile web remove dsh-telegram-channel-ru`；之后重启。
 
 | 键 | 环境变量 | 含义 |
 |---|---|---|
@@ -202,8 +215,8 @@ systemctl restart dsh
 
 以前在 `cordis.patch.yml` 里手工编辑的内容，现在都能在 GUI 中完成——
 **设置 → Telegram**（与「费用」「Plugins」并列的标签页）：表单以插件 `id`
-注册到 `settings.section` 槽位，标签标题取自 locale（`ru`/`en`）并跟随当前
-语言。同一表单仍可从插件卡片打开（**Plugins → dsh-telegram-channel-ru**）：
+注册到 `settings.section` 槽位，标签标题取自 locale（`zh`/`ru`/`en`）并跟随当前
+语言。同一表单仍可从插件卡片打开（**Plugins → dsh-telegram-channel-zh**）：
 两处入口是同一个组件、同一个 `configForms` 作用域，设置不会分叉。
 
 - **机器人令牌**——「只写」字段：DSH 不会把密钥发给浏览器
@@ -224,13 +237,13 @@ systemctl restart dsh
 同样内容在 `cordis.patch.yml` 里的样子（页面写入的正是它）：
 
 ```yaml
-- id: dsh-telegram-channel-ru
-  name: dsh-telegram-channel-ru
+- id: dsh-telegram-channel-zh
+  name: dsh-telegram-channel-zh
   config:
     token: "<令牌>"
     users:
       - id: 333041652
-        name: Алексей
+        name: 张三
         enabled: true
       - id: 777000888
         enabled: false
@@ -247,7 +260,7 @@ systemctl restart dsh
 > 请精确地逐人添加，并保持 `allowAllUsers` 关闭。
 
 页面只从宿主读取非密钥信息（`getMe`，以及来自 `getChat` 的名称），经由
-`/plugins/dsh-telegram-channel-ru/settings/` 下的两个路由（`info` 与
+`/plugins/dsh-telegram-channel-zh/settings/` 下的两个路由（`info` 与
 `resolve`）；令牌不会经过它们。需要 DSH 0.2.x：0.1.x 的 Plugins 没有表单，
 该分区不会出现。
 
@@ -326,7 +339,7 @@ sessionId, mode: 'queue', content })` 发送，content 部件与 Web 界面相�
 签发豁免（见 [BUILD.md](BUILD.md)）：
 
 ```bash
-dsh plugin --profile web allow-version dsh-telegram-channel-ru@<version> \
+dsh plugin --profile web allow-version dsh-telegram-channel-zh@<version> \
   --dsh-version <dsh version> --accept-risk
 ```
 
@@ -346,10 +359,12 @@ dsh plugin --profile web allow-version dsh-telegram-channel-ru@<version> \
 
 ## 出处与许可
 
-[hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
-的克隆版（MIT，基础提交 `7af6cef`）。提交历史完整保留：既看得到原作者，也能
-看到叠加在其上的本分支改动。如何与原版同步、如何发布，见
-[UPSTREAM.md](UPSTREAM.md)。
+本项目源自 [hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
+（MIT，基础提交 `7af6cef`），并融合俄语分支
+[danilinao/dsh-telegram-channel-ru](https://github.com/danilinao/dsh-telegram-channel-ru)
+的功能增强。提交历史完整保留：既看得到原作者，也能看到叠加在其上的本分支改动。
+如何与原版同步、如何发布，见 [UPSTREAM.md](UPSTREAM.md) 与
+[发布与维护笔记](docs/PROJECT-NOTES.md)。
 
 DSH 经 `main: lib/index.js` 运行本包，因此 `lib/` 是实际执行的构建产物，
 `src/` 是必须与之保持同步的 TypeScript 源码。

@@ -1,85 +1,117 @@
-# tg-bot-dsh 项目笔记
+# 发布与维护笔记
 
-DeepSeek Harness Telegram 机器人的开发项目——`dsh-telegram-channel` 的
-分支。
+> 本文件记录**本仓库**的发布链路与维护现状。
+> 历史沿革见 [UPSTREAM.md](../UPSTREAM.md)；开发规则见 [AGENTS.md](../AGENTS.md)。
 
-- 插件代码：`/home/alexey/projects/tg-bot-dsh`（本目录，git 仓库）
-- 发布位置：<https://github.com/danilinao/dsh-telegram-channel-ru>
-- 在 DSH 中的接入：`web` 配置文件，依赖
-  `github:danilinao/dsh-telegram-channel-ru`（从 GitHub 在线安装），
-  `~/.dsh/profiles/web/cordis.patch.yml` 中的行 `- id: dsh-telegram-channel`
+---
 
-项目记忆（架构、踩坑、决策）：
-`/home/alexey/agent-memory/projects/tg-bot-dsh/` —— `MEMORY.md`、
-`state.md`、`NOW.md`。
+## 一、身份
 
-## 2026-10-21 搬迁
+| 项 | 值 |
+|----|-----|
+| npm 包 / 插件 id | `dsh-telegram-channel-zh` |
+| 版本 | 0.14.0 |
+| GitHub 仓库 | <https://github.com/ciskonc/dsh-telegram-channel-ru> |
+| npm 包页面 | <https://www.npmjs.com/package/dsh-telegram-channel-zh> |
+| 许可证 | MIT（上游版权声明保留在 [LICENSE](../LICENSE) 末尾） |
+| 上游 | [hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)（MIT） |
+| 融合来源 | [danilinao/dsh-telegram-channel-ru](https://github.com/danilinao/dsh-telegram-channel-ru)（俄语分支，MIT） |
 
-此前代码位于 `/home/alexey/dsh-plugins/dsh-telegram-channel`。整个项目目录
-（连同 `.git`、`lib/`、`tests/`、`node_modules/`）已搬入新位置，原处留下
-符号链接：
+> **仓库名带 `-ru`、包名带 `-zh`**，这是历史遗留：仓库是俄语分支 fork 时的名字，为避免与上游包混淆改用 `-zh` 作包名。**仓库地址用 `-ru`，npm 包名用 `-zh`**，两者不可混用。
 
-```bash
-/home/alexey/dsh-plugins/dsh-telegram-channel -> /home/alexey/projects/tg-bot-dsh
-```
+---
 
-符号链接是为了不必修改 DSH 配置文件：
-`~/.dsh/profiles/web/package.json` 中的依赖写的是
-`link:/home/alexey/dsh-plugins/dsh-telegram-channel`，Node/pnpm 经符号链接
-解析到新目录。搬迁后的验证：
+## 二、本地开发环境
 
-```bash
-readlink -f ~/.dsh/profiles/web/node_modules/dsh-telegram-channel
-# → /home/alexey/projects/tg-bot-dsh
-```
+- 代码副本：本仓库的 git 工作副本，`src/` 为事实来源，`lib/` 为构建产物
+- 依赖：`npm install`（peer 依赖 `@deepseek-ai/dsh-*` 为 alpha 系列，与 DSH 0.2.x 兼容，**实测通过**）
+- 门禁：`npm run check`（typecheck → build → test → test:lib）
+- 浏览器测试：`npm run test:browser`，**Windows 上必须先设 `CHROME_PATH`** 指向 chromium 可执行文件，否则会静默跳过
 
-如果将来要移除符号链接——先把配置文件 `package.json` 中的 `link:` 改写为
-`/home/alexey/projects/tg-bot-dsh` 并重装（在 `~/.dsh/profiles/web` 执行
-`pnpm install`），否则插件无法挂载，Web 将失去遥控器。
+---
 
-## 在线安装（2026-10-21 晚）
+## 三、发布链路
 
-插件从 `link:` 切换为**从 GitHub** 安装：
+### 3.1 GitHub
 
 ```bash
-dsh plugin --profile web remove dsh-telegram-channel
-dsh plugin --profile web add github:danilinao/dsh-telegram-channel-ru
+./PUBLISH.sh --dry-run     # 先看要推什么
+./PUBLISH.sh               # 推送当前分支 + 标签到 origin
 ```
 
-pnpm 自己把 `link:` 替换为 `github:`（一条 `add` 命令即可），配置文件中
-现在是 `"dsh-telegram-channel": "github:danilinao/dsh-telegram-channel-ru"`，
-安装的副本是 `main` 分支的 `0.8.0`（连同构建好的 `lib/`）。
-`cordis.patch.yml` 中的令牌配置行未动：`id` 覆写与包的来源彼此独立。
+令牌取自 `~/.dsh/.credentials.yaml` 的 `refs.GITHUB_TOKEN`，经 `GIT_ASKPASS` 传递，不落在命令行、shell 历史与 `.git/config`。需要对该仓库有写权限：fine-grained 令牌需 Contents: read/write，经典令牌需 repo scope。
 
-这带来什么变化：
+### 3.2 npm（主通道：CI + Trusted Publishing）
 
-- 对本目录的修改**不再**自动进入机器人——安装的是 git 副本。开发时改回
-  `link:`：`dsh plugin --profile web add
-  link:/home/alexey/projects/tg-bot-dsh`（旧符号链接
-  `/home/alexey/dsh-plugins/dsh-telegram-channel` 已不需要，但仍保留）；
-- 更新：推送后执行 `dsh plugin --profile web add
-  github:danilinao/dsh-telegram-channel-ru`（或固定到标签/提交：
-  `github:danilinao/dsh-telegram-channel-ru#v0.9.0`）；
-- 任何依赖变更之后都需要重启 `dsh`——插件在启动时挂载。
+推标签 `v*` 即触发 `.github/workflows/publish.yml`：
 
-## 插件市场（plugin-market）
+```
+checkout → setup-node → npm ci → npm run check → 版本/注册表检查 → tag 与 package.json 版本一致性校验 → npm publish --provenance --access public
+```
 
-`dshmarket` 展示的目录是
-[awesome-dsh-plugin/awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
-的列表（6254 条记录，`https://awesome-dsh-plugin.com/plugins.json`）。添加
-自己的条目只需经 PR 在 `data/plugins/<owner>__<repo>.yml` 放一个 YAML
-文件；模板见 `docs/market/danilinao__dsh-telegram-channel.yml`。
+- 无需任何长期令牌：npm 信任本仓库的这个 workflow，通过 OIDC 换取短时效令牌
+- 已发布过的版本会跳过 publish（幂等）
+- 带 `--provenance`，证明可回溯到本仓库的这次构建
 
-目录的要求（来自 `contributing.md`）：
+> ⚠️ **Trusted Publisher 只能为「已存在」的包配置。** 首次发布 `dsh-telegram-channel-zh` 必须先手动发一次：
+>
+> ```bash
+> npm publish --provenance --access public
+> ```
+>
+> 之后到 <https://www.npmjs.com/package/dsh-telegram-channel-zh/access> 配置 trusted publisher（仓库 `ciskonc/dsh-telegram-channel-ru` + workflow 文件名 `publish.yml`），此后推标签即可自动发布。
+>
+> 若 npm 账号对 granular token 的权限返回 403，可用 `npm trust github` 或在包页面配置。
 
-- `package.json` 中声明了 `dsh.bundle` —— 我们有（`cordis.patch.yml`）；
-- 仓库存在超过 1 天，有真实代码与持续维护；
-- 仓库带 GitHub-topic `dsh-plugin`；
-- 类别取自列表 —— 我们是 `remote`；
-- 描述为切题的一行文字，不搞营销。
+### 3.3 npm（备用通道：本地令牌）
 
-PR 需要对他人仓库的访问权限（fork/PR）：存放在
-`~/.dsh/.credentials.yaml`（`refs.GITHUB_TOKEN`）的 fine-grained 令牌只对
-`danilinao/dsh-telegram-channel-ru` 授权——fork、topics、PR 它都开不了
-（实测：`403 Resource not accessible by personal access token`）。需要带
-`public_repo` 的令牌（classic）或手动发 PR。
+```bash
+./PUBLISH-npm.sh --dry-run   # 只看发布成分
+./PUBLISH-npm.sh             # 实际发布
+```
+
+令牌取自 `~/.dsh/.credentials.yaml` 的 `refs.NPM_TOKEN`，写入临时 npmrc（0600，退出时清理）。
+
+### 3.4 版本与发版纪律
+
+- **只对重大变更发版**：新功能、模型行为变化、大型重构。小改动直接提交到 `main`。
+- 顺序：`npm run check` → `npm version <major|minor|patch> --no-git-tag-version` → 写 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z` → `git push origin main --tags` → GitHub Release（描述取自 CHANGELOG）
+
+---
+
+## 四、插件市场清单
+
+`docs/market/ciskonc__dsh-telegram-channel-zh.yml` 是向社区目录提 PR 用的 YAML 草稿，需放到对方仓库的 `data/plugins/<owner>__<repo>.yml` 位置。
+
+- **不是** DSH 内置 plugin-market 的清单格式
+- `name` 字段必须等于 **npm 包名** `dsh-telegram-channel-zh`
+- `url` 指向 GitHub 仓库 `ciskonc/dsh-telegram-channel-ru`
+- 描述的 `en` / `zh` 两个语种都要填
+
+---
+
+## 五、当前维护状态
+
+### 已完成（0.14.0）
+
+- 全部界面文案译为简体中文（Telegram 侧 344 行 + 客户端 `zh` 字典 54 键），保留 ru / en 作为回退
+- 全部 Markdown 文档中文化；README 去掉俄英双份重复（540 → 357 行）并补目录
+- 121 处测试断言同步为中文
+- 包名 / 插件 id / 路由统一为 `dsh-telegram-channel-zh`
+- 修复安装脚本默认源指向错误插件的问题
+- 修复 Windows 上的行尾断言失败（`\n` → `\r?\n`）
+
+### 待办
+
+- [ ] 修长轮询毒丸（一条失败更新卡死后续全部消息）
+- [ ] 给 `settings/info` 加同源校验，裁剪返回体
+- [ ] 通知回调加 sessionId 归属校验，默认 `notifyScope` 改为 `bound`
+- [ ] 拒绝非私聊（`chat.type !== 'private'`）
+- [ ] `/newproject` 加路径约束与二次确认
+- [ ] `npm run clean` 改跨平台写法
+- [ ] 仓库加 `.gitattributes`（`* text=auto eol=lf`）
+- [ ] 为 `catalog.ts` / `status.ts` / `models.ts` 补单元测试
+- [ ] CI 增加 `pull_request` 触发
+- [ ] 拆分 `bridge.ts`（3879 行，见审查报告的路线图）
+
+完整的缺陷清单与严重级别见项目审查报告。

@@ -60,8 +60,8 @@ UMD 构建）在 `google-chrome --headless` 中渲染 `client/client.js`，并�
 
 无 Chrome 时的浏览器端检查：`tests/client-bundle.test.ts` 通过假的
 `window.__ModuleLoader__` 加载 `client/client.js`，验证 bundle 以包名注册、
-表单放入 `plugins.bundle.config` 槽位（键为 `dsh-telegram-channel-ru`）、
-设置取自 `ctx.configForms.get('dsh-telegram-channel-ru')`。
+表单放入 `plugins.bundle.config` 槽位（键为 `dsh-telegram-channel-zh`）、
+设置取自 `ctx.configForms.get('dsh-telegram-channel-zh')`。
 
 测试既不需要机器人也不需要网络：Telegram 客户端是 mock 的，目录通过
 `DSH_HOME`（否则宿主的真实会话会泄入测试）与 `DSH_TELEGRAM_BINDINGS_FILE`
@@ -91,7 +91,7 @@ systemctl restart dsh          # 插件仅在启动时挂载
 从 npm 安装：
 
 ```bash
-dsh plugin --profile web add dsh-telegram-channel-ru
+dsh plugin --profile web add dsh-telegram-channel-zh
 ```
 
 配置是 `~/.dsh/profiles/web/cordis.patch.yml` 中按 `id` 定位的覆写行（令牌、
@@ -106,7 +106,7 @@ DSH 会把 peer 依赖 `@deepseek-ai/dsh*` 与运行时版本比对。自 0.8.0 
 要么签发豁免：
 
 ```bash
-dsh plugin --profile web allow-version dsh-telegram-channel-ru@<version> \
+dsh plugin --profile web allow-version dsh-telegram-channel-zh@<version> \
   --dsh-version <dsh version> --accept-risk
 ```
 
@@ -129,7 +129,7 @@ GitHub Release 针对**大型**改动发布：标题是版本号，描述取自
 
 ### npm：从 GitHub Actions 发布（主要路径）
 
-包为 `dsh-telegram-channel-ru`（所有者 `lex1133`）。发布由
+包为 `dsh-telegram-channel-zh`（所有者 `lex1133`）。发布由
 [`.github/workflows/publish.yml`](.github/workflows/publish.yml) 以
 **Trusted Publishing**（OIDC）完成：`package.json` 里没有令牌，仓库设置里
 没有密钥——npm 因对该仓库特定 workflow 的信任而发放短效令牌（`npm trust
@@ -147,7 +147,7 @@ GitHub Actions`；版本约一分半钟后公开
 available`——这是正常现象，不要重复发布）。
 
 信任绑定在「仓库 + workflow 文件」这对组合上——
-`danilinao/dsh-telegram-channel-ru` + `publish.yml`。**重命名仓库或 workflow
+`ciskonc/dsh-telegram-channel-ru` + `publish.yml`。**重命名仓库或 workflow
 文件会破坏发布：** OIDC 声明不再与已配置的信任匹配。此时执行
 `npm trust revoke` 后重新 `npm trust github`（或在包页面上修改）。把包迁入
 组织时同理。
@@ -159,8 +159,8 @@ workflow 是幂等的：若 `package.json` 中的版本已在注册表中，发�
 403，所以脚本里的 `trust list` 经常读不到）：
 
 ```bash
-npm trust list dsh-telegram-channel-ru       # 查看当前配置
-npm trust revoke dsh-telegram-channel-ru --id=<id>
+npm trust list dsh-telegram-channel-zh       # 查看当前配置
+npm trust revoke dsh-telegram-channel-zh --id=<id>
 ```
 
 另一个令牌相关的坑：**向 `.github/workflows/*` 推送改动要求 `workflow`
@@ -171,7 +171,7 @@ or update workflow .github/workflows/publish.yml without workflow scope`——
 
 修改信任需要 2FA 和 npm 会话（可绕过 2FA 的 granular 令牌不能用于
 `npm trust`）——这一步由账号所有者在
-<https://www.npmjs.com/package/dsh-telegram-channel-ru/access> 上完成。
+<https://www.npmjs.com/package/dsh-telegram-channel-zh/access> 上完成。
 
 ### npm：本地发布（备用路径）
 
@@ -191,7 +191,7 @@ CI。
   而是在注册表里创建占位版本 `0.0.0-stage`（「Temporary Holding
   Version」），真实版本则保留到 2FA 确认。此时 `npm stage list` 可能显示为
   空——更可靠的是查看已授权的 packument：
-  `curl -H "Authorization: Bearer $NPM_TOKEN" https://registry.npmjs.org/dsh-telegram-channel-ru`
+  `curl -H "Authorization: Bearer $NPM_TOKEN" https://registry.npmjs.org/dsh-telegram-channel-zh`
   ——其中既能看到占位版本，也能看到等待中的版本（`dist-tags.latest`）。
 - **重复提交同一版本。** `npm publish` 不会发送已存在的版本：
   `You cannot publish over the previously published versions: X.Y.Z`——
@@ -205,10 +205,10 @@ CI。
 发布后的检查：
 
 ```bash
-curl -s https://registry.npmjs.org/dsh-telegram-channel-ru | python3 -c \
+curl -s https://registry.npmjs.org/dsh-telegram-channel-zh | python3 -c \
   "import json,sys;d=json.load(sys.stdin);print(d['dist-tags'],list(d['versions']))"
-cd /tmp && npm i dsh-telegram-channel-ru@<version> && node -p \
-  "require('/tmp/node_modules/dsh-telegram-channel-ru/package.json').version"
+cd /tmp && npm i dsh-telegram-channel-zh@<version> && node -p \
+  "require('/tmp/node_modules/dsh-telegram-channel-zh/package.json').version"
 ```
 
 ## English (short)

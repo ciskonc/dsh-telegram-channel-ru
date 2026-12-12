@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import Schema from '@deepseek-ai/schemastery';
 import { type RawTelegramChannelConfig, type TelegramChannelConfig } from './config.js';
 import { type TelegramClientLike } from './client.js';
-export declare const name = "dsh-telegram-channel-ru";
+export declare const name = "dsh-telegram-channel-zh";
 /** agents: followup; apiProxy and userQuestions are optional runtime services. */
 export declare const inject: string[];
 /**

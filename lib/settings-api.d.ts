@@ -14,9 +14,9 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 /** Where the settings page asks for bot identity, allowlist and known people. */
-export declare const SETTINGS_INFO_PATH = "/plugins/dsh-telegram-channel-ru/settings/info";
+export declare const SETTINGS_INFO_PATH = "/plugins/dsh-telegram-channel-zh/settings/info";
 /** Where the settings page resolves `@username` → numeric id when adding a person. */
-export declare const SETTINGS_RESOLVE_PATH = "/plugins/dsh-telegram-channel-ru/settings/resolve";
+export declare const SETTINGS_RESOLVE_PATH = "/plugins/dsh-telegram-channel-zh/settings/resolve";
 /** What the info route returns. */
 export interface SettingsInfo {
     ok: true;

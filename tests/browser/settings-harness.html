@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>dsh-telegram-channel-ru — settings page harness</title>
+<title>dsh-telegram-channel-zh — settings page harness</title>
 <style>
   body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; max-width: 760px; color: #222; }
   #root { border: 1px solid #ddd; border-radius: 8px; padding: 16px; }
@@ -158,16 +158,16 @@ window.onerror = (message, source, line, column, error) => {
   })
   plugin.apply(ctx)
 
-  check('bundle registered under the package name', entry.id === 'dsh-telegram-channel-ru', entry.id)
+  check('bundle registered under the package name', entry.id === 'dsh-telegram-channel-zh', entry.id)
   const bySlot = (name) => registrations.find((item) => item.entry.name === name)
   const section = bySlot('settings.section')
   check(
     'form registered into plugins.bundle.config',
-    !!bySlot('plugins.bundle.config') && bySlot('plugins.bundle.config').entry.key === 'dsh-telegram-channel-ru',
+    !!bySlot('plugins.bundle.config') && bySlot('plugins.bundle.config').entry.key === 'dsh-telegram-channel-zh',
   )
   check(
     'settings tab registered as a settings.section entry',
-    !!section && section.entry.id === 'dsh-telegram-channel-ru' && typeof section.entry.order === 'number',
+    !!section && section.entry.id === 'dsh-telegram-channel-zh' && typeof section.entry.order === 'number',
   )
   check('settings tab label is localized, not hardcoded', typeof section.entry.label === 'function')
   check('settings tab label follows the active locale', section.entry.label() === 'Telegram', section.entry.label())

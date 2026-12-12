@@ -6,7 +6,7 @@
 改动。`upstream` 是与原版同步用的普通 remote。
 
 ```
-origin    https://github.com/danilinao/dsh-telegram-channel-ru.git
+origin    https://github.com/ciskonc/dsh-telegram-channel-ru.git
 upstream  https://github.com/hi-wenw/dsh-telegram-channel.git
 ```
 
@@ -72,7 +72,7 @@ npm run check    # typecheck → build → 128 个测试 → 构建新鲜度检�
 
 ```bash
 # 从 GitHub 在线安装（当前所用的方式）
-dsh plugin --profile web add github:danilinao/dsh-telegram-channel-ru
+dsh plugin --profile web add github:ciskonc/dsh-telegram-channel-ru
 # 从本目录开发
 dsh plugin --profile web add link:/home/alexey/projects/tg-bot-dsh
 systemctl restart dsh        # 插件仅在启动时挂载
@@ -88,7 +88,7 @@ systemctl restart dsh        # 插件仅在启动时挂载
 兼容版本，DSH 将拒绝加载插件——此时签发豁免：
 
 ```bash
-dsh plugin --profile web allow-version dsh-telegram-channel-ru@<version> \
+dsh plugin --profile web allow-version dsh-telegram-channel-zh@<version> \
   --dsh-version <dsh version> --accept-risk
 ```
 

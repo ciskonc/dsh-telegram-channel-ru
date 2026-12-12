@@ -1,6 +1,55 @@
 # 版本历史
 
-格式遵循 [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/)，版本号遵循 SemVer。
+格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 SemVer。
+
+## 0.14.0 — 2026-12-12
+
+**独立发布的简体中文版。** 包名、插件 id、仓库元数据与发布链路全部转向本项目；
+全部界面文案中文化。
+
+### 变更
+
+- **包名与插件 id 更名为 `dsh-telegram-channel-zh`**。原 `dsh-telegram-channel-ru`
+  的 npm 包归属在俄语分支作者名下，无法独立发布。插件在 DSH 配置文件中的 `id`
+  等于包名，因此**从旧版迁移需要改 `cordis.patch.yml` 的 `id` 行**（详见
+  README 的「配置」一节）；设置页的两个路由随之改为
+  `/plugins/dsh-telegram-channel-zh/settings/{info,resolve}`。
+- **全部界面文案中文化**：Telegram 侧 344 处（`src/commands.ts` 的 `MSG` 97 个键
+  + `src/bridge.ts` 的 158 处内联文案 + `src/status.ts` 等 7 个文件），
+  设置页新增 `zh` 字典（54 键，与 `ru`/`en` 键集合严格相等）。ru / en 保留为
+  回退语言。
+- **全部 Markdown 文档中文化**；README 去掉原本「俄语 256 行 + 英语 282 行」的
+  双份重复，合并为 357 行中文正文并补目录。
+- **安装脚本默认源修正**：`scripts/install.ps1` / `install.sh` / `manage.ps1`
+  原本指向原版 `hi-wenw/dsh-telegram-channel`（包名与本插件 id 不匹配，照脚本
+  安装必然装错插件、机器人拿不到令牌），现指向本仓库。
+- **发布链路转向本项目**：`package.json` 的 `repository` / `bugs` / `homepage`、
+  `PUBLISH.sh` 的令牌变量名、`docs/market/` 清单文件名与内容均已更新；npm 走
+  CI + Trusted Publishing（OIDC）。
+- 移除上游遗留的「`lib/` 不得含中文字面量」断言，改为校验 `lib` 与 `src` 的
+  `MSG` 键集合与值逐字一致（强度更高，且不会被中文化打破）。
+
+### 修复
+
+- `tests/smoke-config.test.ts` 的行尾断言改用 `\r?\n`：仓库无 `.gitattributes`，
+  Windows 上 `core.autocrlf=true` 会把 `cordis.patch.yml` 检出为 CRLF，导致该
+  用例在 Windows 上失败（上游 CI 跑 Linux，未曾暴露）。
+- `examples/telegram-agent/cordis.patch.example.yml` 的示例 `id` 补上后缀
+  （原为 `dsh-telegram-channel`，照抄会因 id 不匹配而失效）。
+- 修正文档中的过期信息：测试数量（99 / 62 → 128）、`allow-version` 示例的包名、
+  一处指向不存在文件的引用、README 的死链。
+
+### 测试
+
+- 121 处俄语断言同步为中文，逐字取自 `src/` 的实际文案。
+- 全量门禁通过：typecheck、build、128 个测试、3 个 lib 一致性测试、24 项浏览器
+  设置页检查。
+
+### 已知问题（未修复）
+
+见项目审查报告。高危项：长轮询「毒丸」可让机器人假死；`settings/info` 路由
+未鉴权；通知回调未校验 sessionId 归属（多用户可跨用户读取会话）；不拒绝群聊。
+**建议按「单用户 + 仅绑定回环 + 不进群」的方式使用。**
 
 ## 0.13.2 — 2026-11-05
 

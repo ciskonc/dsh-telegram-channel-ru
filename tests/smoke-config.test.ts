@@ -6,9 +6,9 @@ import { dirname, join } from 'node:path'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('package name is dsh-telegram-channel-ru', () => {
+test('package name is dsh-telegram-channel-zh', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  assert.equal(pkg.name, 'dsh-telegram-channel-ru')
+  assert.equal(pkg.name, 'dsh-telegram-channel-zh')
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
 })
 

@@ -33,7 +33,7 @@ await import('../client/client.js')
 
 test('the bundle registers itself under the package name', () => {
   assert.equal(registered.length, 1)
-  assert.equal(registered[0].id, 'dsh-telegram-channel-ru')
+  assert.equal(registered[0].id, 'dsh-telegram-channel-zh')
 })
 
 function loadPlugin() {
@@ -142,7 +142,7 @@ test('apply registers the RU/EN dictionaries, the styles and both form slots', (
   const bySlot = (name: string) => slots.find((item) => item.slot === name)!
   const tab = bySlot('settings.section')
   assert.ok(tab, 'settings.section registration is missing')
-  assert.equal(tab.registration.id, 'dsh-telegram-channel-ru')
+  assert.equal(tab.registration.id, 'dsh-telegram-channel-zh')
   assert.equal(typeof tab.registration.order, 'number')
   assert.equal(tab.registration.locale, 'telegramChannelRu')
   // A thunk label, so the nav row follows the active locale without re-registering.
@@ -152,12 +152,12 @@ test('apply registers the RU/EN dictionaries, the styles and both form slots', (
 
   assert.deepEqual(bySlot('plugins.bundle.config').registration, {
     name: 'plugins.bundle.config',
-    key: 'dsh-telegram-channel-ru',
+    key: 'dsh-telegram-channel-zh',
     locale: 'telegramChannelRu',
   })
   // The form edits the loader entry with the same id (id == package name here),
   // and both registrations share the one resolved scope.
-  assert.deepEqual(scopes, ['dsh-telegram-channel-ru'])
+  assert.deepEqual(scopes, ['dsh-telegram-channel-zh'])
 })
 
 test('the package declares the browser half', () => {

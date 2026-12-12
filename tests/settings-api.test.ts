@@ -67,8 +67,8 @@ function api(overrides: Partial<Parameters<typeof createSettingsApi>[0]> = {}) {
 }
 
 test('route paths live under the package prefix', () => {
-  assert.equal(SETTINGS_INFO_PATH, '/plugins/dsh-telegram-channel-ru/settings/info')
-  assert.equal(SETTINGS_RESOLVE_PATH, '/plugins/dsh-telegram-channel-ru/settings/resolve')
+  assert.equal(SETTINGS_INFO_PATH, '/plugins/dsh-telegram-channel-zh/settings/info')
+  assert.equal(SETTINGS_RESOLVE_PATH, '/plugins/dsh-telegram-channel-zh/settings/resolve')
 })
 
 test('info answers GET with the payload and a no-store header', async () => {

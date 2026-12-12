@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# dsh-telegram-channel manager (install / start / stop / status)
-# curl -fsSL https://raw.githubusercontent.com/hi-wenw/dsh-telegram-channel/master/scripts/install.sh | bash
+# dsh-telegram-channel-zh manager (install / start / stop / status)
+# curl -fsSL https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/main/scripts/install.sh | bash
 set -euo pipefail
 
 PROFILE_NAME="${DSH_PROFILE:-web}"
-SOURCE="${DSH_TELEGRAM_SOURCE:-github:hi-wenw/dsh-telegram-channel}"
+SOURCE="${DSH_TELEGRAM_SOURCE:-github:ciskonc/dsh-telegram-channel-ru}"
 TOKEN="${DSH_TELEGRAM_TOKEN:-}"
 USER_ID="${DSH_TELEGRAM_ALLOWED_USER_IDS:-}"
 PORT="${DSH_WEB_PORT:-3080}"
@@ -70,31 +70,31 @@ nodeLinker: hoisted
 autoInstallPeers: false
 
 allowBuilds:
-  dsh-telegram-channel: true
-  'dsh-telegram-channel@git+https://github.com/hi-wenw/dsh-telegram-channel.git': true
+  dsh-telegram-channel-zh: true
+  'dsh-telegram-channel-zh@git+https://github.com/ciskonc/dsh-telegram-channel-ru.git': true
 EOF
     echo "Created $ws (allowBuilds)"
     return
   fi
 
   # Drop pnpm auto-placeholders for this package.
-  if grep -q 'dsh-telegram-channel@https://codeload.github.com' "$ws" 2>/dev/null; then
+  if grep -q 'dsh-telegram-channel-zh@https://codeload.github.com' "$ws" 2>/dev/null; then
     tmp="$(mktemp)"
-    grep -v 'dsh-telegram-channel@https://codeload.github.com.*set this to true or false' "$ws" >"$tmp" || true
+    grep -v 'dsh-telegram-channel-zh@https://codeload.github.com.*set this to true or false' "$ws" >"$tmp" || true
     mv "$tmp" "$ws"
   fi
 
   local need_name=0 need_repo=0
-  grep -qE '^[[:space:]]*dsh-telegram-channel:[[:space:]]*true[[:space:]]*$' "$ws" || need_name=1
-  grep -q 'dsh-telegram-channel@git+https://github.com/hi-wenw/dsh-telegram-channel.git' "$ws" || need_repo=1
+  grep -qE '^[[:space:]]*dsh-telegram-channel-zh:[[:space:]]*true[[:space:]]*$' "$ws" || need_name=1
+  grep -q 'dsh-telegram-channel-zh@git+https://github.com/ciskonc/dsh-telegram-channel-ru.git' "$ws" || need_repo=1
   if [[ "$need_name" -eq 0 && "$need_repo" -eq 0 ]]; then
     echo "allowBuilds already present (git repo + package name), skip"
     return
   fi
 
   local insert=""
-  [[ "$need_name" -eq 1 ]] && insert+=$'  dsh-telegram-channel: true\n'
-  [[ "$need_repo" -eq 1 ]] && insert+=$'  '\''dsh-telegram-channel@git+https://github.com/hi-wenw/dsh-telegram-channel.git'\'': true\n'
+  [[ "$need_name" -eq 1 ]] && insert+=$'  dsh-telegram-channel-zh: true\n'
+  [[ "$need_repo" -eq 1 ]] && insert+=$'  '\''dsh-telegram-channel-zh@git+https://github.com/ciskonc/dsh-telegram-channel-ru.git'\'': true\n'
 
   if grep -q '^allowBuilds:' "$ws"; then
     tmp="$(mktemp)"
@@ -196,7 +196,7 @@ do_menu() {
     cat <<EOF
 
 ========================================
-  dsh-telegram-channel manager
+  dsh-telegram-channel-zh manager
 ========================================
   1) install / reinstall
   2) start dsh web

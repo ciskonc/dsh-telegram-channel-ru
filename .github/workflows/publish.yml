@@ -1,14 +1,15 @@
 name: publish
 
-# Публикация в npm через Trusted Publishing (OIDC GitHub Actions).
-# Токенов и секретов нет: npm доверяет конкретному workflow этого репозитория
-# (см. «npm trust» / Trusted Publisher в настройках пакета) и выдаёт короткоживущий
-# токен по OIDC. Первая версия под новым именем опубликована вручную — trust
-# можно завести только для уже существующего пакета.
+# 通过 Trusted Publishing（OIDC + GitHub Actions）发布到 npm。
+# 不存放任何令牌或密钥：npm 信任本仓库的这个 workflow，通过 OIDC 换取短时效
+# 令牌。Trusted Publisher 只能为「已存在」的包配置，因此首次发布某个新包名时
+# 需先手动发一次（npm publish --provenance --access public），之后到包页面
+# （https://www.npmjs.com/package/<包名>/access）绑定 trusted publisher
+# （仓库 + workflow 文件名），此后推标签即可自动发布。
 #
-#   git tag v0.8.1 && git push origin v0.8.1   # публикует версию из package.json
+#   git tag v0.14.0 && git push origin v0.14.0   # 发布 package.json 里的版本
 #
-# Повторный запуск на уже опубликованную версию ничего не делает (шаг проверки).
+# 对已发布过的版本重复运行不会重复发布（见下方版本检查步骤）。
 
 on:
   push:
@@ -18,7 +19,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write # OIDC → npm trusted publishing и provenance
+  id-token: write # OIDC → npm trusted publishing 和 provenance
 
 concurrency:
   group: publish-${{ github.ref }}
@@ -38,44 +39,44 @@ jobs:
 
       - run: npm ci
 
-      - name: Проверки (typecheck → build → тесты → свежесть lib/)
+      - name: 检查（typecheck → build → 测试 → lib/ 新鲜度）
         run: npm run check
 
-      - name: Версия и состояние реестра
+      - name: 版本与注册表状态
         id: meta
         run: |
           NAME=$(node -p "require('./package.json').name")
           VERSION=$(node -p "require('./package.json').version")
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "пакет: $NAME@$VERSION"
+          echo "包: $NAME@$VERSION"
           if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
-            echo "опубликовано: да (пропускаем publish)"
+            echo "已发布: 是（跳过 publish）"
             echo "published=true" >> "$GITHUB_OUTPUT"
           else
-            echo "опубликовано: нет"
+            echo "已发布: 否"
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Тег совпадает с версией в package.json
+      - name: 标签与 package.json 版本一致
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           expected="v${{ steps.meta.outputs.version }}"
           if [ "$expected" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::тег $GITHUB_REF_NAME не совпадает с версией ${{ steps.meta.outputs.version }}"
+            echo "::error::标签 $GITHUB_REF_NAME 与版本 ${{ steps.meta.outputs.version }} 不一致"
             exit 1
           fi
 
-      - name: Публикация в npm
+      - name: 发布到 npm
         if: steps.meta.outputs.published == 'false'
         run: npm publish --provenance --access public
 
-      - name: Сводка
+      - name: 汇总
         run: |
           {
             echo "### npm publish"
             echo
-            echo "- пакет: \`${{ steps.meta.outputs.name }}@${{ steps.meta.outputs.version }}\`"
-            echo "- статус: ${{ steps.meta.outputs.published == 'true' && 'уже был в реестре' || 'опубликован сейчас' }}"
-            echo "- страница: https://www.npmjs.com/package/${{ steps.meta.outputs.name }}"
+            echo "- 包: \`${{ steps.meta.outputs.name }}@${{ steps.meta.outputs.version }}\`"
+            echo "- 状态: ${{ steps.meta.outputs.published == 'true' && '此前已发布' || '本次发布' }}"
+            echo "- 页面: https://www.npmjs.com/package/${{ steps.meta.outputs.name }}"
           } >> "$GITHUB_STEP_SUMMARY"

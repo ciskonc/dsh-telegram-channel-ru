@@ -1,5 +1,5 @@
 /**
- * dsh-telegram-channel-ru — browser half (DSH web client).
+ * dsh-telegram-channel-zh — browser half (DSH web client).
  *
  * The host half declares every Config field `.volatile()` (the token as a
  * `secret`), so DSH 0.2 serves a settings document for the entry and accepts
@@ -31,7 +31,7 @@
  *     `dsh.client.external` requests and no build step.
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-telegram-channel-ru',
+  id: 'dsh-telegram-channel-zh',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -39,10 +39,10 @@ window.__ModuleLoader__.load({
     /** Locale namespace this browser half owns. */
     const LOCALE_NS = 'telegramChannelRu'
     /** Loader entry id of the plugin row — the settings namespace of the form. */
-    const ENTRY_ID = 'dsh-telegram-channel-ru'
+    const ENTRY_ID = 'dsh-telegram-channel-zh'
     /** Host routes registered by `src/settings-api.ts`. */
-    const INFO_URL = '/plugins/dsh-telegram-channel-ru/settings/info'
-    const RESOLVE_URL = '/plugins/dsh-telegram-channel-ru/settings/resolve'
+    const INFO_URL = '/plugins/dsh-telegram-channel-zh/settings/info'
+    const RESOLVE_URL = '/plugins/dsh-telegram-channel-zh/settings/resolve'
 
     const ru = {
       // `tabLabel` — строка навигации в «Настройках»; заголовок страницы — ниже.
@@ -844,16 +844,16 @@ window.__ModuleLoader__.load({
       /** Cordis services this browser half needs; `slots` is mandatory here. */
       inject: ['slots', 'locale'],
       apply(ctx) {
-        ctx.effect(() => ctx.locale.register(LOCALE_NS, { ru, en, zh }), 'dsh-telegram-channel-ru: dictionaries')
+        ctx.effect(() => ctx.locale.register(LOCALE_NS, { ru, en, zh }), 'dsh-telegram-channel-zh: dictionaries')
         ctx.effect(() => {
           const style = document.createElement('style')
-          style.setAttribute('data-plugin', 'dsh-telegram-channel-ru')
+          style.setAttribute('data-plugin', 'dsh-telegram-channel-zh')
           style.textContent = CSS
           document.head.appendChild(style)
           return () => {
             style.remove()
           }
-        }, 'dsh-telegram-channel-ru: form styles')
+        }, 'dsh-telegram-channel-zh: form styles')
         // `configForms` exists only where the Plugins page can carry a settings
         // form (DSH 0.2+); without it this half stays inert instead of rendering
         // a form that could not save.

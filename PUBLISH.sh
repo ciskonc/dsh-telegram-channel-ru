@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# Публикация форка в собственный репозиторий на GitHub.
+# 把当前分支与标签推送到自己的 GitHub 仓库。
 #
-#   ./PUBLISH.sh                 # push master + теги в origin
-#   ./PUBLISH.sh --dry-run       # только показать, что уйдёт
+#   ./PUBLISH.sh                 # 推送当前分支 + 标签到 origin
+#   ./PUBLISH.sh --dry-run       # 只显示将要推送什么，不实际推送
 #
-# Токен берётся из стора DSH (~/.dsh/.credentials.yaml). Основной ключ —
-# GITHUB_TOKEN_DANILINAO: у него есть Contents: write на репозитории этого
-# проекта (проверено 2026-11-05). Фолбэк — GITHUB_TOKEN для совместимости:
-# тот токен fine-grained с write только на репозиториях KalichDevelop, а на
-# danilinao/* у него read, поэтому push им отвечает 403 «Resource not
-# accessible by personal access token». Токен уходит в git через GIT_ASKPASS,
-# поэтому в .git/config, в истории shell и в командной строке он не остаётся.
-# Нужен токен с правом записи в репозиторий (fine-grained: Contents: read/write;
-# классический: scope repo).
+# 令牌取自 DSH 凭据库（~/.dsh/.credentials.yaml）的 refs.GITHUB_TOKEN。
+# 需要对该仓库有写权限的令牌：fine-grained 令牌需 Contents: read/write，
+# 经典令牌需 repo scope。令牌经 GIT_ASKPASS 交给 git，因此不会残留在
+# .git/config、shell 历史或命令行里。
+#
+# 说明：npm 包不由此脚本发布——推标签 v* 会触发
+# .github/workflows/publish.yml，用 OIDC Trusted Publishing 发布（无需 npm token）。
+# 若需本地直发 npm，用 ./PUBLISH-npm.sh。
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,11 +35,11 @@ TOKEN="$(python3 - <<'PY'
 import yaml, pathlib
 p = pathlib.Path.home() / '.dsh' / '.credentials.yaml'
 refs = (yaml.safe_load(p.read_text()) or {}).get('refs') or {}
-print(refs.get('GITHUB_TOKEN_DANILINAO') or refs.get('GITHUB_TOKEN') or '')
+print(refs.get('GITHUB_TOKEN') or '')
 PY
 )"
 if [ -z "$TOKEN" ]; then
-  echo "нет GITHUB_TOKEN_DANILINAO (или GITHUB_TOKEN) в ~/.dsh/.credentials.yaml" >&2
+  echo "нет GITHUB_TOKEN в ~/.dsh/.credentials.yaml" >&2
   exit 1
 fi
 

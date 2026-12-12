@@ -1,7 +1,7 @@
 {
-  "name": "dsh-telegram-channel-ru",
-  "version": "0.13.2",
-  "description": "Telegram-пульт для DeepSeek Harness: живая Web-сессия на телефоне — русский интерфейс, архивные сессии скрыты, имя сессии на кнопке",
+  "name": "dsh-telegram-channel-zh",
+  "version": "0.14.0",
+  "description": "DeepSeek Harness 的 Telegram 遥控器：在手机上接续电脑上正在运行的会话——同一个对话，两端参与。简体中文界面",
   "keywords": [
     "telegram",
     "bot",
@@ -22,18 +22,21 @@
     "cordis",
     "agent",
     "live-session",
-    "russian",
+    "chinese",
+    "simplified-chinese",
     "localization",
-    "ru"
+    "i18n",
+    "zh",
+    "zh-cn"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/danilinao/dsh-telegram-channel-ru.git"
+    "url": "git+https://github.com/ciskonc/dsh-telegram-channel-ru.git"
   },
   "bugs": {
-    "url": "https://github.com/danilinao/dsh-telegram-channel-ru/issues"
+    "url": "https://github.com/ciskonc/dsh-telegram-channel-ru/issues"
   },
-  "homepage": "https://github.com/danilinao/dsh-telegram-channel-ru#readme",
+  "homepage": "https://github.com/ciskonc/dsh-telegram-channel-ru#readme",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -106,11 +109,15 @@
   "dependencies": {
     "undici": "^7.29.0"
   },
-  "author": "Alexey Danilin",
+  "author": "ciskonc",
   "contributors": [
     {
       "name": "hi-wenw/dsh-telegram-channel contributors",
       "url": "https://github.com/hi-wenw/dsh-telegram-channel"
+    },
+    {
+      "name": "Alexey Danilin (dsh-telegram-channel-ru)",
+      "url": "https://github.com/danilinao/dsh-telegram-channel-ru"
     }
   ]
 }

@@ -1,5 +1,6 @@
 # 插件安装时已自动 insert。用户 patch 只需按 id 覆盖 config（不要再 insert 同名 id）。
-- id: dsh-telegram-channel
+# id 必须等于 npm 包名：dsh-telegram-channel-zh
+- id: dsh-telegram-channel-zh
   config:
     token: ''
     allowedUserIds: [123456789]

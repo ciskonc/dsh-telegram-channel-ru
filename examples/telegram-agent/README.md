@@ -10,14 +10,12 @@
 irm https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/main/scripts/install.ps1 | iex
 ```
 
-注意：脚本默认安装源指向原版仓库，安装本 fork 需带 `-Source
-'github:ciskonc/dsh-telegram-channel-ru'` 覆盖（见根 README 的
-[关于本 fork](../../README.md#关于本-fork)）。
+注意：脚本的默认安装源就是本仓库（`github:ciskonc/dsh-telegram-channel-ru`），无需额外参数。
 
 或从本地克隆执行：
 
 ```powershell
-..\..\scripts\install.ps1 -Source 'github:ciskonc/dsh-telegram-channel-ru' -Token '...' -UserId '123456789'
+..\..\scripts\install.ps1 -Token '...' -UserId '123456789'
 ```
 
 ## 手动安装

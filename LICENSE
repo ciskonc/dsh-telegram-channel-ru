@@ -25,3 +25,8 @@ This project is an independent derivative of
 https://github.com/hi-wenw/dsh-telegram-channel (MIT), whose copyright notice
 above is preserved. Modifications since the base commit are described in
 UPSTREAM.md.
+
+The Simplified Chinese edition (npm package `dsh-telegram-channel-zh`) is
+maintained at https://github.com/ciskonc/dsh-telegram-channel-ru. The Russian
+edition (`dsh-telegram-channel-ru`, by Alexey Danilin) and the original
+upstream are credited above.

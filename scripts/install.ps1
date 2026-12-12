@@ -1,13 +1,13 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 # Safe for: irm .../install.ps1 | iex
 # Also: powershell -File install.ps1 -Action start
 & {
 <#
 .SYNOPSIS
-  dsh-telegram-channel manager menu: install / start / stop / status.
+  dsh-telegram-channel-zh manager menu: install / start / stop / status.
 
 .EXAMPLE
-  irm https://raw.githubusercontent.com/hi-wenw/dsh-telegram-channel/master/scripts/install.ps1 | iex
+  irm https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/main/scripts/install.ps1 | iex
 
 .EXAMPLE
   .\scripts\install.ps1 -Action start
@@ -20,7 +20,7 @@ param(
   [string] $Token = $env:DSH_TELEGRAM_TOKEN,
   [string] $UserId = $env:DSH_TELEGRAM_ALLOWED_USER_IDS,
   [string] $ProfileName = 'web',
-  [string] $Source = 'github:hi-wenw/dsh-telegram-channel',
+  [string] $Source = 'github:ciskonc/dsh-telegram-channel-ru',
   [int] $Port = 3080,
   [switch] $Local,
   [switch] $NoPersist
@@ -78,8 +78,8 @@ function Get-UserEnv([string] $Name) {
 # Need the stable repo key (works across commits). See: https://pnpm.io/settings/build
 function Get-AllowBuildsEntries {
   return @(
-    '  dsh-telegram-channel: true'
-    "  'dsh-telegram-channel@git+https://github.com/hi-wenw/dsh-telegram-channel.git': true"
+    '  dsh-telegram-channel-zh: true'
+    "  'dsh-telegram-channel-zh@git+https://github.com/ciskonc/dsh-telegram-channel-ru.git': true"
   )
 }
 
@@ -107,21 +107,21 @@ function Ensure-AllowBuilds([string] $ProfileDir) {
   # Drop pnpm auto-placeholders ("set this to true or false") for this package.
   $raw = [regex]::Replace(
     $raw,
-    '(?m)^\s*[''"]?dsh-telegram-channel@https://codeload\.github\.com/[^\r\n]+:\s*set this to true or false\s*\r?\n?',
+    '(?m)^\s*[''"]?dsh-telegram-channel-zh@https://codeload\.github\.com/[^\r\n]+:\s*set this to true or false\s*\r?\n?',
     ''
   )
 
-  $repoKeyPresent = $raw -match 'dsh-telegram-channel@git\+https://github\.com/hi-wenw/dsh-telegram-channel\.git'
-  $nameKeyPresent = $raw -match '(?m)^\s*dsh-telegram-channel\s*:\s*true\s*$'
+  $repoKeyPresent = $raw -match 'dsh-telegram-channel-zh@git\+https://github\.com/ciskonc/dsh-telegram-channel-ru\.git'
+  $nameKeyPresent = $raw -match '(?m)^\s*dsh-telegram-channel-zh\s*:\s*true\s*$'
   if ($repoKeyPresent -and $nameKeyPresent) {
     Write-Host 'allowBuilds already present (git repo + package name), skip'
     return
   }
 
   $toInsert = @()
-  if (-not $nameKeyPresent) { $toInsert += '  dsh-telegram-channel: true' }
+  if (-not $nameKeyPresent) { $toInsert += '  dsh-telegram-channel-zh: true' }
   if (-not $repoKeyPresent) {
-    $toInsert += "  'dsh-telegram-channel@git+https://github.com/hi-wenw/dsh-telegram-channel.git': true"
+    $toInsert += "  'dsh-telegram-channel-zh@git+https://github.com/ciskonc/dsh-telegram-channel-ru.git': true"
   }
   $insertText = ($toInsert -join "`r`n")
 
@@ -252,7 +252,7 @@ function Invoke-Install {
   Write-Step ('Install plugin: dsh plugin --profile ' + $ProfileName + ' add ' + $installSource)
   & dsh plugin --profile $ProfileName add $installSource
   if ($LASTEXITCODE -ne 0) {
-    throw ('dsh plugin add failed (exit=' + $LASTEXITCODE + '). Try: dsh plugin --profile ' + $ProfileName + ' remove dsh-telegram-channel')
+    throw ('dsh plugin add failed (exit=' + $LASTEXITCODE + '). Try: dsh plugin --profile ' + $ProfileName + ' remove dsh-telegram-channel-zh')
   }
 
   Write-Ok 'Install complete.'
@@ -279,7 +279,7 @@ function Invoke-Start {
     "`$env:DSH_TELEGRAM_ALLOWED_USER_IDS = [Environment]::GetEnvironmentVariable('DSH_TELEGRAM_ALLOWED_USER_IDS','User')"
     "if (-not `$env:DSH_TELEGRAM_TOKEN) { `$env:DSH_TELEGRAM_TOKEN = [Environment]::GetEnvironmentVariable('DSH_TELEGRAM_TOKEN','Process') }"
     "if (-not `$env:DSH_TELEGRAM_ALLOWED_USER_IDS) { `$env:DSH_TELEGRAM_ALLOWED_USER_IDS = [Environment]::GetEnvironmentVariable('DSH_TELEGRAM_ALLOWED_USER_IDS','Process') }"
-    "Write-Host 'dsh-telegram-channel: starting dsh web ...' -ForegroundColor Cyan"
+    "Write-Host 'dsh-telegram-channel-zh: starting dsh web ...' -ForegroundColor Cyan"
     "Write-Host ('Token length: ' + (`$env:DSH_TELEGRAM_TOKEN + '').Length)"
     "Write-Host ('Allow IDs: ' + `$env:DSH_TELEGRAM_ALLOWED_USER_IDS)"
     "dsh web"
