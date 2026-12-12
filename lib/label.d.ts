@@ -32,7 +32,18 @@ export declare function readSessionCwd(session: unknown): string | undefined;
  * child agent apart from a conversation — both are ordinary sessions otherwise.
  */
 export declare function readSessionOrigin(session: unknown): string | undefined;
-/** True when this session is a subagent's own work log, not a user conversation. */
+/**
+ * True when this session is a subagent's own work log, not a user conversation.
+ *
+ * Two markers are checked, because DSH builds disagree on what the live
+ * session view exposes:
+ *   - `header.origin === 'subagent'` — present in the on-disk session record,
+ *     but *not* in the live view on DSH 0.2.2-rc.5 (the view carries
+ *     `delegationDepth` instead), so relying on it alone let every subagent
+ *     masquerade as a main session and flood the chat with "completed".
+ *   - `header.delegationDepth > 0` — the delegation depth, present in the
+ *     live view. A depth of 0 is a top-level session.
+ */
 export declare function isSubagentSession(session: unknown): boolean;
 export declare function workspaceName(cwd: string | undefined): string | undefined;
 export declare function readSessionTitle(ctx: Context | undefined, session: unknown): string | undefined;

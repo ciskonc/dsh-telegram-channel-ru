@@ -2328,8 +2328,7 @@ test('a session that keeps working is announced once, not once per turn', async 
   }
 })
 
-test('a subagent turn end is not announced even when the catalog has not listed it yet', async () => {
-  const sent: SentMessage[] = []
+test('a subagent turn end is not announced even when the catalog has not listed it yet', async () => {  const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const main = makeAgent('main-agent-catalog-lag', followups)
   let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
@@ -2359,6 +2358,58 @@ test('a subagent turn end is not announced even when the catalog has not listed 
   await new Promise<void>((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(sent, [], 'the header alone is enough to stay silent')
   await bridge.stop()
+})
+
+test('a delegated session is recognised by delegationDepth even without an origin marker', async () => {
+  // DSH 0.2.2-rc.5's live session view carries `delegationDepth` but no
+  // `origin`; the on-disk record has `origin: 'subagent'` but the view does
+  // not. Checking origin alone let every subagent masquerade as a main
+  // session and announce itself on the phone.
+  const sent: SentMessage[] = []
+  const followups: UserMessage[] = []
+  const main = makeAgent('main-agent-delegated', followups)
+  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: { list: () => [main], roots: () => [main], get: () => undefined },
+    on(event: string, handler: typeof listener) {
+      if (event === 'session/event') listener = handler
+      return () => {}
+    },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+    completionNoticeDelayMs: 0,
+  })
+  startTestBridge(bridge)
+  await bridge.processUpdate(messageUpdate(10, 1, '/help', 3))
+  sent.length = 0
+  try {
+    // A delegated (subagent) session: depth 1, no origin marker.
+    listener!({ id: SessionId('child-agent-depth'), header: { delegationDepth: 1 } }, {
+      type: 'turn/end',
+      data: { reason: { kind: 'completed' } },
+    })
+    await new Promise<void>((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(sent, [], 'delegationDepth>0 的会话不应推送完成通知')
+
+    // A top-level session: depth 0 — that one still announces itself.
+    listener!({ id: SessionId('main-agent-delegated'), header: { delegationDepth: 0 } }, {
+      type: 'turn/end',
+      data: { reason: { kind: 'completed' } },
+    })
+    await new Promise<void>((resolve) => setTimeout(resolve, 40))
+    assert.ok(
+      sent.some((message) => message.text.includes('会话已完成')),
+      'depth=0 的主会话仍应推送完成通知',
+    )
+  } finally {
+    await bridge.stop()
+  }
 })
 
 test('subagent spawn / steer tool calls are not mirrored, other tools are', async () => {
