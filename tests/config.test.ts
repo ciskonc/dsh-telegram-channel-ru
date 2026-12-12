@@ -115,6 +115,45 @@ test('the token falls back to DSH_TELEGRAM_TOKEN', () => {
   assert.equal(resolved.token, 'env-token')
 })
 
+test('the Bot API base URL defaults to the official endpoint and accepts a proxy', () => {
+  const env = {} as NodeJS.ProcessEnv
+  // Empty or missing means "the official endpoint", never an empty string.
+  assert.equal(resolveConfig({}, env).baseUrl, 'https://api.telegram.org')
+  assert.equal(resolveConfig({ baseUrl: '' }, env).baseUrl, 'https://api.telegram.org')
+  assert.equal(resolveConfig({ baseUrl: '   ' }, env).baseUrl, 'https://api.telegram.org')
+  // A reverse proxy (Cloudflare worker) is accepted, trailing slashes trimmed.
+  assert.equal(
+    resolveConfig({ baseUrl: 'https://tg.example.com/' }, env).baseUrl,
+    'https://tg.example.com',
+  )
+  assert.equal(
+    resolveConfig({ baseUrl: '  https://tg.example.com/  ' }, env).baseUrl,
+    'https://tg.example.com',
+  )
+  // A path prefix survives; a proxy may serve the Bot API under a sub-path.
+  assert.equal(
+    resolveConfig({ baseUrl: 'https://tg.example.com/bot' }, env).baseUrl,
+    'https://tg.example.com/bot',
+  )
+  // A malformed or non-http(s) value falls back instead of pointing the client
+  // at an unrelated host.
+  assert.equal(resolveConfig({ baseUrl: 'not a url' }, env).baseUrl, 'https://api.telegram.org')
+  assert.equal(resolveConfig({ baseUrl: 'javascript:alert(1)' }, env).baseUrl, 'https://api.telegram.org')
+  assert.equal(resolveConfig({ baseUrl: 'file:///etc/passwd' }, env).baseUrl, 'https://api.telegram.org')
+})
+
+test('the base URL reaches the resolved config through a volatile box', () => {
+  const resolved = resolveConfig({ baseUrl: box('https://tg.example.com') }, {} as NodeJS.ProcessEnv)
+  assert.equal(resolved.baseUrl, 'https://tg.example.com')
+})
+
+test('a changed base URL changes the config signature', () => {
+  const env = {} as NodeJS.ProcessEnv
+  const official = resolveConfig({ token: 'a' }, env)
+  const proxied = resolveConfig({ token: 'a', baseUrl: 'https://tg.example.com' }, env)
+  assert.notEqual(configSignature(official), configSignature(proxied))
+})
+
 test('configSignature changes when behavior changes and never leaks into the log', () => {
   const base = resolveConfig({ token: 'a', users: [{ id: 1 }] }, {} as NodeJS.ProcessEnv)
   assert.equal(configSignature(base), configSignature(resolveConfig({ token: 'a', users: [{ id: 1 }] }, {} as NodeJS.ProcessEnv)))
@@ -131,7 +170,7 @@ test('every Config field is volatile, and the token is a secret', async () => {
   const dict = (Config as unknown as { dict: Record<string, { meta?: { volatile?: boolean; role?: string } }> }).dict
   assert.deepEqual(
     Object.keys(dict).sort(),
-    ['allowAllUsers', 'allowedUserIds', 'maxMessageLength', 'pollingTimeoutSec', 'rendering', 'token', 'users'],
+    ['allowAllUsers', 'allowedUserIds', 'baseUrl', 'maxMessageLength', 'pollingTimeoutSec', 'rendering', 'token', 'users'],
   )
   for (const [key, field] of Object.entries(dict)) {
     assert.equal(field.meta?.volatile, true, `${key} 应为 .volatile()`)

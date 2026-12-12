@@ -12,6 +12,8 @@ export interface TelegramBridgeOptions {
     maxMessageLength?: number;
     pollingTimeoutSec?: number;
     rendering?: 'rich' | 'html';
+    /** Bot API base URL (Cloudflare proxy or the official endpoint). */
+    baseUrl?: string;
     /** `getUpdates` offset carried over from the previous bridge instance. */
     offset?: number;
 }

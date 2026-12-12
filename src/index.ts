@@ -65,6 +65,9 @@ export const Config = Schema.object({
   maxMessageLength: Schema.number().volatile().default(4096),
   pollingTimeoutSec: Schema.number().volatile().default(30),
   rendering: Schema.string().volatile().default('html'),
+  /** Bot API base URL; empty = the official endpoint. Point it at a Cloudflare
+   *  worker or another reverse proxy in front of the Telegram Bot API. */
+  baseUrl: Schema.string().volatile().default(''),
 }) as unknown as Schema<TelegramChannelConfig>
 
 /** Structural view of the host's HTTP server, so this package needs no host dependency. */
@@ -110,7 +113,11 @@ export function applyWith(
   config: RawTelegramChannelConfig,
   options: ApplyOptions,
 ): void {
-  const clientFor = options.clientFor ?? ((token: string): TelegramClientLike => new TelegramClient(token))
+  // The factory reads `resolved` lazily so a live config reload (a new
+  // baseUrl or token) reaches clients created after the reload.
+  const clientFor = options.clientFor ?? ((token: string): TelegramClientLike => new TelegramClient(token, {
+    baseUrl: resolved.baseUrl,
+  }))
   const restartDelayMs = options.restartDelayMs ?? 150
   let resolved: ResolvedConfig = resolveConfig(config)
   let bridge: TelegramBridge | undefined
@@ -148,6 +155,7 @@ export function applyWith(
       maxMessageLength: resolved.maxMessageLength,
       pollingTimeoutSec: resolved.pollingTimeoutSec,
       rendering: resolved.rendering,
+      baseUrl: resolved.baseUrl,
       client: clientFor(resolved.token),
       ...(offset === undefined ? {} : { offset }),
     })

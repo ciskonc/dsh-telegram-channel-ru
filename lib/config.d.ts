@@ -42,6 +42,9 @@ export interface TelegramChannelConfig {
     /** 'rich' = Telegram native Rich Messages (needs a recent client);
      *  anything else (default) = HTML compatibility mode that renders on all clients. */
     rendering?: string;
+    /** Telegram Bot API base URL. Empty = the official https://api.telegram.org.
+     *  Set it to a Cloudflare worker / reverse proxy in front of the Bot API. */
+    baseUrl?: string;
 }
 /**
  * A config value DSH may hand `apply` either plainly (hosts without volatile
@@ -57,6 +60,7 @@ export interface RawTelegramChannelConfig {
     maxMessageLength?: MaybeVolatile<number>;
     pollingTimeoutSec?: MaybeVolatile<number>;
     rendering?: MaybeVolatile<string>;
+    baseUrl?: MaybeVolatile<string>;
 }
 /** Fully resolved values the bridge is built from. */
 export interface ResolvedConfig {
@@ -71,6 +75,8 @@ export interface ResolvedConfig {
     maxMessageLength: number;
     pollingTimeoutSec: number;
     rendering: 'html' | 'rich';
+    /** Bot API base URL, without a trailing slash. Never empty. */
+    baseUrl: string;
 }
 /** Defensive cap: a settings page cannot grow the allowlist without bound. */
 export declare const MAX_USERS = 200;
@@ -90,6 +96,16 @@ export declare function normalizeUserIds(value: unknown): number[];
 export declare function envUserIds(env?: NodeJS.ProcessEnv): number[];
 /** Ids of the entries that are not switched off. */
 export declare function enabledUserIds(users: readonly TelegramUserEntry[]): number[];
+/** The official Bot API endpoint; used whenever no proxy is configured. */
+export declare const DEFAULT_BASE_URL = "https://api.telegram.org";
+/**
+ * Normalize a Bot API base URL: trimmed, without a trailing slash, and only
+ * accepted when it is a plain http(s) origin+path. An empty value means the
+ * official endpoint. A malformed value falls back to the default rather than
+ * letting a typo point the client at an unrelated host.
+ * @param value - whatever the config held for `baseUrl`.
+ */
+export declare function normalizeBaseUrl(value: unknown): string;
 /**
  * Resolve the authorization list from the three sources, in order:
  * the GUI-managed `users`, the legacy flat `allowedUserIds`, the environment.

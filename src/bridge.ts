@@ -63,6 +63,8 @@ export interface TelegramBridgeOptions {
   maxMessageLength?: number
   pollingTimeoutSec?: number
   rendering?: 'rich' | 'html'
+  /** Bot API base URL (Cloudflare proxy or the official endpoint). */
+  baseUrl?: string
   /** `getUpdates` offset carried over from the previous bridge instance. */
   offset?: number
 }
@@ -444,6 +446,7 @@ export class TelegramBridge {
     this.users = options.users ?? []
     this.client = options.client ?? new TelegramClient(options.token, {
       pollingTimeoutSec: options.pollingTimeoutSec ?? 30,
+      baseUrl: options.baseUrl,
     })
     this.sleep = options.sleep ?? defaultSleep
     this.maxMessageLength = options.maxMessageLength ?? 4096

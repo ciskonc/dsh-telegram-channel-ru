@@ -45,6 +45,9 @@ export interface TelegramChannelConfig {
   /** 'rich' = Telegram native Rich Messages (needs a recent client);
    *  anything else (default) = HTML compatibility mode that renders on all clients. */
   rendering?: string
+  /** Telegram Bot API base URL. Empty = the official https://api.telegram.org.
+   *  Set it to a Cloudflare worker / reverse proxy in front of the Bot API. */
+  baseUrl?: string
 }
 
 /**
@@ -62,6 +65,7 @@ export interface RawTelegramChannelConfig {
   maxMessageLength?: MaybeVolatile<number>
   pollingTimeoutSec?: MaybeVolatile<number>
   rendering?: MaybeVolatile<string>
+  baseUrl?: MaybeVolatile<string>
 }
 
 /** Fully resolved values the bridge is built from. */
@@ -77,6 +81,8 @@ export interface ResolvedConfig {
   maxMessageLength: number
   pollingTimeoutSec: number
   rendering: 'html' | 'rich'
+  /** Bot API base URL, without a trailing slash. Never empty. */
+  baseUrl: string
 }
 
 /** Defensive cap: a settings page cannot grow the allowlist without bound. */
@@ -169,6 +175,30 @@ export function enabledUserIds(users: readonly TelegramUserEntry[]): number[] {
   return users.filter((user) => user.enabled !== false).map((user) => user.id)
 }
 
+/** The official Bot API endpoint; used whenever no proxy is configured. */
+export const DEFAULT_BASE_URL = 'https://api.telegram.org'
+
+/**
+ * Normalize a Bot API base URL: trimmed, without a trailing slash, and only
+ * accepted when it is a plain http(s) origin+path. An empty value means the
+ * official endpoint. A malformed value falls back to the default rather than
+ * letting a typo point the client at an unrelated host.
+ * @param value - whatever the config held for `baseUrl`.
+ */
+export function normalizeBaseUrl(value: unknown): string {
+  const text = asText(value)
+  if (text.length === 0) return DEFAULT_BASE_URL
+  let parsed: URL
+  try {
+    parsed = new URL(text)
+  } catch {
+    return DEFAULT_BASE_URL
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return DEFAULT_BASE_URL
+  const path = parsed.pathname.replace(/\/+$/, '')
+  return `${parsed.protocol}//${parsed.host}${path}`
+}
+
 /**
  * Resolve the authorization list from the three sources, in order:
  * the GUI-managed `users`, the legacy flat `allowedUserIds`, the environment.
@@ -209,6 +239,7 @@ export function resolveConfig(
     maxMessageLength: asClamped(readVolatile(config.maxMessageLength), 100, 4096, 4096),
     pollingTimeoutSec: asClamped(readVolatile(config.pollingTimeoutSec), 0, 120, 30),
     rendering: readVolatile(config.rendering) === 'rich' ? 'rich' : 'html',
+    baseUrl: normalizeBaseUrl(readVolatile(config.baseUrl)),
   }
 }
 
@@ -226,6 +257,7 @@ export function configSignature(resolved: ResolvedConfig): string {
     resolved.maxMessageLength,
     resolved.pollingTimeoutSec,
     resolved.rendering,
+    resolved.baseUrl,
     resolved.effectiveUserIds,
     resolved.users.map((user) => [user.id, user.name ?? '', user.enabled !== false]),
   ])

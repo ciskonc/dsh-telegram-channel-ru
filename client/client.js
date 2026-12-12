@@ -95,6 +95,8 @@ window.__ModuleLoader__.load({
       maxLengthHint: 'Telegram принимает не больше 4096 символов; длинные ответы режутся на части.',
       pollingTimeout: 'Таймаут long-poll, секунды',
       pollingHint: '0 — обычный опрос без ожидания. Большие значения экономят запросы, но замедляют остановку.',
+      baseUrl: 'Адрес Bot API',
+      baseUrlHint: 'Пусто — официальный api.telegram.org. Укажите обратный прокси (например, Cloudflare).',
       save: 'Сохранить',
       saving: 'Сохраняю…',
       saved: 'Сохранено. Новые настройки уже применяются.',
@@ -156,6 +158,8 @@ window.__ModuleLoader__.load({
       maxLengthHint: 'Telegram accepts at most 4096 characters; longer answers are split.',
       pollingTimeout: 'Long-poll timeout, seconds',
       pollingHint: '0 polls without waiting. Larger values save requests but slow down stopping.',
+      baseUrl: 'Bot API address',
+      baseUrlHint: 'Empty — the official api.telegram.org. Set a reverse proxy here (e.g. Cloudflare).',
       save: 'Save',
       saving: 'Saving…',
       saved: 'Saved. The new settings are already in effect.',
@@ -217,6 +221,8 @@ window.__ModuleLoader__.load({
       maxLengthHint: 'Telegram 最多接受 4096 个字符；过长的回答会被分段发送。',
       pollingTimeout: 'Long-poll 超时 (秒)',
       pollingHint: '0 表示普通轮询、不等待。数值越大越省请求，但停止响应更慢。',
+      baseUrl: 'Bot API 地址',
+      baseUrlHint: '留空则使用官方 api.telegram.org。可填反向代理地址（如 Cloudflare）。',
       save: '保存',
       saving: '保存中…',
       saved: '已保存。新设置已即时生效。',
@@ -330,6 +336,7 @@ window.__ModuleLoader__.load({
         rendering: value.rendering === 'rich' ? 'rich' : 'html',
         maxMessageLength: String(value.maxMessageLength === undefined ? 4096 : value.maxMessageLength),
         pollingTimeoutSec: String(value.pollingTimeoutSec === undefined ? 30 : value.pollingTimeoutSec),
+        baseUrl: typeof value.baseUrl === 'string' ? value.baseUrl : '',
       }
     }
 
@@ -399,6 +406,7 @@ window.__ModuleLoader__.load({
           || draft.rendering !== baseline.rendering
           || draft.maxMessageLength !== baseline.maxMessageLength
           || draft.pollingTimeoutSec !== baseline.pollingTimeoutSec
+          || draft.baseUrl !== baseline.baseUrl
 
         const known = info !== null && Array.isArray(info.users) ? info.users : []
         const knownById = new globalThis.Map(known.map((row) => [idOf(row.id), row]))
@@ -449,6 +457,9 @@ window.__ModuleLoader__.load({
           }
           if (draft.pollingTimeoutSec !== baseline.pollingTimeoutSec) {
             ops.push({ op: 'set', path: ['pollingTimeoutSec'], value: Math.min(120, Math.max(0, Math.trunc(polling))) })
+          }
+          if (draft.baseUrl !== baseline.baseUrl) {
+            ops.push({ op: 'set', path: ['baseUrl'], value: draft.baseUrl.trim() })
           }
           if (ops.length === 0) return
           setBusy(true)
@@ -781,6 +792,21 @@ window.__ModuleLoader__.load({
                 onInput: (event) => setDraft({ ...draft, pollingTimeoutSec: event.target.value }),
               }),
               h('p', { className: 'tgch-hint' }, t('pollingHint')),
+            ),
+            h(
+              'div',
+              { className: 'tgch-field' },
+              h('label', { className: 'tgch-label', htmlFor: 'tgch-baseurl' }, t('baseUrl')),
+              h('input', {
+                id: 'tgch-baseurl',
+                className: 'tgch-input',
+                type: 'text',
+                value: draft.baseUrl,
+                placeholder: 'https://api.telegram.org',
+                disabled: !writable || busy,
+                onInput: (event) => setDraft({ ...draft, baseUrl: event.target.value }),
+              }),
+              h('p', { className: 'tgch-hint' }, t('baseUrlHint')),
             ),
           ),
           // ── footer ──
