@@ -12,16 +12,16 @@ test('package name is dsh-telegram-channel-ru', () => {
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
 })
 
-test('имя плагина совпадает с именем пакета', () => {
+test('插件名与包名一致', () => {
   // Cordis-плагин объявляет `export const name`, и именно это имя DSH пишет в
   // профиль как `id` строки плагина. Разъехавшиеся имена ломают id-оверрайд
   // (конфиг с токеном перестаёт применяться), поэтому сверяем их тестом.
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   const src = readFileSync(join(root, 'src', 'index.ts'), 'utf8')
   const declared = /export const name = '([^']+)'/.exec(src)
-  assert.ok(declared, 'src/index.ts должен объявлять export const name')
+  assert.ok(declared, 'src/index.ts 应声明 export const name')
   assert.equal(declared[1], pkg.name)
 
   const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
-  assert.match(patch, new RegExp(`id: ${pkg.name}\\n\\s+name: ${pkg.name}\\n?$`))
+  assert.match(patch, new RegExp(`id: ${pkg.name}\\r?\\n\\s+name: ${pkg.name}\\r?\\n?$`))
 })

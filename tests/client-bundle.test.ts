@@ -130,6 +130,9 @@ test('apply registers the RU/EN dictionaries, the styles and both form slots', (
   assert.equal(locales[0].ns, 'telegramChannelRu')
   assert.ok(Object.keys(locales[0].dicts.ru).length > 30)
   assert.deepEqual(Object.keys(locales[0].dicts.ru).sort(), Object.keys(locales[0].dicts.en).sort())
+  assert.deepEqual(Object.keys(locales[0].dicts.ru).sort(), Object.keys(locales[0].dicts.zh).sort())
+  assert.deepEqual(Object.keys(locales[0].dicts.en).sort(), Object.keys(locales[0].dicts.zh).sort())
+  assert.ok(Object.keys(locales[0].dicts.zh).length > 0)
   assert.equal(styles.length, 1)
   assert.match(styles[0], /\.tgch-root/)
 

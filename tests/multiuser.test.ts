@@ -90,18 +90,18 @@ test('resolved users keep both people and drop the disabled one', () => {
   const resolved = resolveConfig({
     token: box('123:abc'),
     users: box([
-      { id: 10, name: 'Аня' },
-      { id: 11, name: 'Боря', enabled: false },
+      { id: 10, name: '安娜' },
+      { id: 11, name: '鲍里斯', enabled: false },
       { id: 12 },
     ]),
   })
   assert.deepEqual(resolved.effectiveUserIds, [10, 12])
-  assert.deepEqual(resolved.users.map((user) => user.name ?? ''), ['Аня', 'Боря', ''])
+  assert.deepEqual(resolved.users.map((user) => user.name ?? ''), ['安娜', '鲍里斯', ''])
 })
 
 test('both allowlisted people may talk; a stranger is refused', async () => {
   const created = { sent: [] as Array<{ chatId: number; text: string }> }
-  const bridge = bridgeFor(created, { token: '123:abc', users: [{ id: 10, name: 'Аня' }, { id: 12 }] })
+  const bridge = bridgeFor(created, { token: '123:abc', users: [{ id: 10, name: '安娜' }, { id: 12 }] })
   await bridge.processUpdate(messageUpdate(10, 10, '/help'))
   await bridge.processUpdate(messageUpdate(12, 12, '/help'))
   await bridge.processUpdate(messageUpdate(99, 99, '/help'))
@@ -120,7 +120,7 @@ test('a disabled person is refused', async () => {
 
 test('describeSettings reports the allowlist, the bot and the people it has seen', async () => {
   const created = { sent: [] as Array<{ chatId: number; text: string }> }
-  const bridge = bridgeFor(created, { token: '123:abc', users: [{ id: 10, name: 'Аня' }, { id: 12 }] })
+  const bridge = bridgeFor(created, { token: '123:abc', users: [{ id: 10, name: '安娜' }, { id: 12 }] })
   await bridge.processUpdate(messageUpdate(10, 10, '/help'))
   const info = await bridge.describeSettings()
 
@@ -130,13 +130,13 @@ test('describeSettings reports the allowlist, the bot and the people it has seen
   assert.deepEqual(info.users.map((user) => user.id), [10, 12])
   // The label from the config wins over the Telegram name; the second person is
   // named from `getChat`, since they never wrote to the bot here.
-  assert.equal(info.users[0].name, 'Аня')
+  assert.equal(info.users[0].name, '安娜')
   assert.equal(info.users[1].name, 'Person 12')
 })
 
 test('the allowlist and the seen people survive in the state file', async () => {
   const created = { sent: [] as Array<{ chatId: number; text: string }> }
-  const bridge = bridgeFor(created, { token: '123:abc', users: [{ id: 10, name: 'Аня' }] })
+  const bridge = bridgeFor(created, { token: '123:abc', users: [{ id: 10, name: '安娜' }] })
   await bridge.processUpdate(messageUpdate(10, 10, '/help'))
   const saved = JSON.parse(readFileSync(process.env.DSH_TELEGRAM_BINDINGS_FILE as string, 'utf8')) as {
     people?: Record<string, { name?: string }>

@@ -1,103 +1,158 @@
 # dsh-telegram-channel-ru
 
-> **Русский клон [hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
-> с доработками.** Взята база `0.3.5` (коммит `7af6cef`) и добавлено: полностью
-> русский интерфейс, скрытие архивных сессий в меню выбора, наименование сессии на
-> кнопке, чтение каталога через хост-сервисы DSH 0.2 (там, где оригинал ждал
-> удалённый `apiProxy`), и русская карточка бота. Репозиторий:
-> <https://github.com/danilinao/dsh-telegram-channel-ru>. Что именно изменено и как
-> синхронизироваться с оригиналом — в [UPSTREAM.md](UPSTREAM.md).
+> **[hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
+> 的俄语克隆版，并带有大量增强。** 以 `0.3.5`（提交 `7af6cef`）为基础，加入：
+> 全俄语界面、在会话选择菜单中隐藏归档会话、按钮上显示会话名称、通过 DSH 0.2
+> 宿主服务读取会话目录（原版在这里等待远程 `apiProxy`），以及俄语机器人资料卡。
+> 上游仓库：<https://github.com/danilinao/dsh-telegram-channel-ru>。具体改了什么、
+> 如何与原版同步，见 [UPSTREAM.md](UPSTREAM.md)。
 >
-> **Имя пакета и имя репозитория — `dsh-telegram-channel-ru`** (суффикс `-ru`
-> отделяет русское ответвление от оригинала в общем пространстве имён; на npm
-> пакет с 0.8.1). Плагин в профиле DSH тоже называется `dsh-telegram-channel-ru`.
-> Старые адреса `danilinao/dsh-telegram-channel` продолжают работать — GitHub
-> редиректит их на новое имя.
+> **包名与仓库名均为 `dsh-telegram-channel-ru`**（后缀 `-ru` 让俄语分支与原版在
+> 同一命名空间中区分开；npm 上该包自 0.8.1 起提供）。插件在 DSH 配置文件中的
+> `id` 同样是 `dsh-telegram-channel-ru`。旧地址 `danilinao/dsh-telegram-channel`
+> 仍然有效——GitHub 会将其重定向到新名称。
 
-Telegram-пульт для **DeepSeek Harness**: телефон подключается к уже идущей сессии
-на компьютере и продолжает её — **один диалог, две стороны**. Компьютер остаётся
-источником истины: плагин не запускает второй агент и не дублирует контекст, а
-работает с теми же сессиями, что открыты в Web. Плагин живёт внутри процесса
-`dsh web` и подключается в профиль как `link:`.
+**DeepSeek Harness** 的 Telegram 遥控器：手机接入电脑上正在进行的会话并继续
+它——**同一个对话，两端参与**。电脑始终是唯一事实来源：插件不启动第二个
+agent，也不复制上下文，而是直接操作 Web 界面里已打开的那批会话。插件运行在
+`dsh web` 进程内部，以 `link:` 形式接入配置文件。
 
-## Что умеет
+## 目录
 
-- **Настройки в Web-интерфейсе: вкладка «Telegram» в «Настройках».** Токен,
-  список пользователей, доступ и формат сообщений — как у cost-meter и
-  plugin-market, без перезапуска `dsh` и без ручной правки YAML. Та же форма
-  открывается и с карточки плагина (**Plugins → dsh-telegram-channel-ru**).
-  Несколько человек в белом списке, добавление по `@username` и по id.
-- **Пульт к живой сессии.** `/sessions` → рабочая область → сессия → привязка.
-  Дальше всё, что вы пишете в Telegram, попадает в эту же сессию; ответы и работа
-  инструментов видны и на компьютере.
-- **Русский интерфейс.** Команды, меню бота, пикеры, `/status`, `/compact`,
-  уведомления и карточка бота — по-русски.
-- **Архивные сессии скрыты.** Меню показывает только живые сессии: учитываются
-  оба написания id (`session-<uuid>` и `<uuid>`), проекционные флаги архива и
-  список `archivedSessionIds`. Области, где не осталось ничего живого, из меню
-  тоже исчезают.
-- **На кнопке — имя сессии.** `N. <наименование> ▶/▷`; имя берётся из заголовка
-  сессии, иначе из первого сообщения, иначе `рабочая область · дата`.
-  `▶` — сессия в памяти, `▷` — поднимется при привязке.
-- **Не только текст.** Картинки (png/jpeg/webp/gif, в том числе с подписью;
-  альбомы склеиваются в одно сообщение) и текстовые документы — `txt`, `md`,
-  `json`, `yaml`, `csv`, код (`.gd`, `.ts`, `.py`, …), до 128 КБ: файл
-  приходит в сессию текстом вместе с подписью. Бинарные файлы — через Web.
-- **Двусторонние вопросы и подтверждения.** Когда агент спрашивает «какой
-  вариант?» или просит разрешение на инструмент, ответить можно из Telegram:
-  варианты приходят **inline-кнопками**, есть «✏️ Свой ответ» для свободного
-  текста и «✅ Готово» для мультивыбора; разрешение — кнопками
-  «✅ Разрешить» / «⛔ Отклонить». Буквы (`A`, `B`) и обычный текст тоже
-  принимаются; ответ из Web закрывает канал в TG.
-- **Модель, контекст, сжатие.** `/model`, `/status`, `/compact`, `/mission`,
-  `/stop`, `/new` — из телефона.
-- **Проекты и сессии целиком с телефона.** В списке видны все рабочие области,
-  включая пустые; в пустой области кнопка создаёт сессию. `/newproject <путь>` (или
-  кнопка «➕ Новый проект») добавляет в реестр новую папку, `/new` создаёт диалог в
-  текущей области, 🗄 у сессии или `/archive` убирают её в архив (работа
-  останавливается, из меню и Web сессия исчезает).
-- **Команды и рассуждения — целиком, но под спойлером.** Вызовы инструментов
-  приходят с полными аргументами, а рассуждения модели — отдельным блоком
-  «🧠 Рассуждения» перед каждым ответом. И то и другое свёрнуто в
-  «раскрывающуюся цитату» Telegram (`<blockquote expandable>`) и разворачивается
-  одним тапом; `/reasoning off` отключает рассуждения для конкретного чата
-  (по умолчанию они включены).
-- **История при открытии сессии.** При привязке сразу показываются последние
-  сообщения диалога; кнопка «⬅ Раньше» листает глубже, `/history [seq]` — тоже
-  вручную. В истории видны реплики пользователя, ответы ассистента и рассуждения
-  модели («🧠 Рассуждения» спойлером), а вызовы инструментов — спойлером «🛠 имя»
-  и их можно убрать: `/history tools off` или кнопка «🛠 Вызовы» под страницей
-  (запоминается для чата, по умолчанию они показаны).
-- **Архив отдельно от списка.** В списке сессий области только неархивные; ниже
-  кнопка «🗂 Архивные (N)» — она открывает архив **этой области** с кнопкой «↩»
-  (вернуть) и «← К сессиям». Глобальный архив тоже доступен: `/archived`.
-- **Осмысленные имена сессий.** Если у сессии нет заголовка и проекций, имя
-  берётся из её журнала на диске — первое сообщение пользователя. Поэтому в
-  списке видно «Проект: … Synthriders — Beatmap Studio…», а не один и тот же
-  «Synthriders» на все одиннадцать строк; рядом дата и хвост id. Пустые сессии
-  (в журнале нет ни одного сообщения) не показываются — внизу приписка
-  «Скрыто пустых сессий: N».
-- **Уведомления о состоянии сессии.** В чат приходит: успешное завершение хода,
-  падение с текстом ошибки и подсказкой (кончились токены/квота, лимит запросов,
-  модель недоступна, переполнен контекст, сеть, ключ), достижение лимита выходных
-  токенов, аварийный обрыв, и вопрос агента («❓ Сессия задала вопрос и ждёт
-  ответа») — с названием сессии **и проекта**. По умолчанию бот **следит за всеми сессиями**,
-  включая запущенные с компьютера; `/notify bound` сужает до привязанной,
-  `/notify on | errors | off` задаёт набор событий. Под уведомлением — кнопки:
-  **🔁 Повторить** после ошибки, **▶ Продолжить** после лимита токенов,
-  **📜 Последний ответ** и **📖 История**.
+- [功能一览](#功能一览)
+- [环境要求](#环境要求)
+- [关于本 fork](#关于本-fork)
+- [安装](#安装)
+  - [一键安装脚本](#一键安装脚本)
+  - [配置](#配置)
+- [在 Web 界面中设置](#在-web-界面中设置)
+- [命令](#命令)
+- [工作原理](#工作原理)
+- [兼容性与实现细节](#兼容性与实现细节)
+- [故障排查](#故障排查)
+- [出处与许可](#出处与许可)
 
-## Установка
+## 功能一览
 
-Из npm — [`dsh-telegram-channel-ru`](https://www.npmjs.com/package/dsh-telegram-channel-ru):
+- **Web 界面设置：「设置」中的「Telegram」标签页。** 令牌、用户列表、访问控制
+  与消息格式——与 cost-meter、plugin-market 一致，无需重启 `dsh`，也无需手工
+  编辑 YAML。同一表单也能从插件卡片打开（**Plugins → dsh-telegram-channel-ru**）。
+  白名单支持多人，可按 `@username` 或数字 id 添加。
+- **接入进行中的会话。** `/sessions` → 工作区 → 会话 → 绑定。此后你在 Telegram
+  里写的所有内容都会进入同一会话；回答与工具调用在电脑上同样可见。
+- **俄语界面。** 命令、机器人菜单、选择器、`/status`、`/compact`、通知与机器人
+  资料卡——均为俄语；资料卡通过 `setMyDescription` /
+  `setMyShortDescription` 设置。
+- **归档会话已隐藏。** 菜单只显示存活的会话：同时匹配两种 id 写法
+  （`session-<uuid>` 与 `<uuid>`），遵循逐条目的 `archived` / `archivedAt`
+  投影标志，并合并宿主的 `archivedSessionIds` 列表。没有存活会话的工作区也会
+  从菜单中消失。
+- **按钮上显示会话名称。** 按钮格式为 `N. <名称> ▶/▷`；名称取自会话标题，没有
+  标题则取第一条消息（`titleInput.first.text`），再退回到 `工作区 · 日期`。
+  `▶` 表示会话在内存中，`▷` 表示绑定时将拉起；冷会话通过宿主投影 API 取名，
+  按 `updatedAt` 缓存。
+- **不只是文本。** 图片（png/jpeg/webp/gif，可带说明文字；相册合并为一条消息）
+  经宿主附件服务发送——与 Web 界面同一条通道。文本文档——`txt`、`md`、`json`、
+  `yaml`、`csv`、代码（`.gd`、`.ts`、`.py` 等）——最大 128 KB，会连同说明文字
+  以文本形式进入会话。二进制文件请走 Web 界面。
+- **双向提问与确认。** 当 agent 提出选择题或请求工具权限时，可以直接在
+  Telegram 里回答：选项以 **inline 按钮**送达，另有「✏️ 自定义回答」用于自由
+  文本、「✅ 完成」用于多选；权限请求对应「✅ 允许」/「⛔ 拒绝」按钮。字母
+  （`A`、`B`）和普通文本同样有效；在 Web 端作答会关闭 TG 侧的通道。
+- **模型、上下文与压缩。** `/model`、`/status`、`/compact`、`/mission`、
+  `/stop`、`/new`——都在手机上完成。
+- **手机上完整管理项目与会话。** 工作区列表显示所有已注册项目，包括空项目；
+  空项目里按钮可直接创建会话。`/newproject <路径>`（或「➕ 新建项目」按钮）把
+  新文件夹登记进注册表，`/new` 在当前工作区新建对话，会话旁的 🗄 或 `/archive`
+  把它移入归档（运行停止，从菜单和 Web 中消失）。
+- **命令与推理过程完整呈现，但收进折叠块。** 工具调用附带完整参数，模型推理
+  过程则在每次回答前以单独的「🧠 推理过程」块送达。两者都折叠在 Telegram 的
+  「可展开引用」里（`<blockquote expandable>`），单击即展开；`/reasoning off`
+  可对单个聊天关闭推理过程（默认开启）。
+- **打开会话即见历史。** 绑定后立刻显示对话的最新消息；「⬅ 更早」按钮继续向
+  前翻页，`/history [seq]` 也可手动翻页。历史中可见用户提问、assistant 回答与
+  模型推理过程（「🧠 推理过程」折叠块），工具调用则以「🛠 名称」折叠块显示，
+  且可以隐藏：`/history tools off` 或页面下方的「🛠 工具调用」按钮（按聊天
+  记忆，默认显示）。
+- **归档与列表分离。** 工作区的会话列表只列未归档会话；下方是「🗂 归档 (N)」
+  按钮，打开**该工作区**的归档，带「↩」（恢复）与「← 返回会话」按钮。全局
+  归档也可用：`/archived`。
+- **有意义的会话名称。** 若会话既无标题也无投影，名称会从磁盘上的会话日志
+  读取——取第一条用户消息。因此列表里看到的是「项目：… Synthriders — Beatmap
+  Studio…」，而不是十一行一模一样的「Synthriders」；旁边是日期与 id 尾段。
+  空会话（日志中没有任何消息）不显示——底部附注「已隐藏空会话：N」。
+- **会话状态通知。** 聊天中会收到：回合成功完成（✅）、失败及错误文本与提示
+  （⚠️：令牌/配额耗尽、请求频率限制、模型不可用、上下文溢出、网络、密钥）、
+  达到输出令牌上限、回合意外中断，以及 agent 的提问（「❓ 会话提问，等待
+  回答」）——均附会话名**与项目名**。默认机器人**关注所有会话**，包括从电脑
+  发起的会话；`/notify bound` 收窄到已绑定会话，`/notify on | errors | off`
+  选择事件集合。通知下方有按钮：出错后的 **🔁 重试**、令牌达到上限后的
+  **▶ 继续**，以及 **📜 上次回答**与 **📖 历史**。
+
+## 环境要求
+
+- 一套可运行的 DeepSeek Harness 及其 `web` 配置文件（`dsh web`）。
+- Harness 自带的 Node.js。
+- 来自 [@BotFather](https://t.me/BotFather) 的 Telegram 机器人令牌，以及你自己的
+  数字用户 id（[@userinfobot](https://t.me/userinfobot) 可查）——白名单是硬性
+  门禁：留空则机器人不对任何人回答。
+- 到 `api.telegram.org` 的出站 HTTPS。若网络需要代理或 VPN，请为 harness 进程
+  设置 `HTTP(S)_PROXY`，或在操作系统层面路由——插件本身不感知隧道，只使用普通
+  HTTPS 客户端（支持环境变量代理）。
+- 不需要 Python，也不需要额外服务。
+
+## 关于本 fork
+
+本副本来自
+[ciskonc/dsh-telegram-channel-ru](https://github.com/ciskonc/dsh-telegram-channel-ru)
+（fork 自 [danilinao/dsh-telegram-channel-ru](https://github.com/danilinao/dsh-telegram-channel-ru)）。以下与上游的不一致**保留原样**（本仓库只做中文文档翻译，不改代码与配置）：
+
+- 上游 `package.json` 的 `repository` / `bugs` / `homepage` 仍指向上游
+  `danilinao` 仓库；
+- `scripts/install.ps1`、`scripts/install.sh`、`scripts/manage.ps1` 的默认安装
+  源仍指向原版 `hi-wenw/dsh-telegram-channel`。
+
+因此用一键安装脚本装本 fork 时需要覆盖安装源（`install.ps1` / `manage.ps1`
+用 `-Source` 参数，`install.sh` 用环境变量 `DSH_TELEGRAM_SOURCE`），或者直接
+手工安装：
+
+```bash
+dsh plugin --profile web add github:ciskonc/dsh-telegram-channel-ru
+```
+
+## 安装
+
+### 一键安装脚本
+
+仓库自带安装脚本（Windows：`scripts/install.ps1`；Linux/macOS：
+`scripts/install.sh`）。注意脚本默认源指向**原版**，安装本 fork 需覆盖源
+（见[关于本 fork](#关于本-fork)）：
+
+```powershell
+# Windows：下载后带 -Source 执行
+irm https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/main/scripts/install.ps1 -OutFile install.ps1
+.\install.ps1 -Source 'github:ciskonc/dsh-telegram-channel-ru'
+```
+
+```bash
+# Linux / macOS：用 DSH_TELEGRAM_SOURCE 指向本 fork
+curl -fsSL https://raw.githubusercontent.com/ciskonc/dsh-telegram-channel-ru/main/scripts/install.sh \
+  | DSH_TELEGRAM_SOURCE=github:ciskonc/dsh-telegram-channel-ru bash
+```
+
+### 从 npm 安装
+
+npm 包
+[`dsh-telegram-channel-ru`](https://www.npmjs.com/package/dsh-telegram-channel-ru)：
 
 ```bash
 dsh plugin --profile web add dsh-telegram-channel-ru
-systemctl restart dsh           # плагин монтируется при старте
+systemctl restart dsh           # 插件仅在启动时挂载
 ```
 
-Из репозитория (разработка) — плагин подключается как `link:` и исполняется
-прямо из папки проекта:
+### 从仓库安装（开发）
+
+插件以 `link:` 接入，直接从项目目录运行：
 
 ```bash
 git clone https://github.com/danilinao/dsh-telegram-channel-ru
@@ -105,75 +160,74 @@ dsh plugin --profile web add link:$PWD/dsh-telegram-channel
 systemctl restart dsh
 ```
 
-В репозитории лежит уже собранный `lib/`, так что клон работает без сборки.
-Если правите код — соберите заново (`src/` → `lib/`): см.
-[BUILD.md](BUILD.md) (`npm install && npm run check`).
+仓库里已包含构建好的 `lib/`，所以克隆即可运行、无需构建。若要修改代码，请
+重新构建（`src/` → `lib/`）：见 [BUILD.md](BUILD.md)
+（`npm install && npm run check`）。
 
-Конфигурация — строка `- id: dsh-telegram-channel-ru` в `~/.dsh/profiles/web/cordis.patch.yml`
-(именно `id`-оверрайд, а не `insert`: id уже вставлен бандлом плагина):
+### 配置
+
+配置是 `~/.dsh/profiles/web/cordis.patch.yml` 中的一行
+`- id: dsh-telegram-channel-ru`（必须是按 `id` 定位的覆写行，而不是
+`insert`：`id` 已由插件 bundle 插入，重复插入会被加载器拒绝）：
 
 ```yaml
 - id: dsh-telegram-channel-ru
   name: dsh-telegram-channel-ru
   config:
-    token: "<токен от @BotFather>"
-    allowedUserIds: [<ваш числовой id из @userinfobot>]
+    token: "<@BotFather 发给你的令牌>"
+    allowedUserIds: [<你在 @userinfobot 查到的数字 id>]
 ```
 
-> **Переезд с 0.8.0 на 0.8.1.** Пакет переименован в `dsh-telegram-channel-ru`,
-> и вместе с ним изменился `id` плагина в профиле: старая строка
-> `- id: dsh-telegram-channel` больше не совпадает с именем пакета, а значит
-> конфиг (токен и белый список) не применится. Порядок: добавить в
-> `cordis.patch.yml` строку с новым `id` (и `name: dsh-telegram-channel-ru`) с тем
-> же `config`, затем удалить старую строку и сделать
-> `dsh plugin --profile web remove dsh-telegram-channel`; перезапуск — после этого.
+> **从 0.8.0 迁移到 0.8.1。** 包已更名为 `dsh-telegram-channel-ru`，插件在
+> 配置文件中的 `id` 也随之改变：旧行 `- id: dsh-telegram-channel` 与包名不再
+> 一致，配置（令牌与白名单）将不会生效。步骤：在 `cordis.patch.yml` 中加入
+> 带新 `id`（及 `name: dsh-telegram-channel-ru`）的行、`config` 保持原值，然后
+> 删除旧行并执行 `dsh plugin --profile web remove dsh-telegram-channel`；之后
+> 重启。
 
-| Ключ | Смысл |
-|---|---|
-| `token` / `DSH_TELEGRAM_TOKEN` | токен бота |
-| `allowedUserIds` / `DSH_TELEGRAM_ALLOWED_USER_IDS` | белый список; пусто — бот не отвечает никому |
-| `allowAllUsers` | `true` только для отладки |
-| `maxMessageLength` | по умолчанию 4096 |
-| `pollingTimeoutSec` | по умолчанию 30 |
-| `rendering` | `html` (по умолчанию, любой клиент) или `rich` |
-| `users` | список людей из GUI: `id`, подпись (`name`), `enabled`; главнее плоского списка |
+| 键 | 环境变量 | 含义 |
+|---|---|---|
+| `token` | `DSH_TELEGRAM_TOKEN` | 机器人令牌；缺失时轮询不会启动 |
+| `allowedUserIds` | `DSH_TELEGRAM_ALLOWED_USER_IDS` | 允许与机器人对话的用户数字 id 白名单；留空则机器人不对任何人回答 |
+| `allowAllUsers` | — | 接受任何人；仅调试用 |
+| `maxMessageLength` | — | 发出消息的分段长度，默认 4096 |
+| `pollingTimeoutSec` | — | long-poll 超时，默认 30 |
+| `rendering` | — | `html`（默认，任何客户端可用）或 `rich`（Telegram 原生富消息） |
+| `users` | — | 在 GUI 中维护的人员列表：`id`、可选 `name`、`enabled`；优先于平铺列表 |
 
-## Настройки в Web-интерфейсе
+按 `id` 定位的行必须带 `name`：缺少它时插件管理器无法把该行映射回加载器
+条目，设置表单会变成只读。
 
-Всё, что раньше правили руками в `cordis.patch.yml`, теперь есть в GUI —
-**Настройки → Telegram** (вкладка рядом с «Расходами» и «Plugins»): форма
-регистрируется в слот `settings.section` под id плагина, а заголовок вкладки
-берётся из локали (`ru`/`en`) и следует за активным языком. Та же самая форма
-по-прежнему открывается на карточке плагина (**Plugins →
-dsh-telegram-channel-ru**): обе стороны — один компонент и один `configForms`-
-скоуп, поэтому настройки не могут разойтись.
+## 在 Web 界面中设置
 
-- **Токен бота** — поле «только для записи»: DSH не отдаёт секрет в браузер
-  (`.role('secret')`), поэтому страница показывает лишь «сохранён» и строку
-  статуса «Бот подключён: @имя». Пустое поле = «оставить как есть», кнопка
-  «Проверить» заново спрашивает Telegram (`getMe`).
-- **Пользователи** — несколько человек сразу: id, подпись, галочка «Отвечать».
-  Добавление по числовому id или по `@username` (бот резолвит его через
-  `getChat`), плюс чипсы «недавно писали боту» — один клик на того, кто уже
-  постучался. Снятая галочка оставляет человека в списке, но бот не отвечает.
-- **Доступ** — «Разрешить всем» (опасно, только для отладки).
-- **Оформление** — `html` / `rich`.
-- **Дополнительно** — максимальная длина сообщения и таймаут long-poll.
+以前在 `cordis.patch.yml` 里手工编辑的内容，现在都能在 GUI 中完成——
+**设置 → Telegram**（与「费用」「Plugins」并列的标签页）：表单以插件 `id`
+注册到 `settings.section` 槽位，标签标题取自 locale（`ru`/`en`）并跟随当前
+语言。同一表单仍可从插件卡片打开（**Plugins → dsh-telegram-channel-ru**）：
+两处入口是同一个组件、同一个 `configForms` 作用域，设置不会分叉。
 
-Сохранение — одна атомарная запись в профиль: страница отправляет только
-изменённые поля, поэтому токен не переписывается заново при каждой правке.
-**Перезапуск `dsh` не нужен:** плагин слушает `loader/volatile-update`,
-останавливает старый мост и поднимает новый с новыми значениями; смещение
-`getUpdates` при этом сохраняется, так что уже обработанные сообщения не
-обрабатываются дважды.
+- **机器人令牌**——「只写」字段：DSH 不会把密钥发给浏览器
+  （`.role('secret')`），页面只显示「已保存」和状态行「机器人已连接：@名称」。
+  留空表示「保持原值」，「检查」按钮会重新询问 Telegram（`getMe`）。
+- **用户**——一次支持多人：id、备注、勾选「回答」。可按数字 id 或
+  `@username` 添加（机器人通过 `getChat` 解析），另有「近期联系过机器人」
+  快捷片，点一下即可添加已来敲过门的人。取消勾选会把人留在列表里，但机器人
+  不再回答。
+- **访问**——「允许所有人」（危险，仅调试用）。
+- **外观**——`html` / `rich`。
+- **高级**——最大消息长度与 long-poll 超时。
 
-То же самое в `cordis.patch.yml` (страница пишет именно это):
+保存是对配置文件的一次原子写入：页面只提交发生变化的字段，因此每次编辑都不会
+重写令牌。**无需重启 `dsh`：** 插件监听 `loader/volatile-update`，停掉旧桥接
+并以新值拉起新桥接；`getUpdates` 的偏移会保留，已处理过的消息不会被重复处理。
+
+同样内容在 `cordis.patch.yml` 里的样子（页面写入的正是它）：
 
 ```yaml
 - id: dsh-telegram-channel-ru
   name: dsh-telegram-channel-ru
   config:
-    token: "<токен>"
+    token: "<令牌>"
     users:
       - id: 333041652
         name: Алексей
@@ -184,357 +238,120 @@ dsh-telegram-channel-ru**): обе стороны — один компонен�
     rendering: html
 ```
 
-`allowedUserIds` (плоский список из 0.8.x) продолжает работать — он читается,
-пока `users` пуст. Первое сохранение из GUI пишет `users` и убирает
-`allowedUserIds`, чтобы не осталось второго, невидимого белого списка.
+`allowedUserIds`（0.8.x 的平铺列表）继续可用——只要 `users` 为空就会读取。
+从 GUI 首次保存时会写入 `users` 并移除 `allowedUserIds`，避免留下第二份隐形
+白名单。
 
-> **Важно про несколько человек.** Бот не разделяет доступ к сессиям: каждый из
-> списка видит все рабочие области и может привязаться к любой сессии — ровно
-> так, как это делал единственный владелец. Если это не подходит, добавляйте
-> людей точечно и держите `allowAllUsers` выключенным.
+> **关于多人的重要说明。** 机器人不区分会话的访问权限：列表中的每个人都能
+> 看到所有工作区，并能绑定任意会话——与曾经的单一所有者完全一样。若不接受，
+> 请精确地逐人添加，并保持 `allowAllUsers` 关闭。
 
-Страница берёт с хоста только несекретные сведения (`getMe`, имена из
-`getChat`) через два маршрута под `/plugins/dsh-telegram-channel-ru/settings/`
-(`info` и `resolve`); токен по ним не ходит. Нужен DSH 0.2.x: в 0.1.x у Plugins
-нет форм, и раздел просто не появится.
+页面只从宿主读取非密钥信息（`getMe`，以及来自 `getChat` 的名称），经由
+`/plugins/dsh-telegram-channel-ru/settings/` 下的两个路由（`info` 与
+`resolve`）；令牌不会经过它们。需要 DSH 0.2.x：0.1.x 的 Plugins 没有表单，
+该分区不会出现。
 
-## Команды
+## 命令
 
-| Команда | Что делает |
+| 命令 | 作用 |
 |---|---|
-| `/sessions` | рабочие области → сессии → привязка (архив и пустые скрыты) |
-| `/last` | последний вопрос-ответ привязанной сессии |
-| `/model` | сменить модель (действует со следующего хода) |
-| `/status` | модель, глубина размышлений, контекст, TTFT, токены |
-| `/compact` | сжать историю сессии (когда она свободна) |
-| `/rich` | `on` — rich-рендер, `off` — HTML (для этого чата) |
-| `/reasoning` | `on`/`off` — присылать рассуждения модели спойлером (по умолчанию `on`, запоминается для чата) |
-| `/stop` | прервать текущий ход |
-| `/mission` | список задач и прогресс |
-| `/new` | новый диалог в текущей области и привязка |
-| `/newproject <путь> [\| Название]` | добавить папку как проект (рабочую область) |
-| `/archive` | убрать привязанную сессию в архив |
-| `/archived` | список архива, кнопка «↩» возвращает сессию |
-| `/history [seq]` | предыдущие сообщения сессии: вопросы, ответы и рассуждения (листается «⬅ Раньше») |
-| `/history tools on\|off` | показывать вызовы инструментов в истории (по умолчанию `on`, запоминается для чата) |
-| `/retry` | повторить последний отправленный запрос (после ошибки) |
-| `/find <текст>` | найти сессии по названию или папке и привязаться кнопкой |
-| `/notify on\|errors\|off` | какие события присылать (всё / только ошибки / ничего) |
-| `/notify every\|bound` | за какими сессиями следить (всеми / только привязанной) |
-| `/projects` | список проектов и сессий (то же, что `/sessions`) |
-| `/unbind` | отвязать телефон (сессия на компьютере остаётся) |
-| `/cancel` | закрыть ответы/подтверждения в Telegram |
-| `/help` | помощь |
+| `/start` | 欢迎语与简要使用提示 |
+| `/sessions` | 工作区 → 会话 → 绑定（归档与空会话已隐藏） |
+| `/last` | 已绑定会话的最后一轮问答 |
+| `/model` | 更换模型（自下一回合起生效） |
+| `/status` | 模型、推理深度、上下文压力、TTFT、输入/输出令牌数、缓存命中 |
+| `/compact` | 压缩已绑定会话的历史（仅在其空闲时） |
+| `/rich` | `on` — Rich 渲染，`off` — HTML 渲染（仅当前聊天） |
+| `/reasoning` | `on`/`off` — 是否以折叠块发送模型推理过程（默认 `on`，按聊天记忆） |
+| `/stop` | 中断当前回合 |
+| `/mission` | 任务列表与进度 |
+| `/new` | 在当前工作区新建对话并绑定 |
+| `/newproject <路径> [\| 名称]` | 把文件夹登记为项目（工作区） |
+| `/archive` | 把已绑定会话移入归档 |
+| `/archived` | 归档列表，按钮「↩」恢复会话 |
+| `/history [seq]` | 会话的更早消息：提问、回答与推理过程（「⬅ 更早」翻页） |
+| `/history tools on\|off` | 是否在历史中显示工具调用（默认 `on`，按聊天记忆） |
+| `/retry` | 重试最后发送的请求（出错后） |
+| `/find <文本>` | 按名称或文件夹查找会话，点按钮绑定 |
+| `/notify on\|errors\|off` | 接收哪些事件（全部 / 仅错误 / 不接收） |
+| `/notify every\|bound` | 关注哪些会话（全部 / 仅已绑定的） |
+| `/projects` | 项目与会话列表（同 `/sessions`） |
+| `/unbind` | 解绑手机（电脑上的会话继续运行） |
+| `/cancel` | 关闭 Telegram 侧的回答/确认（Web 界面中仍可回答） |
+| `/help` | 帮助 |
 
-## Совместимость
+## 工作原理
 
-Плагин работает с **DSH 0.2.x**: каталог сессий, список моделей и создание
-сессий читаются напрямую из хост-сервисов (`sessionController.list`,
-`workspaceRegistry`, `sessionController.modelCatalog` / `selectModel` / `create`),
-потому что сервис `apiProxy`, на который опирался оригинал 0.3.5, в 0.2 удалён.
-Старый путь через `apiProxy` сохранён и используется, если сервис доступен.
-Отправка изображений тоже портирована: на 0.2 вложение уходит через
-`sessionController.prompt`.
-Проекты и архив — через `workspaceRegistry.create` / `archiveSession`.
+1. 机器人通过 long-poll 调用 `getUpdates`，只回答白名单内的用户。
+2. `/sessions` 构建工作区与会话目录，并按聊天记忆该目录，因此即使列表刷新，
+   按钮回调仍保持一致。
+3. 绑定即解析会话：存活 agent 直接使用，冷会话经宿主的 `agents.resume` 拉起。
+4. 消息经宿主的会话管线送达——与 Web 界面同一条管线——因此流式输出、工具
+   调用、提问与权限请求在发生时即可到达手机。
+5. 绑定关系在重启后保留：聊天 → 会话的映射被持久化，插件会记录恢复了多少条
+   绑定。
 
-Начиная с `0.8.0` peer-зависимости `@deepseek-ai/dsh*` рассчитаны на рантайм
-`0.2.1-alpha.2` (`^0.2.1-alpha.2`), поэтому исключение `allow-version` **не
-нужно**. Если хост обновится до несовместимой версии, DSH откажется грузить
-плагин — тогда либо правятся диапазоны, либо выдаётся исключение (см.
-[BUILD.md](BUILD.md)).
+除 Telegram Bot API 流量外，没有任何数据离开本机。
 
-## Происхождение и лицензия
+## 兼容性与实现细节
 
-Клон [hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
-(MIT, база — коммит `7af6cef`). История коммитов сохранена: в ней видны авторы
-оригинала, сверху — наши доработки. Как синхронизироваться с оригиналом и как
-публиковать — в [UPSTREAM.md](UPSTREAM.md).
+插件适配 **DSH 0.2.x**：会话目录、模型列表与会话创建直接从宿主服务读取
+（`sessionController.list`、`workspaceRegistry`、
+`sessionController.modelCatalog` / `selectModel` / `create`）——原版 0.3.5
+依赖的 `apiProxy` 服务在 0.2 中已被移除，菜单曾因此静默降级为「仅显示运行中
+会话」。本克隆读取的正是 Web 界面所读的同一批数据：
 
-Лицензия — MIT ([LICENSE](LICENSE)); уведомление об авторских правах оригинала
-сохранено.
+- `workspaceRegistry.list()`——工作区排序、标题、会话 id；
+  `workspaceRegistry.archivedSessionIds`——归档集合；
+- `sessionController.list()`——所有已存储会话及其投影（`title`、
+  `titleInput`、用于 `blank`/`running` 判定的 `sessionListMetadata`）；
+- `sessionController.projections({ sessionId })`——冷会话的名称。
 
----
+模型列表与切换走同一服务（`sessionController.modelCatalog()` 与
+`sessionController.selectModel({ sessionId, provider, model, reasoningEffort })`），
+`/new` 使用 `sessionController.create({ workspaceId | cwd })`。
 
-# English
+旧的 `apiProxy` 路径仍会优先尝试，因此插件也能在 0.1.x 宿主上工作。归档检查
+前会对会话 id 做规范化，因为宿主注册表混用两种写法。
 
-## About
+图片发送同样完成移植：0.2 下附件经 `sessionController.prompt({ requestId,
+sessionId, mode: 'queue', content })` 发送，content 部件与 Web 界面相同。
+项目与归档使用 `workspaceRegistry.create(path, title)` 与
+`workspaceRegistry.archiveSession(id, { stopActivity: true })`——归档时运行被
+停止，而不是留着空烧令牌。
 
-A Telegram remote for **DeepSeek Harness** (`dsh`): attach a live web session from
-your phone and keep working in the *same* conversation — one trajectory, two
-sides, in the spirit of Codex-style remote control.
-
-The desktop session is the source of truth. The plugin runs inside the `dsh web`
-process, never spawns a second agent and never forks the context: whatever you
-send from the phone lands in the session that is already open on the computer,
-and both sides see the same messages, tool calls and answers.
-
-This is a **Russian clone of [hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
-with additions**, built on the `0.3.5` base (commit `7af6cef`). See
-[UPSTREAM.md](UPSTREAM.md) for the exact diff against the original and for the
-sync/publish workflow.
-
-## Features
-
-- **Attach to a live session.** `/sessions` walks workspace → session → attach.
-  After attaching, plain text (and images) go straight into that session.
-- **Russian UI.** Every user-facing string — commands, Telegram command menu,
-  pickers, `/status`, `/compact`, notifications, errors — is Russian, and the bot
-  carries a Russian profile card (`setMyDescription` / `setMyShortDescription`).
-- **Archived sessions hidden.** The picker only lists live sessions. Archived ids
-  are matched in both spellings (`session-<uuid>` and `<uuid>`), the per-item
-  `archived` / `archivedAt` flags are honoured, and `archivedSessionIds` from the
-  host is merged in. Workspaces left with nothing live disappear from the menu.
-- **Session names on the buttons.** A button reads `N. <name> ▶/▷`, where the
-  name comes from the session title, else the first user message
-  (`titleInput.first.text`), else `workspace · date`. `▶` means the session is
-  live in memory, `▷` means it is parked and will be resumed on attach. Cold
-  sessions are named through the host's projection API, cached by `updatedAt`.
-- **Images, not just text.** PNG/JPEG/WebP/GIF, with or without a caption; album
-  photos are merged into a single message. Images go through the host attachment
-  service, the same channel the web UI uses.
-- **Reasoning and tool calls, collapsed.** Each answer arrives after a
-  «🧠 Рассуждения» blockquote holding the model's thinking, and every tool call
-  arrives with its full arguments; both are Telegram expandable quotes
-  (`<blockquote expandable>`) that open with one tap. `/reasoning off` silences
-  the reasoning for one chat.
-- **Not only text.** Photos (png/jpeg/webp/gif, captions and albums) and
-  text documents — `txt`, `md`, `json`, `yaml`, `csv`, code (`.gd`, `.ts`,
-  `.py`, …), up to 128 KB — arrive in the session as prompt text next to the
-  caption. Binary files go through the web UI.
-- **Two-way questions and approvals.** When the agent asks a multiple-choice
-  question or requests permission for a tool, you can answer from Telegram:
-  options arrive as **inline buttons**, alongside «✏️ Свой ответ» for free-form
-  text and «✅ Готово» for multi-select; approvals get
-  «✅ Разрешить» / «⛔ Отклонить» buttons. Letters (`A`, `B`) and plain text
-  still work. An answer given in the web UI closes the Telegram channel.
-- **Model, context and compaction from the phone.** `/model`, `/status`,
-  `/compact`, `/mission`, `/stop`, `/new`.
-- **Projects and sessions, fully managed from the phone.** The workspace list
-  shows every registered project including empty ones; an empty project offers a
-  "create session here" button. `/newproject <path> [ | Title]` (or the
-  "➕ Новый проект" button) registers a new folder, `/new` creates a session in
-  the current workspace, and 🗄 next to a session (or `/archive`) moves it to the
-  archive — the session is stopped and disappears from both the menu and the web
-  UI.
-- **Commands and reasoning, in full but collapsed.** Tool calls arrive with
-  their complete arguments and the model's reasoning as its own block; both are
-  wrapped in a Telegram expandable quote (`<blockquote expandable>`), so they stay
-  out of the way until tapped.
-- **Conversation history on attach.** Binding a session immediately shows the last
-  messages; the "⬅ Earlier" button pages further back, and `/history [seq]` does
-  it manually. User prompts, assistant replies and the model's reasoning ("🧠"
-  spoiler) are always included; tool calls ("🛠" spoiler) can be hidden with
-  `/history tools off` or the "🛠 Calls" button under the page (per chat).
-- **Archive kept apart.** The session list shows only non-archived sessions; a
-  "🗂 Архивные (N)" button opens the archive of **that workspace** with "↩"
-  (restore) and "← К сессиям" (back). The global archive is `/archived`.
-- **Meaningful session names.** When a session has neither title nor projections,
-  the name is read from its session log on disk (the first user message), so the
-  list reads "Проект: … Synthriders — Beatmap Studio…" instead of the same
-  project name on every row; the date and id tail follow.
-- **Session state notifications.** The chat receives a ✅ when a turn completes,
-  a ⚠️ with the error text plus a hint when it fails (quota/tokens exhausted,
-  rate limit, model unavailable, context overflow, network, credentials), a
-  warning for the output-token ceiling and for crash-orphaned turns, and
-  "❓ the session asked a question and is waiting" — each with the session name
-  and its project.
-  By default the bot **follows every session**, including turns started on the
-  desktop; `/notify bound` narrows it to the attached session, and
-  `/notify on | errors | off` picks the event set.
-
-## Requirements
-
-- A working DeepSeek Harness with the `web` profile (`dsh web`).
-- Node.js as shipped with Harness.
-- A Telegram bot token from [@BotFather](https://t.me/BotFather) and your own
-  numeric user id from [@userinfobot](https://t.me/userinfobot) — the allowlist is
-  a hard gate: with it empty, the bot answers nobody.
-- Outbound HTTPS to `api.telegram.org`. If your network needs a proxy or a VPN,
-  set `HTTP(S)_PROXY` for the harness process or route it at the OS level — the
-  plugin itself knows nothing about tunnels and just uses an ordinary HTTPS
-  client (with environment proxy support).
-- No Python, no extra services.
-
-## Installation
-
-```bash
-git clone https://github.com/danilinao/dsh-telegram-channel-ru /path/to/dsh-telegram-channel
-dsh plugin --profile web add link:/path/to/dsh-telegram-channel
-systemctl restart dsh        # the plugin is mounted at startup only
-```
-
-Or install the published package instead of the checkout:
-`dsh plugin --profile web add dsh-telegram-channel-ru`.
-
-The repository ships a built `lib/`, so a clone runs as-is. If you edit `src/`,
-rebuild it (`npm install && npm run check`) — DSH executes `lib/index.js`, never
-the TypeScript sources. See [BUILD.md](BUILD.md).
-
-### Configuration
-
-Put an **id-targeted override** in `~/.dsh/profiles/web/cordis.patch.yml` (the
-row id is already inserted by the plugin bundle, so re-`insert` would create a
-duplicate and the loader would reject it):
-
-```yaml
-- id: dsh-telegram-channel-ru
-  name: dsh-telegram-channel-ru
-  config:
-    token: "<BotFather token>"
-    allowedUserIds: [123456789]
-    allowAllUsers: false
-    maxMessageLength: 4096
-    pollingTimeoutSec: 30
-    rendering: html
-```
-
-| Key | Environment variable | Meaning |
-|---|---|---|
-| `token` | `DSH_TELEGRAM_TOKEN` | bot token; without it polling never starts |
-| `allowedUserIds` | `DSH_TELEGRAM_ALLOWED_USER_IDS` | numeric user ids allowed to talk to the bot; empty = nobody |
-| `allowAllUsers` | — | accept anyone; debugging only |
-| `maxMessageLength` | — | outgoing message chunk size, default 4096 |
-| `pollingTimeoutSec` | — | long-poll timeout, default 30 |
-| `rendering` | — | `html` (default, works in every client) or `rich` (Telegram native rich messages) |
-| `users` | — | list of people edited in the GUI: `id`, optional `name`, `enabled`; wins over the flat list |
-
-`name` is required on an id-targeted row: without it the plugin manager cannot map
-the row back to its loader entry and the settings form becomes read-only.
-
-### Settings in the Web UI
-
-Open **Plugins → dsh-telegram-channel-ru** in the sidebar: the plugin card carries
-the same settings as a page, so no YAML editing and no `systemctl restart dsh`.
-
-- **Bot token** — write-only. DSH strips `.role('secret')` fields from the settings
-  document, so the page only shows "saved" plus a live status line ("Connected as
-  @bot"); leaving the field empty keeps the current token. **Check** asks Telegram
-  again (`getMe`).
-- **Users** — several people with an id, an optional label and an "Answers" toggle.
-  Add by numeric id or by `@username` (resolved server-side through `getChat`), or
-  click one of the "recently wrote to the bot" chips. A muted user stays listed but
-  is refused by the bot.
-- **Access** — "Allow everyone" (dangerous, debugging only).
-- **Appearance** — `html` / `rich`.
-- **Advanced** — maximum message length and the long-poll timeout.
-
-Saving is one atomic profile write that restates only the changed fields, so the
-token is not rewritten on every edit. The plugin listens for
-`loader/volatile-update`, stops the old bridge and starts a new one with the new
-values — carrying the `getUpdates` offset over, so nothing is answered twice.
-
-The page reads only non-secret facts from the host (`getMe`, names from `getChat`)
-through two routes under `/plugins/dsh-telegram-channel-ru/settings/` (`info`,
-`resolve`); the token never travels through them. This needs DSH 0.2.x — 0.1.x has
-no settings forms, and the section simply does not appear.
-
-**Everyone in the list shares the sessions.** The bot does not separate access
-between users: each allowlisted person sees every workspace and may attach to any
-session, exactly as the single owner could. Add people deliberately and keep
-`allowAllUsers` off.
-
-## Commands
-
-| Command | What it does |
-|---|---|
-| `/start` | welcome text and short usage hint |
-| `/sessions` | workspace list → session list → attach (archive and blank sessions hidden) |
-| `/last` | last question/answer of the attached session |
-| `/model` | switch the session's model (takes effect on the next turn) |
-| `/status` | model, reasoning effort, context pressure, TTFT, input/output tokens, cache hit |
-| `/compact` | compact the attached session's history (only while it is idle) |
-| `/rich` | `on` — rich rendering, `off` — HTML (this chat only, remembered) |
-| `/reasoning` | `on`/`off` — mirror the model's reasoning as a spoiler (default `on`, per chat) |
-| `/stop` | abort the current turn |
-| `/mission` | todo list and progress |
-| `/new` | create a new session in the current workspace and attach to it |
-| `/newproject <path> [\| Title]` | register a folder as a project (workspace) |
-| `/archive` | move the attached session to the archive |
-| `/archived` | archived sessions, "↩" restores one |
-| `/history [seq]` | earlier messages of the session: prompts, replies, reasoning ("⬅ Earlier" pages back) |
-| `/history tools on\|off` | show tool calls in the history (default `on`, per chat) |
-| `/retry` | resend the last prompt (after an error) |
-| `/find <text>` | find sessions by title or folder and attach with a button |
-| `/notify on\|errors\|off` | which events this chat receives (all / errors only / none) |
-| `/notify every\|bound` | which sessions to follow (all / attached only) |
-| `/projects` | project/session list (alias of `/sessions`) |
-| `/unbind` | detach the phone; the desktop session keeps running |
-| `/cancel` | close Telegram-side questions/approvals (they stay answerable in the web UI) |
-| `/help` | help |
-
-## How it works
-
-1. The bot long-polls `getUpdates` and answers only users from the allowlist.
-2. `/sessions` builds a catalog of workspaces and sessions and remembers it against
-   your chat, so button callbacks stay consistent even if the list is refreshed.
-3. Attaching resolves the session: a live agent is used as-is, a cold session is
-   resumed through the host's `agents.resume`.
-4. Messages are delivered through the host's session pipeline — the same one the
-   web UI uses — so streaming, tool calls, questions and approvals reach the phone
-   while they happen.
-5. Bindings survive restarts: the chat → session map is persisted, and the plugin
-   logs how many bindings it restored.
-
-Nothing leaves the machine except the Telegram Bot API traffic.
-
-## Implementation notes for DSH 0.2.x
-
-The original 0.3.5 talked to a host service named `apiProxy`, which no longer
-exists in DSH 0.2 — the menu silently degraded to "running sessions only". This
-clone reads the same data the web UI reads, from host services:
-
-- `workspaceRegistry.list()` — workspace ordering, titles, session ids;
-  `workspaceRegistry.archivedSessionIds` — the archive set;
-- `sessionController.list()` — every stored session with its projections
-  (`title`, `titleInput`, `sessionListMetadata` for `blank`/`running`);
-- `sessionController.projections({ sessionId })` — names for cold sessions.
-
-The model list and model switching go through the same service
-(`sessionController.modelCatalog()` and
-`sessionController.selectModel({ sessionId, provider, model, reasoningEffort })`),
-and `/new` uses `sessionController.create({ workspaceId | cwd })`.
-
-The old `apiProxy` route is still attempted first, so the plugin also works on
-0.1.x hosts. Session ids are normalised before the archive check, because the
-host registry mixes both spellings.
-
-Image sending is ported as well: on 0.2 the attachment goes through
-`sessionController.prompt({ requestId, sessionId, mode: 'queue', content })` with
-the same content parts the web UI sends. Projects and archiving use
-`workspaceRegistry.create(path, title)` and
-`workspaceRegistry.archiveSession(id, { stopActivity: true })`, so an archived
-session is stopped rather than left burning tokens.
-
-Since `0.8.0` the `@deepseek-ai/dsh*` peer ranges target the current runtime
-(`^0.2.1-alpha.2`), so **no `allow-version` exemption is needed**. If the host
-moves to an incompatible version, DSH refuses to load the plugin — either widen
-the ranges or grant the exemption:
+自 `0.8.0` 起，peer 依赖 `@deepseek-ai/dsh*` 的版本范围以运行时
+`0.2.1-alpha.2`（`^0.2.1-alpha.2`）为准，因此**不需要** `allow-version` 豁免。
+若宿主升级到不兼容版本，DSH 将拒绝加载插件——此时要么调整版本范围，要么
+签发豁免（见 [BUILD.md](BUILD.md)）：
 
 ```bash
 dsh plugin --profile web allow-version dsh-telegram-channel-ru@<version> \
   --dsh-version <dsh version> --accept-risk
 ```
 
-Exemptions are stored per profile in `~/.dsh/profiles/web/compatibility.json`.
+豁免按配置文件存放在 `~/.dsh/profiles/web/compatibility.json`。
 
-## Troubleshooting
+## 故障排查
 
-| Symptom | Cause / fix |
+| 症状 | 原因 / 处理 |
 |---|---|
-| Bot never answers | no `token`, or `allowedUserIds` is empty / does not contain your numeric id |
-| "long polling" errors, silence | `api.telegram.org` unreachable from the host — check proxy/VPN, not the plugin |
-| Menu says only running sessions | host neither exposes `apiProxy` nor `sessionController` — check your DSH version |
-| `duplicate loader entry id` | the profile patch used `insert` for an id the bundle already inserts; use an id-targeted row |
-| `/model` unavailable | session not attached, or the host has neither `apiProxy` nor `sessionController.modelCatalog` |
-| Old bot menu in a Telegram client | the client caches the command list; reopen the chat (or restart the app) |
-| Plugin does not load after an upgrade | version exemption missing for the new exact version |
+| 机器人从不回答 | 缺少 `token`，或 `allowedUserIds` 为空 / 不含你的数字 id |
+| 「long polling」报错、长时间无响应 | 宿主机到不了 `api.telegram.org`——检查代理/VPN，而不是插件 |
+| 菜单只显示运行中的会话 | 宿主既未暴露 `apiProxy` 也未暴露 `sessionController`——检查 DSH 版本 |
+| `duplicate loader entry id` | 配置补丁对 bundle 已插入的 `id` 使用了 `insert`；应改为按 `id` 定位的行 |
+| `/model` 不可用 | 会话未绑定，或宿主既无 `apiProxy` 也无 `sessionController.modelCatalog` |
+| Telegram 客户端里是旧的机器人菜单 | 客户端缓存了命令列表；重新打开聊天（或重启应用） |
+| 升级后插件不加载 | 新的精确版本缺少版本豁免 |
 
-## Origin and license
+## 出处与许可
 
-Clone of [hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
-(MIT), base commit `7af6cef`. DSH runs the package through `main: lib/index.js`,
-so `lib/` is the executed output and `src/` is the TypeScript source that has to
-be kept in step with it. Upstream authorship is preserved in the git history; our
-changes sit on top. See [UPSTREAM.md](UPSTREAM.md).
+[hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
+的克隆版（MIT，基础提交 `7af6cef`）。提交历史完整保留：既看得到原作者，也能
+看到叠加在其上的本分支改动。如何与原版同步、如何发布，见
+[UPSTREAM.md](UPSTREAM.md)。
 
-MIT — see [LICENSE](LICENSE). The original copyright notice is preserved.
+DSH 经 `main: lib/index.js` 运行本包，因此 `lib/` 是实际执行的构建产物，
+`src/` 是必须与之保持同步的 TypeScript 源码。
+
+许可证为 MIT（[LICENSE](LICENSE)）；原版版权声明已保留。

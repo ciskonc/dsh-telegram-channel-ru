@@ -259,9 +259,9 @@ export function applyWith(
   const resolvePerson = async (query: string): Promise<ResolvedPerson> => {
     const current = bridge
     if (current !== undefined) return current.resolvePerson(query)
-    if (resolved.token.length === 0) throw new Error('сначала задайте токен бота')
+    if (resolved.token.length === 0) throw new Error('请先设置机器人 Token')
     const chat = await clientFor(resolved.token).getChat?.(/^\d+$/.test(query) ? Number(query) : query)
-    if (chat === undefined) throw new Error('этот клиент Telegram не умеет искать пользователей')
+    if (chat === undefined) throw new Error('此 Telegram 客户端不支持查找用户')
     const name = [chat.first_name, chat.last_name].filter(Boolean).join(' ').trim()
     return {
       id: chat.id,

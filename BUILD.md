@@ -1,221 +1,213 @@
-# Сборка, проверки, публикация
+# 构建、检查与发布
 
-Проект самодостаточен: после `npm install` собирается, проверяется и пакуется
-без внешней машины и без ручного дублирования кода.
+项目自成一体：`npm install` 之后即可构建、检查与打包，无需外部机器，也无需
+手工复制代码。
 
-## Что где
+## 各文件职责
 
-| Путь | Роль |
+| 路径 | 职责 |
 |---|---|
-| `src/*.ts` | **источник истины**, правим только здесь |
-| `lib/*.js`, `lib/*.d.ts` | результат `npm run build` (tsc); DSH грузит `main: lib/index.js` |
-| `client/client.js` | **браузерная половина** страницы настроек: классический скрипт для `window.__ModuleLoader__`, без сборки — правим и коммитим как есть |
-| `tests/` | `node:test` по исходникам (`src/`), плюс `tests/lib/` — проверка свежести сборки |
-| `tests/browser/` | ручная проверка страницы в headless Chrome (`npm run test:browser`), вне `npm run check` |
-| `tsconfig.json` | `target ES2022`, `module NodeNext`, `strict`, `rootDir src`, `outDir lib` |
+| `src/*.ts` | **唯一事实来源**，只在这里修改 |
+| `lib/*.js`、`lib/*.d.ts` | `npm run build`（tsc）的产物；DSH 加载 `main: lib/index.js` |
+| `client/client.js` | 设置页面的**浏览器端一半**：面向 `window.__ModuleLoader__` 的传统脚本，不经构建——直接修改并按原样提交 |
+| `tests/` | 针对 `src/` 源码的 `node:test`；另有 `tests/lib/` 负责检查构建新鲜度 |
+| `tests/browser/` | 在 headless Chrome 中人工检查页面（`npm run test:browser`），不在 `npm run check` 之内 |
+| `tsconfig.json` | `target ES2022`、`module NodeNext`、`strict`、`rootDir src`、`outDir lib` |
 
-`lib/` коммитится в git намеренно: DSH подключает плагин как `link:`-зависимость
-и исполняет файлы из репозитория, поэтому клон без сборки тоже должен работать.
-Правило простое: **поменял `src/` — пересобери `lib/` тем же коммитом.**
+`lib/` 是有意提交进 git 的：DSH 以 `link:` 依赖方式接入插件并直接执行仓库里
+的文件，因此克隆后不做构建也必须能运行。规则很简单：**改了 `src/`，就在同一
+次提交里重建 `lib/`。**
 
-## Требования
+## 环境要求
 
-- Node.js ≥ 22 (в репозитории проверено на 26.x: тесты идут через `tsx`).
-- npm (или pnpm) для установки dev-зависимостей.
-- Сеть до `registry.npmjs.org` — только на `npm install`.
+- Node.js ≥ 22（仓库中在 26.x 上验证过：测试经 `tsx` 运行）。
+- npm（或 pnpm）用于安装开发依赖。
+- 仅在 `npm install` 时需要访问 `registry.npmjs.org`。
 
-## Установка зависимостей
-
-```bash
-npm install          # ставит tsc, tsx, @types/node и peer-пакеты DSH для типов
-```
-
-`@deepseek-ai/dsh-*` стоят и в `peerDependencies` (их даёт рантайм DSH), и в
-`devDependencies` — точными версиями, с которыми работает хост
-(`0.2.1-alpha.2`). Так `tsc` проверяет код против настоящих типов, а не против
-заглушек.
-
-## Сборка
+## 安装依赖
 
 ```bash
-npm run build        # tsc: src/ → lib/ (js + .d.ts)
-npm run clean        # удалить lib/ (перед чистым релизом)
-npm run typecheck    # только проверка типов, без записи файлов
+npm install          # 安装 tsc、tsx、@types/node 以及用于类型的 DSH peer 包
 ```
 
-## Проверки
+`@deepseek-ai/dsh-*` 同时出现在 `peerDependencies`（由 DSH 运行时提供）与
+`devDependencies`（与宿主实际运行版本一致的精确版本，`0.2.1-alpha.2`）中。
+这样 `tsc` 校验代码时面对的是真实类型，而不是占位声明。
+
+## 构建
 
 ```bash
-npm test             # 99 тестов по src/ (tsx + node:test)
-npm run test:lib     # 3 теста: lib/ собран из текущего src/ (паритет и тексты)
-npm run check        # typecheck → build → test → test:lib (то, что гоняем перед коммитом)
-npm run test:browser # страница настроек в headless Chrome: настоящий React, 19 проверок
+npm run build        # tsc：src/ → lib/（js + .d.ts）
+npm run clean        # 删除 lib/（干净发布前）
+npm run typecheck    # 仅类型检查，不写文件
 ```
 
-`test:browser` рендерит `client/client.js` с настоящим React (devDependencies,
-UMD-сборки из `node_modules/react/umd`) в `google-chrome --headless` и проходит
-страницу как человек: статус, добавление по `@username`, снятие галочки,
-сохранение (проверяются сами ops — что пишется только изменённое и что старый
-`allowedUserIds` убирается), удаление, предупреждение «разрешить всем». Без
-Chrome или без `node_modules/react/umd` скрипт выходит с кодом 0 и пишет
-«skipped», поэтому в `npm run check` он не входит. `CHROME_PATH` задаёт браузер
-явно.
-
-Проверки браузерной половины без Chrome: `tests/client-bundle.test.ts` грузит
-`client/client.js` через поддельный `window.__ModuleLoader__` и проверяет, что
-бандл регистрируется под именем пакета, кладёт форму в слот
-`plugins.bundle.config` с ключом `dsh-telegram-channel-ru` и берёт настройки из
-`ctx.configForms.get('dsh-telegram-channel-ru')`.
-
-Тесты не требуют ни бота, ни сети: Telegram-клиент замокан, а каталог
-изолирован через `DSH_HOME` (иначе в тесты протекают реальные сессии хоста) и
-`DSH_TELEGRAM_BINDINGS_FILE`.
-
-## Пакет
+## 检查
 
 ```bash
-npm pack             # собрать tarball, проверить состав без публикации
-npm pack --dry-run   # только список файлов
+npm test             # 针对 src/ 的 128 个测试（tsx + node:test）
+npm run test:lib     # 3 个测试：lib/ 由当前 src/ 构建（导出与文案一致性）
+npm run check        # typecheck → build → test → test:lib（提交前跑的就是它）
+npm run test:browser # headless Chrome 中的设置页面：真实 React，19 项检查
 ```
 
-В пакет попадают `lib/`, `client/`, `src/`, `scripts/`, `cordis.patch.yml`, `README.md`,
-`UPSTREAM.md`, `BUILD.md`, `LICENSE` (поле `files`). `prepublishOnly` делает
-`clean → build → test → test:lib`, поэтому опубликовать несобранный пакет
-нельзя.
+`test:browser` 用真实 React（devDependencies，`node_modules/react/umd` 的
+UMD 构建）在 `google-chrome --headless` 中渲染 `client/client.js`，并像人一样
+走完页面：状态、按 `@username` 添加、取消勾选、保存（直接校验 ops 本身——
+只写入变化字段、且旧的 `allowedUserIds` 被移除）、删除、「允许所有人」警告。
+没有 Chrome 或没有 `node_modules/react/umd` 时，脚本以退出码 0 结束并输出
+「skipped」，因此它不在 `npm run check` 之内。`CHROME_PATH` 可显式指定浏览器。
 
-## Установка плагина в DSH
+无 Chrome 时的浏览器端检查：`tests/client-bundle.test.ts` 通过假的
+`window.__ModuleLoader__` 加载 `client/client.js`，验证 bundle 以包名注册、
+表单放入 `plugins.bundle.config` 槽位（键为 `dsh-telegram-channel-ru`）、
+设置取自 `ctx.configForms.get('dsh-telegram-channel-ru')`。
 
-Из репозитория (разработка):
+测试既不需要机器人也不需要网络：Telegram 客户端是 mock 的，目录通过
+`DSH_HOME`（否则宿主的真实会话会泄入测试）与 `DSH_TELEGRAM_BINDINGS_FILE`
+隔离。
+
+## 打包
+
+```bash
+npm pack             # 构建 tarball，不发布即检查内容
+npm pack --dry-run   # 只列文件清单
+```
+
+进入包内的有 `lib/`、`client/`、`src/`、`scripts/`、`cordis.patch.yml`、
+`README.md`、`UPSTREAM.md`、`BUILD.md`、`LICENSE`（`files` 字段）。
+`prepublishOnly` 会执行 `clean → build → test → test:lib`，所以未构建的包
+无法发布。
+
+## 在 DSH 中安装插件
+
+从仓库安装（开发）：
 
 ```bash
 dsh plugin --profile web add link:/home/alexey/projects/tg-bot-dsh
-systemctl restart dsh          # плагин монтируется только при старте
+systemctl restart dsh          # 插件仅在启动时挂载
 ```
 
-Из npm:
+从 npm 安装：
 
 ```bash
 dsh plugin --profile web add dsh-telegram-channel-ru
 ```
 
-Конфиг — id-оверрайд в `~/.dsh/profiles/web/cordis.patch.yml` (токен, белый
-список); подробности в `README.md`. `id` строки равен имени пакета, поэтому при
-переименовании пакета меняется и `id` — старую строку с конфигом нужно перенести
-(см. раздел про переезд в `README.md`).
+配置是 `~/.dsh/profiles/web/cordis.patch.yml` 中按 `id` 定位的覆写行（令牌、
+白名单）；细节见 `README.md`。该行的 `id` 等于包名，因此包改名时 `id` 也要
+跟着改——旧的配置行需要迁移（见 `README.md` 中的迁移章节）。
 
-## Версия и совместимость
+## 版本与兼容性
 
-DSH сверяет peer-зависимости `@deepseek-ai/dsh*` с версией рантайма. С 0.8.0
-диапазоны рассчитаны на текущий хост (`^0.2.1-alpha.2`), поэтому **исключение
-`allow-version` не нужно**. Если хост обновится до несовместимой версии, DSH
-откажется грузить плагин — тогда либо правим диапазоны, либо выдаём исключение:
+DSH 会把 peer 依赖 `@deepseek-ai/dsh*` 与运行时版本比对。自 0.8.0 起，版本
+范围以当前宿主为准（`^0.2.1-alpha.2`），因此**不需要** `allow-version`
+豁免。若宿主升级到不兼容版本，DSH 将拒绝加载插件——此时要么调整版本范围，
+要么签发豁免：
 
 ```bash
-dsh plugin --profile web allow-version dsh-telegram-channel-ru@<версия> \
-  --dsh-version <версия dsh> --accept-risk
+dsh plugin --profile web allow-version dsh-telegram-channel-ru@<version> \
+  --dsh-version <dsh version> --accept-risk
 ```
 
-Исключения копятся в `~/.dsh/profiles/web/compatibility.json`.
+豁免累积存放在 `~/.dsh/profiles/web/compatibility.json`。
 
-## Публикация
+## 发布
 
 ```bash
-npm version minor --no-git-tag-version   # или major/patch — поднимает версию
-npm run check                            # всё зелёное
+npm version minor --no-git-tag-version   # 或 major/patch——提升版本号
+npm run check                            # 全绿
 git commit -am "release: vX.Y.Z"
 git tag vX.Y.Z
-./PUBLISH.sh                             # GitHub: push main + теги (токен из хранилища DSH)
+./PUBLISH.sh                             # GitHub：push main + 标签（令牌取自 DSH 凭据库）
 ```
-Толчок тега `vX.Y.Z` запускает GitHub Actions и **публикацию в npm** (см. ниже).
 
-Релиз (GitHub) делается на каждое **крупное** изменение: заголовок — версия,
-описание — из `CHANGELOG.md`. Мелкие правки едут обычными коммитами.
+推送标签 `vX.Y.Z` 会触发 GitHub Actions 并**发布到 npm**（见下文）。
 
-### npm: публикация из GitHub Actions (основной путь)
+GitHub Release 针对**大型**改动发布：标题是版本号，描述取自
+`CHANGELOG.md`。小改动走普通提交。
 
-Пакет — `dsh-telegram-channel-ru` (владелец `lex1133`). Публикует workflow
-[`.github/workflows/publish.yml`](.github/workflows/publish.yml) через **Trusted
-Publishing** (OIDC): в `package.json` нет токенов, в настройках репозитория нет
-секретов — npm выдаёт короткоживущий токен за доверие к конкретному workflow
-этого репозитория (`npm trust github`, он же Trusted Publisher на сайте).
-Provenance (`--provenance`) прикрепляется автоматически, и версия на npm
-получает провенанс-аттестацию: видно, из какого коммита и какого workflow она
-собрана.
+### npm：从 GitHub Actions 发布（主要路径）
+
+包为 `dsh-telegram-channel-ru`（所有者 `lex1133`）。发布由
+[`.github/workflows/publish.yml`](.github/workflows/publish.yml) 以
+**Trusted Publishing**（OIDC）完成：`package.json` 里没有令牌，仓库设置里
+没有密钥——npm 因对该仓库特定 workflow 的信任而发放短效令牌（`npm trust
+github`，即网站上的 Trusted Publisher）。Provenance（`--provenance`）自动
+附加，npm 上的版本会拿到出处证明：可见它由哪个提交、哪个 workflow 构建。
 
 ```bash
-git tag v0.9.0 && git push origin v0.9.0   # → Actions: npm ci, npm run check, npm publish
+git tag v0.9.0 && git push origin v0.9.0   # → Actions：npm ci、npm run check、npm publish
 ```
 
-Первый прогон — `v0.8.2` (2026-10-22), `conclusion: success`, в логе
+首次运行是 `v0.8.2`（2026-10-22），`conclusion: success`，日志中有
 `publish Signed provenance statement with source and build information from
-GitHub Actions`; версия стала публичной примерно через полторы минуты
-(`Your package is being processed and may take a few minutes to become
-available` — это нормально, повторно публиковать не надо).
+GitHub Actions`；版本约一分半钟后公开
+（`Your package is being processed and may take a few minutes to become
+available`——这是正常现象，不要重复发布）。
 
-Доверие привязано к паре «репозиторий + файл workflow» —
-`danilinao/dsh-telegram-channel-ru` + `publish.yml`. **Переименование репозитория
-или файла workflow ломает публикацию:** OIDC-claims перестают совпадать с
-настроенным доверием. Тогда `npm trust revoke` + повторный `npm trust github`
-(или правка на странице пакета). То же — при переносе пакета в организацию.
+信任绑定在「仓库 + workflow 文件」这对组合上——
+`danilinao/dsh-telegram-channel-ru` + `publish.yml`。**重命名仓库或 workflow
+文件会破坏发布：** OIDC 声明不再与已配置的信任匹配。此时执行
+`npm trust revoke` 后重新 `npm trust github`（或在包页面上修改）。把包迁入
+组织时同理。
 
-Workflow идемпотентен: если версия из `package.json` уже есть в реестре, шаг
-публикации пропускается, а при расхождении тега и версии сборка падает.
+workflow 是幂等的：若 `package.json` 中的版本已在注册表中，发布步骤会被
+跳过；标签与版本不一致时构建会失败。
 
-Состояние доверия (нужна 2FA-сессия; granular-токену с bypass 2FA оба запроса
-отвечают 403, поэтому `trust list` из скрипта часто не читается):
+查看信任状态（需要 2FA 会话；可绕过 2FA 的 granular 令牌对这两个请求都得到
+403，所以脚本里的 `trust list` 经常读不到）：
 
 ```bash
-npm trust list dsh-telegram-channel-ru       # что настроено
+npm trust list dsh-telegram-channel-ru       # 查看当前配置
 npm trust revoke dsh-telegram-channel-ru --id=<id>
 ```
 
-Ещё одна грабля токена: **пуш изменений в `.github/workflows/*` требует scope
-`workflow`** (fine-grained: `Workflows: Read and write`, classic: `workflow`).
-Без него `git push` отвечает `refusing to allow a Personal Access Token to create
-or update workflow .github/workflows/publish.yml without workflow scope` — сам
-файл при этом уже в коммите, достаточно расширить scope и повторить `./PUBLISH.sh`.
+另一个令牌相关的坑：**向 `.github/workflows/*` 推送改动要求 `workflow`
+scope**（fine-grained：`Workflows: Read and write`；classic：`workflow`）。
+缺少它时 `git push` 会回答 `refusing to allow a Personal Access Token to create
+or update workflow .github/workflows/publish.yml without workflow scope`——
+文件本身已在提交里，扩展 scope 后重跑 `./PUBLISH.sh` 即可。
 
-Правка доверия требует 2FA и сессии npm (granular-токен с bypass 2FA для
-`npm trust` не годится) — это делает владелец аккаунта на
-<https://www.npmjs.com/package/dsh-telegram-channel-ru/access>.
+修改信任需要 2FA 和 npm 会话（可绕过 2FA 的 granular 令牌不能用于
+`npm trust`）——这一步由账号所有者在
+<https://www.npmjs.com/package/dsh-telegram-channel-ru/access> 上完成。
 
-### npm: локальная публикация (запасной путь)
+### npm：本地发布（备用路径）
 
 ```bash
-./PUBLISH-npm.sh            # npm publish, токен NPM_TOKEN из хранилища DSH
-./PUBLISH-npm.sh --dry-run  # только состав пакета
+./PUBLISH-npm.sh            # npm publish，令牌 NPM_TOKEN 取自 DSH 凭据库
+./PUBLISH-npm.sh --dry-run  # 只列包内容
 ```
 
-Скрипт берёт токен из `~/.dsh/.credentials.yaml`, кладёт его во временный
-`npmrc` (0600, удаляется по выходу) и вызывает `npm publish`; в `~/.npmrc`,
-`.git/config` и историю shell токен не попадает. Локальная публикация идёт **без
-provenance** — это нормально для запасного пути, но основная дорога — CI.
+脚本从 `~/.dsh/.credentials.yaml` 读取令牌，放入临时 `npmrc`（0600，退出时
+删除）后调用 `npm publish`；令牌不会进入 `~/.npmrc`、`.git/config` 或
+shell 历史。本地发布**不带 provenance**——对备用路径来说正常，主通道仍是
+CI。
 
-Что стоит знать, если публикация ведёт себя странно:
+发布行为异常时值得知道的几件事：
 
-- **У аккаунта включено staged publishing + 2FA.** Ручной `npm publish` может
-  не упасть, а создать в реестре версию-заглушку `0.0.0-stage` («Temporary
-  Holding Version») и держать настоящую версию до подтверждения 2FA.
-  `npm stage list` при этом может показывать пусто — надёжнее смотреть
-  авторизованный packument:
+- **账号开启了 staged publishing + 2FA。** 手动 `npm publish` 可能不是失败，
+  而是在注册表里创建占位版本 `0.0.0-stage`（「Temporary Holding
+  Version」），真实版本则保留到 2FA 确认。此时 `npm stage list` 可能显示为
+  空——更可靠的是查看已授权的 packument：
   `curl -H "Authorization: Bearer $NPM_TOKEN" https://registry.npmjs.org/dsh-telegram-channel-ru`
-  — в нём видно и заглушку, и ожидающую версию (`dist-tags.latest`).
-- **Повторная отправка той же версии.** `npm publish` уже существующую версию не
-  отправит: `You cannot publish over the previously published versions: X.Y.Z` —
-  это значит, что версия уже принята, и надо просто проверить реестр.
-- **Заглушка `0.0.0-stage`** остаётся в списке версий, если версия ушла вторым
-  заходом. Удалить её может только владелец на сайте npm (или токен с правом
-  bypass 2FA): `npm unpublish` из-под granular-токена отвечает
-  `403 Granular access tokens that bypass two-factor authentication may not
-  perform this action`. На установку она не влияет — `dist-tags.latest`
-  указывает на настоящую версию.
+  ——其中既能看到占位版本，也能看到等待中的版本（`dist-tags.latest`）。
+- **重复提交同一版本。** `npm publish` 不会发送已存在的版本：
+  `You cannot publish over the previously published versions: X.Y.Z`——
+  说明版本已被接受，去注册表确认即可。
+- **占位版本 `0.0.0-stage`** 若真实版本是二次送达的，它会留在版本列表里。
+  只有所有者能在 npm 网站上删除它（或用可绕过 2FA 的令牌）：granular 令牌
+  下的 `npm unpublish` 会回答 `403 Granular access tokens that bypass
+  two-factor authentication may not perform this action`。它不影响安装——
+  `dist-tags.latest` 指向真实版本。
 
-Проверка после публикации:
+发布后的检查：
 
 ```bash
 curl -s https://registry.npmjs.org/dsh-telegram-channel-ru | python3 -c \
   "import json,sys;d=json.load(sys.stdin);print(d['dist-tags'],list(d['versions']))"
-cd /tmp && npm i dsh-telegram-channel-ru@<версия> && node -p \
+cd /tmp && npm i dsh-telegram-channel-ru@<version> && node -p \
   "require('/tmp/node_modules/dsh-telegram-channel-ru/package.json').version"
 ```
 

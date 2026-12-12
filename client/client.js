@@ -166,6 +166,67 @@ window.__ModuleLoader__.load({
       invalidNumber: 'Length and timeout must be numbers.',
     }
 
+    const zh = {
+      // `tabLabel` 是「设置」里的导航行；页面标题在下方。
+      tabLabel: 'Telegram',
+      pageTitle: 'Telegram 遥控',
+      pageHint: '手机接入的就是当前这个会话——同一份上下文，两端共享。',
+      token: '机器人 Token',
+      tokenSet: '已保存',
+      tokenMissing: '未设置',
+      tokenPlaceholder: '粘贴来自 @BotFather 的 Token 以设置或替换',
+      tokenHint:
+        'Token 保存在 DSH profile 中，不会传送到浏览器。留空则保持当前 Token 不变。',
+      statusConnected: '机器人已连接：@{username}',
+      statusConnectedNoName: '机器人已连接 (id {id})',
+      statusNotRunning: 'Token 已接受，但轮询未启动——请检查 profile 中的插件条目。',
+      statusInvalid: 'Telegram 未接受该 Token：{error}',
+      statusNoToken: '未设置 Token——机器人不会应答。',
+      statusNoInfo: '无法获取机器人信息 (插件路由无响应)。',
+      statusLoading: '正在检查 Token…',
+      check: '检查',
+      users: '用户',
+      usersHint:
+        '机器人应答的对象。列表中的每个人看到的会话都相同：机器人不在用户之间区分访问权限。',
+      emptyUsers: '还没有用户。添加你的 Telegram ID 后，机器人就会开始应答你。',
+      add: '添加',
+      addPlaceholder: 'ID 或 @username',
+      addNamePlaceholder: '备注 (可选)',
+      adding: '查询中…',
+      addError: '添加失败：{error}',
+      already: '该用户已在列表中。',
+      needId: '请输入数字 ID 或 @username。',
+      enabledOn: '应答',
+      enabledOff: '不应答',
+      remove: '删除',
+      unknownName: '用户 {id}',
+      noNameYet: '该用户给机器人发消息后就会显示名称',
+      recent: '最近给机器人发过消息：',
+      bound: '已绑定',
+      access: '访问控制',
+      allowAll: '允许所有人',
+      allowAllHint:
+        '危险：任何找到该机器人的人都能访问你的会话。不确定时请保持关闭。',
+      appearance: '外观',
+      rendering: '消息格式',
+      renderingHtml: 'HTML——在任何 Telegram 客户端都能显示',
+      renderingRich: 'Rich——原生 Rich Messages (需要较新的客户端)',
+      renderingHint: '单个聊天可用 /rich on|off 命令覆盖此设置。',
+      advanced: '高级',
+      maxLength: '消息最大长度',
+      maxLengthHint: 'Telegram 最多接受 4096 个字符；过长的回答会被分段发送。',
+      pollingTimeout: 'Long-poll 超时 (秒)',
+      pollingHint: '0 表示普通轮询、不等待。数值越大越省请求，但停止响应更慢。',
+      save: '保存',
+      saving: '保存中…',
+      saved: '已保存。新设置已即时生效。',
+      failed: 'profile 未接受更改——已保存的值保持不变。',
+      reset: '放弃修改',
+      readOnly: '此页面无法保存设置 (profile 为只读)。',
+      unavailable: '插件未加载，其设置当前不可用。',
+      invalidNumber: '长度与超时必须是数字。',
+    }
+
     /**
      * Controls copied from the host's own settings form (dsh-client-ui-primitives
      * `settings-form/*.module.css`, `Input.module.css`, `Button.module.css`) under
@@ -783,7 +844,7 @@ window.__ModuleLoader__.load({
       /** Cordis services this browser half needs; `slots` is mandatory here. */
       inject: ['slots', 'locale'],
       apply(ctx) {
-        ctx.effect(() => ctx.locale.register(LOCALE_NS, { ru, en }), 'dsh-telegram-channel-ru: dictionaries')
+        ctx.effect(() => ctx.locale.register(LOCALE_NS, { ru, en, zh }), 'dsh-telegram-channel-ru: dictionaries')
         ctx.effect(() => {
           const style = document.createElement('style')
           style.setAttribute('data-plugin', 'dsh-telegram-channel-ru')

@@ -25,9 +25,9 @@ test('readVolatile unwraps a live box but leaves plain values alone', () => {
 
 test('normalizeUsers drops junk, keeps the first duplicate and defaults enabled', () => {
   const users = normalizeUsers([
-    { id: 10, name: '  Лёша  ' },
+    { id: 10, name: '  阿廖沙  ' },
     { id: '11', enabled: false },
-    { id: 10, name: 'дубль' },
+    { id: 10, name: '重复' },
     { id: -3 },
     { id: 0 },
     { id: 12 },
@@ -35,7 +35,7 @@ test('normalizeUsers drops junk, keeps the first duplicate and defaults enabled'
     { id: 13, enabled: true },
   ])
   assert.deepEqual(users, [
-    { id: 10, name: 'Лёша', enabled: true },
+    { id: 10, name: '阿廖沙', enabled: true },
     { id: 11, enabled: false },
     { id: 12, enabled: true },
     { id: 13, enabled: true },
@@ -80,7 +80,7 @@ test('resolveConfig unwraps every volatile field and applies the defaults', () =
   const env = { DSH_TELEGRAM_ALLOWED_USER_IDS: '4' } as NodeJS.ProcessEnv
   const resolved = resolveConfig({
     token: box(' 123:abc '),
-    users: box([{ id: 11, name: 'Аня' }]),
+    users: box([{ id: 11, name: '安娜' }]),
     allowedUserIds: box([11]),
     allowAllUsers: box(false),
     maxMessageLength: box(2048),
@@ -88,7 +88,7 @@ test('resolveConfig unwraps every volatile field and applies the defaults', () =
     rendering: box('rich'),
   }, env)
   assert.equal(resolved.token, '123:abc')
-  assert.deepEqual(resolved.users, [{ id: 11, name: 'Аня', enabled: true }])
+  assert.deepEqual(resolved.users, [{ id: 11, name: '安娜', enabled: true }])
   assert.deepEqual(resolved.effectiveUserIds, [11])
   assert.equal(resolved.allowAllUsers, false)
   assert.equal(resolved.maxMessageLength, 2048)
@@ -134,9 +134,9 @@ test('every Config field is volatile, and the token is a secret', async () => {
     ['allowAllUsers', 'allowedUserIds', 'maxMessageLength', 'pollingTimeoutSec', 'rendering', 'token', 'users'],
   )
   for (const [key, field] of Object.entries(dict)) {
-    assert.equal(field.meta?.volatile, true, `${key} должен быть .volatile()`)
+    assert.equal(field.meta?.volatile, true, `${key} 应为 .volatile()`)
   }
-  assert.equal(dict.token.meta?.role, 'secret', 'token должен быть .role(\'secret\')')
+  assert.equal(dict.token.meta?.role, 'secret', 'token 应为 .role(\'secret\')')
   // The host serializes the schema into the settings wire document and reads
   // the form schema back through it.
   const wire = JSON.parse(JSON.stringify(Config.toJSON())) as {

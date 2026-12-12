@@ -93,7 +93,7 @@ async function boundBridge(
     },
   }
   await bridge.processUpdate(update)
-  assert.ok(sent.some((message) => message.text.startsWith('Сессия привязана')), 'bind confirmation')
+  assert.ok(sent.some((message) => message.text.startsWith('会话已绑定')), 'bind confirmation')
   const emit = async (event: unknown): Promise<void> => {
     listener?.({ id: SessionId(sessionId) }, event)
     // onSessionEvent is fire-and-forget; give its awaits a tick to finish.
@@ -122,14 +122,14 @@ test('reasoning arrives as an expandable spoiler before the answer', async (t) =
   const sent: SentMessage[] = []
   const { emit } = await boundBridge(t, sent, 'live-r1')
   sent.length = 0
-  await emit(assistantMessage('Сначала проверю файл, потом отвечу.', 'Готово.'))
+  await emit(assistantMessage('先检查文件，然后回答。', '完成了。'))
   assert.equal(sent.length, 2, 'reasoning spoiler + answer')
   const spoiler = sent[0]!.text
   assert.match(spoiler, /<blockquote expandable>/)
-  assert.match(spoiler, /🧠 Рассуждения/)
-  assert.match(spoiler, /Сначала проверю файл, потом отвечу\./)
+  assert.match(spoiler, /🧠 推理过程/)
+  assert.match(spoiler, /先检查文件，然后回答。/)
   assert.match(spoiler, /<pre>/)
-  assert.equal(sent[1]!.text, 'Готово.')
+  assert.equal(sent[1]!.text, '完成了。')
 })
 
 test('a message with reasoning but no text still shows the reasoning', async (t) => {
@@ -137,9 +137,9 @@ test('a message with reasoning but no text still shows the reasoning', async (t)
   const sent: SentMessage[] = []
   const { emit } = await boundBridge(t, sent, 'live-r2')
   sent.length = 0
-  await emit(assistantMessage('Только думаю, без ответа.', ''))
+  await emit(assistantMessage('只思考，不回答。', ''))
   assert.equal(sent.length, 1)
-  assert.match(sent[0]!.text, /Только думаю, без ответа\./)
+  assert.match(sent[0]!.text, /只思考，不回答。/)
 })
 
 test('/reasoning off silences the spoiler but keeps the answer', async (t) => {
@@ -149,9 +149,9 @@ test('/reasoning off silences the spoiler but keeps the answer', async (t) => {
   await bridge.processUpdate({ update_id: 3, message: { message_id: 3, date: 0, chat: { id: 10, type: 'private' }, from: { id: 1 }, text: '/reasoning off' } })
   assert.equal(sent.at(-1)!.text, MSG.REASONING_SET(false))
   sent.length = 0
-  await emit(assistantMessage('Это не должно прийти.', 'Ответ на месте.'))
+  await emit(assistantMessage('这条不该出现。', '回答在这里。'))
   assert.equal(sent.length, 1)
-  assert.equal(sent[0]!.text, 'Ответ на месте.')
+  assert.equal(sent[0]!.text, '回答在这里。')
   const saved = JSON.parse(readFileSync(process.env.DSH_TELEGRAM_BINDINGS_FILE as string, 'utf8')) as {
     reasoningPrefs?: Record<string, string>
   }
@@ -168,8 +168,8 @@ test('/reasoning reports the state and accepts on again', async (t) => {
   await bridge.processUpdate({ update_id: 6, message: { message_id: 6, date: 0, chat: { id: 10, type: 'private' }, from: { id: 1 }, text: '/reasoning on' } })
   assert.equal(sent.at(-1)!.text, MSG.REASONING_SET(true))
   sent.length = 0
-  await emit(assistantMessage('Рассуждаю снова.', 'Ок.'))
-  assert.match(sent[0]!.text, /Рассуждаю снова\./)
+  await emit(assistantMessage('又思考了一次。', '好。'))
+  assert.match(sent[0]!.text, /又思考了一次。/)
 })
 
 test('a streamed reasoning prefix is flushed on step/end (fallback path)', async (t) => {
@@ -179,13 +179,13 @@ test('a streamed reasoning prefix is flushed on step/end (fallback path)', async
   sent.length = 0
   await emit({
     type: 'assistant/chunk',
-    data: { chunk: { type: 'reasoning', block: { type: 'reasoning' }, text: 'поток рассуждений' } },
+    data: { chunk: { type: 'reasoning', block: { type: 'reasoning' }, text: '推理内容流' } },
   })
   // The "Думаю…" notice comes from the same path; the spoiler follows step/end.
   await emit({ type: 'step/end', data: { turn: 1, step: 1 } })
-  const spoiler = sent.find((message) => message.text.includes('🧠 Рассуждения'))
+  const spoiler = sent.find((message) => message.text.includes('🧠 推理过程'))
   assert.ok(spoiler, 'streamed reasoning became a spoiler')
-  assert.match(spoiler!.text, /поток рассуждений/)
+  assert.match(spoiler!.text, /推理内容流/)
 })
 
 test('reasoning is not duplicated when both a stream prefix and the message carry it', async (t) => {
@@ -195,12 +195,12 @@ test('reasoning is not duplicated when both a stream prefix and the message carr
   sent.length = 0
   await emit({
     type: 'assistant/chunk',
-    data: { chunk: { type: 'reasoning', block: { type: 'reasoning' }, text: 'префикс' } },
+    data: { chunk: { type: 'reasoning', block: { type: 'reasoning' }, text: '前缀' } },
   })
-  await emit(assistantMessage('полный текст рассуждения', 'Ответ.'))
+  await emit(assistantMessage('完整推理文本', '回答。'))
   // The durable message's reasoning wins; the streamed prefix must not repeat.
-  const spoilers = sent.filter((message) => message.text.includes('🧠 Рассуждения'))
+  const spoilers = sent.filter((message) => message.text.includes('🧠 推理过程'))
   assert.equal(spoilers.length, 1)
-  assert.match(spoilers[0]!.text, /полный текст рассуждения/)
-  assert.doesNotMatch(spoilers[0]!.text, /префикс/)
+  assert.match(spoilers[0]!.text, /完整推理文本/)
+  assert.doesNotMatch(spoilers[0]!.text, /前缀/)
 })

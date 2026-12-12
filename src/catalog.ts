@@ -97,7 +97,7 @@ function titleOf(summary: {
   const when = shortWhen(Number(summary.updatedAt) || 0)
   // No title anywhere: the project is already in the picker header, so the
   // session is better named by its time — never repeat the project name.
-  if (when) return `сессия · ${when}`
+  if (when) return `会话 · ${when}`
   const id = String(summary.sessionId)
   const tail = id.length > 12 ? `…${id.slice(-12)}` : id
   return when ? `${when} · ${tail}` : tail
@@ -700,7 +700,7 @@ export function catalogFromLiveAgents(agents: Agent[], ctx?: Context): CatalogSn
     if (isSubagentSession(agent.session)) return
     const parts = describeAgent(agent, index, ctx)
     const sessionId = parts.sessionId
-    const cwd = parts.cwd ?? '(неизвестно)'
+    const cwd = parts.cwd ?? '(未知)'
     sessionsById.set(sessionId, {
       sessionId,
       title: parts.title || parts.workspace || sessionId,

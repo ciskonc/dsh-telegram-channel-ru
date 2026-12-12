@@ -173,7 +173,7 @@ test('/sessions lists workspaces then sessions via callbacks', async () => {
   const followups: UserMessage[] = []
   const agent = makeAgent('live-aaa', followups, {
     cwd: 'D:/gitData/demo-app',
-    title: 'Демо-сессия',
+    title: '演示会话',
   })
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
@@ -192,7 +192,7 @@ test('/sessions lists workspaces then sessions via callbacks', async () => {
     sleep: async () => {},
   })
   await bridge.processUpdate(messageUpdate(10, 1, '/sessions'))
-  assert.match(sent[0]!.text, /Выберите рабочую область/)
+  assert.match(sent[0]!.text, /请选择工作区/)
   assert.match(sent[0]!.text, /demo-app/)
   assert.equal(sent[0]!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'ws:0')
 
@@ -206,8 +206,8 @@ test('/sessions lists workspaces then sessions via callbacks', async () => {
     },
   })
   const sessionMsg = sent.at(-1)!
-  assert.match(sessionMsg.text, /Выберите сессию/)
-  assert.match(sessionMsg.text, /Демо-сессия/)
+  assert.match(sessionMsg.text, /请选择会话/)
+  assert.match(sessionMsg.text, /演示会话/)
   assert.equal(sessionMsg.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'sid:0')
 })
 
@@ -245,7 +245,7 @@ test('/sessions via apiProxy shows all workspaces excluding archived', async () 
               running: true,
               blank: false,
               cwd: 'D:/a',
-              projections: { values: { title: 'Сессия один' } },
+              projections: { values: { title: '会话一' } },
             },
             {
               sessionId: 's-archived',
@@ -253,7 +253,7 @@ test('/sessions via apiProxy shows all workspaces excluding archived', async () 
               running: false,
               blank: false,
               cwd: 'D:/a',
-              projections: { values: { title: 'Архивная' } },
+              projections: { values: { title: '已归档' } },
             },
             {
               sessionId: 's2',
@@ -261,7 +261,7 @@ test('/sessions via apiProxy shows all workspaces excluding archived', async () 
               running: false,
               blank: false,
               cwd: 'D:/b',
-              projections: { values: { title: 'Сессия два' } },
+              projections: { values: { title: '会话二' } },
             },
           ],
         }),
@@ -279,7 +279,7 @@ test('/sessions via apiProxy shows all workspaces excluding archived', async () 
   await bridge.processUpdate(messageUpdate(10, 1, '/sessions'))
   assert.match(sent[0]!.text, /Alpha/)
   assert.match(sent[0]!.text, /Beta/)
-  assert.equal(sent[0]!.replyMarkup?.inline_keyboard?.length, 3, 'две области + кнопка «новый проект»')
+  assert.equal(sent[0]!.replyMarkup?.inline_keyboard?.length, 3, '两个工作区 + 「新建项目」按钮')
 })
 
 test('callback bind then plain text followups live agent; mirror assistant to chat', async () => {
@@ -322,7 +322,7 @@ test('callback bind then plain text followups live agent; mirror assistant to ch
       data: `${BIND_CB_PREFIX}live-bbb`,
     },
   })
-  assert.ok(sent.some((m) => m.text.startsWith('Сессия привязана')), 'bind confirmation')
+  assert.ok(sent.some((m) => m.text.startsWith('会话已绑定')), 'bind confirmation')
   assert.ok(
     sent.some((m) => m.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data === LAST_CB),
     'bind card offers the LAST_CB button',
@@ -351,7 +351,7 @@ test('callback bind then plain text followups live agent; mirror assistant to ch
 test('cold session bind resumes then followups', async () => {
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
-  const agent = makeAgent('cold-1', followups, { cwd: 'D:/proj', title: 'Холодная сессия' })
+  const agent = makeAgent('cold-1', followups, { cwd: 'D:/proj', title: '冷会话' })
   let resumed = false
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
@@ -379,7 +379,7 @@ test('cold session bind resumes then followups', async () => {
             running: false,
             blank: false,
             cwd: 'D:/proj',
-            projections: { values: { title: 'Холодная сессия' } },
+            projections: { values: { title: '冷会话' } },
           }],
         }),
       },
@@ -413,7 +413,7 @@ test('cold session bind resumes then followups', async () => {
     },
   })
   assert.equal(resumed, true)
-  assert.ok(sent.some((m) => m.text.startsWith('Сессия привязана')), 'bind confirmation')
+  assert.ok(sent.some((m) => m.text.startsWith('会话已绑定')), 'bind confirmation')
   await bridge.processUpdate(messageUpdate(10, 1, 'hi cold', 4))
   assert.equal(followups.length, 1)
 })
@@ -469,7 +469,7 @@ test('/model lists and selects via apiProxy', async () => {
     },
   })
   await bridge.processUpdate(messageUpdate(10, 1, '/model', 2))
-  assert.match(sent.at(-1)!.text, /Текущая модель/)
+  assert.match(sent.at(-1)!.text, /当前模型/)
   assert.equal(sent.at(-1)!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'mdl:0')
 
   await bridge.processUpdate({
@@ -486,7 +486,7 @@ test('/model lists and selects via apiProxy', async () => {
     provider: 'deepseek',
     model: 'chat',
   })
-  assert.match(sent.at(-1)!.text, /Модель переключена/)
+  assert.match(sent.at(-1)!.text, /模型已切换/)
 })
 
 test('/model effort picker applies reasoningEffort', async () => {
@@ -562,7 +562,7 @@ test('/model effort picker applies reasoningEffort', async () => {
       data: 'mdl:0',
     },
   })
-  assert.match(sent.at(-1)!.text, /глубину размышлений/)
+  assert.match(sent.at(-1)!.text, /推理深度/)
   assert.equal(sent.at(-1)!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'eff:0')
   await bridge.processUpdate({
     update_id: 4,
@@ -579,21 +579,21 @@ test('/model effort picker applies reasoningEffort', async () => {
     model: 'reasoner',
     reasoningEffort: 'max',
   })
-  assert.match(sent.at(-1)!.text, /Модель переключена/)
+  assert.match(sent.at(-1)!.text, /模型已切换/)
 })
 
 test('/last returns previous Q/A via apiProxy history', async () => {
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
-  const agent = makeAgent('live-last', followups, { title: 'С историей' })
+  const agent = makeAgent('live-last', followups, { title: '有历史' })
   ;(agent as any).session.events = [
     {
       type: 'user/message',
-      data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'вопрос с телефона' }] },
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: '手机上的问题' }] },
     },
     {
       type: 'assistant/message',
-      data: { message: { content: [{ type: 'text', text: 'ответ с компьютера' }] } },
+      data: { message: { content: [{ type: 'text', text: '电脑上的回答' }] } },
     },
   ]
   const ctx = {
@@ -614,13 +614,13 @@ test('/last returns previous Q/A via apiProxy history', async () => {
                 {
                   event: {
                     type: 'user/message',
-                    data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'вопрос с телефона' }] },
+                    data: { source: { kind: 'user' }, content: [{ type: 'text', text: '手机上的问题' }] },
                   },
                 },
                 {
                   event: {
                     type: 'assistant/message',
-                    data: { message: { content: [{ type: 'text', text: 'ответ с компьютера' }] } },
+                    data: { message: { content: [{ type: 'text', text: '电脑上的回答' }] } },
                   },
                 },
               ],
@@ -650,9 +650,9 @@ test('/last returns previous Q/A via apiProxy history', async () => {
   })
   await bridge.processUpdate(messageUpdate(10, 1, '/last', 2))
   const body = sent.at(-1)!.text
-  assert.match(body, /прошлый диалог/)
-  assert.match(body, /вопрос с телефона/)
-  assert.match(body, /ответ с компьютера/)
+  assert.match(body, /上次对话/)
+  assert.match(body, /手机上的问题/)
+  assert.match(body, /电脑上的回答/)
 })
 
 test('/unbind clears binding without needing create/dispose', async () => {
@@ -794,18 +794,18 @@ test('/rich on routes replies to sendRichMessage; /rich off reverts to HTML; sta
 
     // /rich on → assistant replies go through sendRichMessage.
     await bridge.processUpdate(messageUpdate(10, 1, '/rich on', 3))
-    assert.match(sent.at(-1)!.text, /rich-рендер/)
+    assert.match(sent.at(-1)!.text, /Rich 渲染/)
     await emitAssistant('rich-mode reply')
     assert.equal(rich.length, 1)
     assert.match(rich[0]!, /rich-mode reply/)
 
     // /rich on again is idempotent (still one preference, no dupes).
     await bridge.processUpdate(messageUpdate(10, 1, '/rich on', 4))
-    assert.ok(!sent.at(-1)!.text.includes('rich-рендер') || rich.length === 1)
+    assert.ok(!sent.at(-1)!.text.includes('Rich 渲染') || rich.length === 1)
 
     // /rich off → back to HTML compat path.
     await bridge.processUpdate(messageUpdate(10, 1, '/rich off', 5))
-    assert.match(sent.at(-1)!.text, /HTML-рендер/)
+    assert.match(sent.at(-1)!.text, /HTML 渲染/)
     await emitAssistant('compat-mode reply')
     assert.equal(rich.length, 1, 'no new rich send after /rich off')
     assert.ok(sent.some((m) => m.text.includes('compat-mode reply')))
@@ -823,7 +823,7 @@ test('/status shows bind/session/workspace/model/effort/context and web-style st
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const sessionId = 'live-st'
-  const agent = makeAgent(sessionId, followups, { cwd: '/work/proj-a', title: 'Демо-задача' })
+  const agent = makeAgent(sessionId, followups, { cwd: '/work/proj-a', title: '演示任务' })
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -908,16 +908,16 @@ test('/status shows bind/session/workspace/model/effort/context and web-style st
   })
   await bridge.processUpdate(messageUpdate(10, 1, '/status', 2))
   const text = sent.at(-1)!.text
-  assert.ok(text.includes('ID сессии: live-st'), text)
-  assert.ok(text.includes('Рабочая область: Proj A (/work/proj-a)'), text)
-  assert.ok(text.includes('Модель: deepseek/reasoner'), text)
-  assert.ok(text.includes('Глубина размышлений: высокая (high)'), text)
-  assert.ok(text.includes('Контекст: 64.5K / 131K токенов (49%)'), text)
-  assert.ok(text.includes('ходов: 3 · шагов: 5'), text)
-  assert.ok(text.includes('средний TTFT 0.3s'), text)
+  assert.ok(text.includes('会话 ID：live-st'), text)
+  assert.ok(text.includes('工作区：Proj A (/work/proj-a)'), text)
+  assert.ok(text.includes('模型：deepseek/reasoner'), text)
+  assert.ok(text.includes('推理深度：高 (high)'), text)
+  assert.ok(text.includes('上下文：64.5K / 131K 令牌数 (49%)'), text)
+  assert.ok(text.includes('轮次：3 · 步数：5'), text)
+  assert.ok(text.includes('平均 TTFT 0.3s'), text)
   assert.ok(text.includes('500 tok/s'), text)
-  assert.ok(text.includes('кэш '), text)
-  assert.ok(text.includes('вход 24.5K tok · выход 9K tok'), text)
+  assert.ok(text.includes('缓存 '), text)
+  assert.ok(text.includes('输入 24.5K tok · 输出 9K tok'), text)
 })
 
 test('/status without bind prompts NEED_BIND', async () => {
@@ -978,14 +978,14 @@ test('/compact compacts bound session and reports result', async () => {
     },
   })
   await bridge.processUpdate(messageUpdate(10, 1, '/compact', 2))
-  assert.ok(sent.some((m) => m.text.includes('Сжатие истории начато')), 'ack sent')
+  assert.ok(sent.some((m) => m.text.includes('历史压缩已开始')), 'ack sent')
   // runCompaction runs detached; wait for its result notice
-  for (let i = 0; i < 100 && !sent.some((m) => m.text.includes('Сжатие завершено')); i++) {
+  for (let i = 0; i < 100 && !sent.some((m) => m.text.includes('压缩完成')); i++) {
     await new Promise((r) => setTimeout(r, 5))
   }
-  assert.ok(sent.some((m) => m.text.includes('Сжатие завершено')), 'compaction result notice arrives')
+  assert.ok(sent.some((m) => m.text.includes('压缩完成')), 'compaction result notice arrives')
   assert.ok(
-    sent.some((m) => m.text.includes('объединено записей — 4 (~12345 токенов)')),
+    sent.some((m) => m.text.includes('合并了 4 条记录 (约 12345 令牌数)')),
     'result mentions shadowed range',
   )
 })
@@ -1032,7 +1032,7 @@ test('/compact busy agent replies COMPACT_BUSY without starting', async () => {
   })
   sent.length = 0 // drop the BOUND message; keep only /compact replies
   await bridge.processUpdate(messageUpdate(10, 1, '/compact', 2))
-  assert.ok(sent.some((m) => m.text.includes('Сжатие истории начато')), 'ack sent')
+  assert.ok(sent.some((m) => m.text.includes('历史压缩已开始')), 'ack sent')
   for (let i = 0; i < 100 && !sent.some((m) => m.text.includes(MSG.COMPACT_BUSY)); i++) {
     await new Promise((r) => setTimeout(r, 5))
   }
@@ -1177,10 +1177,10 @@ test('photo with caption is admitted via sessions.prompt (largest size, jpeg, ba
     sleep: async () => {},
   })
   await bridge.processUpdate(bindUpdate(10, 1, sessionId))
-  await bridge.processUpdate(photoUpdate(10, 1, 'big-photo', { caption: 'посмотри на картинку', updateId: 2 }))
+  await bridge.processUpdate(photoUpdate(10, 1, 'big-photo', { caption: '看看这张图', updateId: 2 }))
   assert.equal(prompts.length, 1, 'one prompt RPC')
   const content = prompts[0]!.content
-  assert.deepEqual(content[0], { type: 'text', text: 'посмотри на картинку' })
+  assert.deepEqual(content[0], { type: 'text', text: '看看这张图' })
   assert.equal(content[1]?.type, 'image')
   assert.equal(content[1]?.mediaType, 'image/jpeg')
   assert.equal(content[1]?.data, Buffer.from(jpegBytes).toString('base64'))
@@ -1324,7 +1324,7 @@ test('photo download failure replies IMAGE_FAILED', async () => {
     await new Promise((r) => setTimeout(r, 5))
   }
   assert.equal(prompts.length, 0, 'no prompt dispatched')
-  assert.ok(sent.some((m) => m.text.startsWith('Не удалось отправить изображение.')), 'failure notice')
+  assert.ok(sent.some((m) => m.text.startsWith('发送图片失败。')), 'failure notice')
 })
 
 test('photo without bind prompts NEED_BIND and no prompt', async () => {
@@ -1485,7 +1485,7 @@ test('user-questions/request announces when the Web answer wins', async () => {
   resolveGui('web answer')
   assert.equal(await answer, 'web answer')
   await new Promise<void>((resolve) => setImmediate(resolve))
-  assert.ok(sent.some((message) => message.text.includes('На вопрос уже ответили в Web')))
+  assert.ok(sent.some((message) => message.text.includes('该问题已在 Web 中回答')))
 
   await bridge.processUpdate(messageUpdate(10, 1, 'follow-up', 2))
   assert.equal(followups.length, 1, 'the answered question is removed from the Telegram pending state')
@@ -1542,7 +1542,7 @@ test('ask_user_question offers option buttons and a button click answers it', as
   await bridge.stop()
 })
 
-test('ask_user_question «Свой ответ» waits for the next text message', async () => {
+test('ask_user_question 「自定义回答」等待下一条文本消息', async () => {
   const sent: SentMessage[] = []
   const sessionId = 'live-question-custom'
   const agent = makeAgent(sessionId, [])
@@ -1581,12 +1581,12 @@ test('ask_user_question «Свой ответ» waits for the next text message'
   await new Promise<void>((resolve) => setImmediate(resolve))
   assert.ok(sent.some((message) => message.text === MSG.ASK_CUSTOM_PROMPT(1)))
 
-  await bridge.processUpdate(messageUpdate(10, 1, 'мой вариант', 3))
-  assert.deepEqual(await answer, { answers: [{ id: 'mode', selected: [], custom: 'мой вариант' }] })
+  await bridge.processUpdate(messageUpdate(10, 1, '我的答案', 3))
+  assert.deepEqual(await answer, { answers: [{ id: 'mode', selected: [], custom: '我的答案' }] })
   await bridge.stop()
 })
 
-test('ask_user_question multiSelect collects toggles until «Готово»', async () => {
+test('ask_user_question multiSelect 收集勾选项直到「完成」', async () => {
   const sent: SentMessage[] = []
   const sessionId = 'live-question-multi'
   const agent = makeAgent(sessionId, [])
@@ -1700,7 +1700,7 @@ test('text document is delivered to the session as prompt text', async () => {
     allowAllUsers: false,
     client: fakeClient(sent, {
       getFile: async (fileId: string) => ({ file_id: fileId, file_unique_id: fileId, file_path: `path/${fileId}` }),
-      downloadFile: async () => new TextEncoder().encode('# Заметка\nтекст файла'),
+      downloadFile: async () => new TextEncoder().encode('# 笔记\n文件内容'),
     }),
     sleep: async () => {},
   })
@@ -1715,7 +1715,7 @@ test('text document is delivered to the session as prompt text', async () => {
       date: 0,
       chat: { id: 10, type: 'private' },
       from: { id: 1 },
-      caption: 'посмотри',
+      caption: '看看',
       document: {
         file_id: 'doc-note',
         file_unique_id: 'doc-note',
@@ -1728,8 +1728,8 @@ test('text document is delivered to the session as prompt text', async () => {
   assert.equal(followups.length, 1, 'document became one prompt')
   const body = JSON.stringify(followups[0])
   assert.match(body, /note\.md/)
-  assert.match(body, /Заметка/)
-  assert.match(body, /посмотри/)
+  assert.match(body, /笔记/)
+  assert.match(body, /看看/)
   await bridge.stop()
 })
 
@@ -1760,7 +1760,7 @@ test('turn/end error offers a retry button, and /retry resends the last prompt',
   })
   startTestBridge(bridge)
   await bridge.processUpdate(bindUpdate(10, 1, sessionId))
-  await bridge.processUpdate(messageUpdate(10, 1, 'сделай отчёт', 2))
+  await bridge.processUpdate(messageUpdate(10, 1, '做个报告', 2))
   assert.equal(followups.length, 1, 'the prompt reached the agent')
   sent.length = 0
 
@@ -1792,7 +1792,7 @@ test('/find searches session titles and offers bind buttons', async () => {
     apiProxy: {
       workspace: {
         list: async () => rpcOk({
-          items: [{ workspaceId: 'w1', path: '/proj/demo', title: 'Демо', sessionIds: ['s1', 's2'] }],
+          items: [{ workspaceId: 'w1', path: '/proj/demo', title: '演示', sessionIds: ['s1', 's2'] }],
           archivedSessionIds: [],
         }),
       },
@@ -1805,7 +1805,7 @@ test('/find searches session titles and offers bind buttons', async () => {
               running: false,
               blank: false,
               cwd: '/proj/demo',
-              projections: { values: { title: 'Демо-сессия' } },
+              projections: { values: { title: '演示会话' } },
             },
             {
               sessionId: 's2',
@@ -1813,7 +1813,7 @@ test('/find searches session titles and offers bind buttons', async () => {
               running: false,
               blank: false,
               cwd: '/proj/other',
-              projections: { values: { title: 'Другая работа' } },
+              projections: { values: { title: '另一份工作' } },
             },
           ],
         }),
@@ -1828,10 +1828,10 @@ test('/find searches session titles and offers bind buttons', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate(messageUpdate(10, 1, '/find демо'))
+  await bridge.processUpdate(messageUpdate(10, 1, '/find 演示'))
   assert.equal(sent.length, 1)
-  assert.match(sent[0]!.text, /Найдено сессий: 1/)
-  assert.match(sent[0]!.text, /Демо-сессия/)
+  assert.match(sent[0]!.text, /找到 1 个/)
+  assert.match(sent[0]!.text, /演示会话/)
   assert.equal(sent[0]!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'sid:0')
   await bridge.stop()
 })
@@ -1848,7 +1848,7 @@ function bindDirectly(bridge: TelegramBridge, chatId: number, sessionId: string)
   const internals = bridge as unknown as {
     bindings: Map<string, { chatId: number; sessionId: string; label: string }>
   }
-  internals.bindings.set(String(chatId), { chatId, sessionId, label: 'Демо-сессия' })
+  internals.bindings.set(String(chatId), { chatId, sessionId, label: '演示会话' })
 }
 
 test('/history renders a host page and passes the required AbortSignal', async () => {
@@ -1872,14 +1872,14 @@ test('/history renders a host page and passes the required AbortSignal', async (
                 event: {
                   type: 'user/message',
                   seq: 0,
-                  data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: 'привет' }] } },
+                  data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: '你好' }] } },
                 },
               },
               {
                 event: {
                   type: 'assistant/message',
                   seq: 1,
-                  data: { message: { content: [{ type: 'text', text: 'здравствуйте' }] } },
+                  data: { message: { content: [{ type: 'text', text: '您好' }] } },
                 },
               },
             ],
@@ -1901,9 +1901,9 @@ test('/history renders a host page and passes the required AbortSignal', async (
   await bridge.processUpdate(messageUpdate(10, 1, '/history'))
   // The page itself plus the control caption (paging / tool-calls toggle).
   assert.equal(sent.length, 2, JSON.stringify(sent.map((m) => m.text)))
-  assert.match(sent[0]!.text, /привет/)
-  assert.match(sent[0]!.text, /здравствуйте/)
-  assert.doesNotMatch(sent[0]!.text, /История недоступна/)
+  assert.match(sent[0]!.text, /你好/)
+  assert.match(sent[0]!.text, /您好/)
+  assert.doesNotMatch(sent[0]!.text, /历史不可用/)
   assert.equal(calls.length, 1)
   assert.equal((calls[0]!.signal as AbortSignal).aborted, false)
   const request = calls[0]!.request as { address?: { kind?: string; sessionId?: string }; throughSeq?: number }
@@ -1933,7 +1933,7 @@ test('/history reports the friendly message when the host has no page()', async 
   bindDirectly(bridge, 10, 'h1')
   await bridge.processUpdate(messageUpdate(10, 1, '/history'))
   assert.equal(sent.length, 1)
-  assert.equal(sent[0]!.text, 'История недоступна: хост не отдал страницу сессии.')
+  assert.equal(sent[0]!.text, '历史不可用：宿主未返回会话页面。')
   await bridge.stop()
 })
 
@@ -1952,7 +1952,7 @@ function historyCtx(options: HistoryCtxOptions = {}) {
       event: {
         type: 'user/message',
         seq: 0,
-        data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: 'вопрос' }] } },
+        data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: '问题' }] } },
       },
     },
     {
@@ -1962,8 +1962,8 @@ function historyCtx(options: HistoryCtxOptions = {}) {
         data: {
           message: {
             content: [
-              { type: 'reasoning', text: 'думаю про X' },
-              { type: 'text', text: 'ответ Т' },
+              { type: 'reasoning', text: '思考 X' },
+              { type: 'text', text: '回答 T' },
             ],
           },
         },
@@ -2005,12 +2005,12 @@ test('/history shows reasoning and tool calls, and /history tools off hides the 
 
   await bridge.processUpdate(messageUpdate(10, 1, '/history'))
   const page = sent.map((m) => m.text).join('\n')
-  assert.match(page, /🧠 Рассуждения/)
-  assert.match(page, /думаю про X/)
-  assert.match(page, /ответ Т/)
+  assert.match(page, /🧠 推理过程/)
+  assert.match(page, /思考 X/)
+  assert.match(page, /回答 T/)
   assert.match(page, /read_file/)
   // Reasoning goes above the answer, like the live mirror.
-  assert.ok(page.indexOf('думаю про X') < page.indexOf('ответ Т'))
+  assert.ok(page.indexOf('思考 X') < page.indexOf('回答 T'))
   const toggle = sent.at(-1)!.replyMarkup?.inline_keyboard?.flat()
     .find((button) => button.callback_data === 'ht:off')
   assert.ok(toggle, 'page must offer a "hide tool calls" button')
@@ -2018,13 +2018,13 @@ test('/history shows reasoning and tool calls, and /history tools off hides the 
 
   sent.length = 0
   await bridge.processUpdate(messageUpdate(10, 1, '/history tools off'))
-  assert.match(sent.at(-1)!.text, /скрыты/)
+  assert.match(sent.at(-1)!.text, /隐藏/)
 
   sent.length = 0
   await bridge.processUpdate(messageUpdate(10, 1, '/history'))
   const clean = sent.map((m) => m.text).join('\n')
-  assert.match(clean, /думаю про X/, 'reasoning stays visible')
-  assert.match(clean, /ответ Т/)
+  assert.match(clean, /思考 X/, 'reasoning stays visible')
+  assert.match(clean, /回答 T/)
   assert.doesNotMatch(clean, /read_file/, 'tool calls are gone')
   assert.ok(sent.at(-1)!.replyMarkup?.inline_keyboard?.flat().some((b) => b.callback_data === 'ht:on'))
   await bridge.stop()
@@ -2046,7 +2046,7 @@ test('the history toggle button re-renders the same page', async () => {
 
   await bridge.processUpdate(callbackUpdate(10, 1, 'ht:off'))
   const page = sent.map((m) => m.text).join('\n')
-  assert.match(page, /думаю про X/)
+  assert.match(page, /思考 X/)
   assert.doesNotMatch(page, /read_file/)
   assert.equal(calls.length, 2)
   // Re-render of the first page: no cursor, i.e. still the newest page.
@@ -2066,7 +2066,7 @@ test('/history tools with no argument reports the current state', async () => {
   })
   bindDirectly(bridge, 10, 'h1')
   await bridge.processUpdate(messageUpdate(10, 1, '/history tools'))
-  assert.match(sent.at(-1)!.text, /Вызовы инструментов в \/history показываются/)
+  assert.match(sent.at(-1)!.text, /工具调用以折叠块/)
   assert.equal(calls.length, 0, 'asking for the state must not fetch a page')
   await bridge.stop()
 })
@@ -2081,11 +2081,11 @@ test('/history tools with no argument reports the current state', async () => {
 function realishHistoryCtx() {
   const calls: Array<{ kind: 'page' | 'follow'; request: Record<string, unknown> }> = []
   const events: Array<{ type: string; seq: number; data: Record<string, unknown> }> = [
-    { type: 'user/message', seq: 0, data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: 'первый вопрос' }] } } },
-    { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'reasoning', text: 'думаю' }, { type: 'text', text: 'первый ответ' }] } } },
+    { type: 'user/message', seq: 0, data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: '第一个问题' }] } } },
+    { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'reasoning', text: '思考' }, { type: 'text', text: '第一个回答' }] } } },
     { type: 'tool/call', seq: 2, data: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
-    { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: 'второй ответ' }] } } },
-    { type: 'user/message', seq: 4, data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: 'второй вопрос' }] } } },
+    { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: '第二个回答' }] } } },
+    { type: 'user/message', seq: 4, data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: '第二个问题' }] } } },
   ]
   const bySeq = new Map(events.map((event) => [event.seq, event]))
   const recordsFor = (seqs: number[]) => seqs.map((seq) => ({ event: bySeq.get(seq)! }))
@@ -2135,9 +2135,9 @@ test('/history reads the newest page from the follow() snapshot, never throughSe
 
   await bridge.processUpdate(messageUpdate(10, 1, '/history'))
   const page = sent.map((m) => m.text).join('\n')
-  assert.match(page, /второй ответ/)
-  assert.match(page, /второй вопрос/)
-  assert.match(page, /🧠 Рассуждения/)
+  assert.match(page, /第二个回答/)
+  assert.match(page, /第二个问题/)
+  assert.match(page, /🧠 推理过程/)
   assert.match(page, /read_file/)
   assert.deepEqual(calls.map((c) => c.kind), ['follow'], 'newest page must come from follow(), not page(-1)')
   assert.ok(!calls.some((c) => c.request.throughSeq === -1), 'throughSeq: -1 returns an empty page')
@@ -2151,7 +2151,7 @@ test('/history reads the newest page from the follow() snapshot, never throughSe
   sent.length = 0
   await bridge.processUpdate(callbackUpdate(10, 1, earlier!.callback_data!))
   const older = sent.map((m) => m.text).join('\n')
-  assert.match(older, /первый вопрос/)
+  assert.match(older, /第一个问题/)
   const pageCall = calls.find((c) => c.kind === 'page')
   assert.ok(pageCall, 'older pages must use page() with the snapshot cursor')
   assert.equal(pageCall!.request.throughSeq, 4)
@@ -2169,8 +2169,8 @@ test('/history takes the cursor from sessionQuery.observeSession, not follow()',
   const calls: Array<{ kind: string; request?: Record<string, unknown>; options?: Record<string, unknown> }> = []
   let disposed = 0
   const events = [
-    { type: 'user/message', seq: 0, data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: 'привет' }] } } },
-    { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'reasoning', text: 'думаю' }, { type: 'text', text: 'ответ' }] } } },
+    { type: 'user/message', seq: 0, data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: '你好' }] } } },
+    { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'reasoning', text: '思考' }, { type: 'text', text: '回答' }] } } },
   ]
   const records = events.map((event) => ({ event }))
   const controller = {
@@ -2214,9 +2214,9 @@ test('/history takes the cursor from sessionQuery.observeSession, not follow()',
 
   await bridge.processUpdate(messageUpdate(10, 1, '/history'))
   const page = sent.map((m) => m.text).join('\n')
-  assert.match(page, /привет/)
-  assert.match(page, /ответ/)
-  assert.match(page, /🧠 Рассуждения/)
+  assert.match(page, /你好/)
+  assert.match(page, /回答/)
+  assert.match(page, /🧠 推理过程/)
   assert.ok(calls.some((c) => c.kind === 'observe'))
   assert.ok(!calls.some((c) => c.kind === 'follow'), 'observeSession must be preferred over follow()')
   const pageCall = calls.find((c) => c.kind === 'page')
@@ -2274,7 +2274,7 @@ test('a subagent session never notifies chats that follow every session', async 
   })
   await new Promise<void>((resolve) => setTimeout(resolve, 20))
   assert.ok(
-    sent.some((message) => message.text.includes('Сессия завершила работу')),
+    sent.some((message) => message.text.includes('会话已完成')),
     'a normal session still reports completion',
   )
   await bridge.stop()
@@ -2434,7 +2434,7 @@ test('a subagent question is never offered to Telegram', async () => {
   let nextCalled = 0
   const answer = await questionHook!({
     agent: child,
-    questions: [{ id: 'q', question: 'Что делать дальше?', options: [{ label: 'Да' }] }],
+    questions: [{ id: 'q', question: '接下来做什么？', options: [{ label: '是' }] }],
   }, () => {
     nextCalled += 1
     return Promise.resolve('gui-answer')

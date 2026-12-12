@@ -56,11 +56,11 @@ export interface StatusInfo {
 }
 
 const EFFORT_NAMES: Record<string, string> = {
-  off: 'выкл. (off)',
-  low: 'низкая (low)',
-  medium: 'средняя (medium)',
-  high: 'высокая (high)',
-  max: 'максимальная (max)',
+  off: '关 (off)',
+  low: '低 (low)',
+  medium: '中 (medium)',
+  high: '高 (high)',
+  max: '最大 (max)',
 }
 
 export function effortLabel(effort?: string): string | undefined {
@@ -161,23 +161,23 @@ export function cacheHitPercent(runtime: StatusRuntime): string | null {
  * 一组内同 Web 底部：无数据的子项整组省略。
  */
 export function formatStatusText(info: StatusInfo): string {
-  const lines: string[] = ['Состояние сессии']
+  const lines: string[] = ['会话状态']
 
-  lines.push(`Сессия: ${info.label || info.sessionId}`)
-  lines.push(`ID сессии: ${info.sessionId}`)
+  lines.push(`会话：${info.label || info.sessionId}`)
+  lines.push(`会话 ID：${info.sessionId}`)
 
   const ws = info.workspace
   if (ws?.title || ws?.path) {
     const primary = ws.title && ws.path
       ? `${ws.title} (${ws.path})`
       : (ws.title ?? ws.path ?? '')
-    lines.push(`Рабочая область: ${primary}`)
+    lines.push(`工作区：${primary}`)
   }
 
   const model = info.model
   if (model?.provider && model?.model) {
-    lines.push(`Модель: ${model.provider}/${model.model}`)
-    lines.push(`Глубина размышлений: ${effortLabel(model.reasoningEffort) ?? 'по умолчанию (не задана)'}`)
+    lines.push(`模型：${model.provider}/${model.model}`)
+    lines.push(`推理深度：${effortLabel(model.reasoningEffort) ?? '默认 (未设置)'}`)
   }
 
   const runtime = info.runtime
@@ -186,21 +186,21 @@ export function formatStatusText(info: StatusInfo): string {
     const window = runtime.contextWindow
     if (contextUsed !== undefined && window !== undefined && window > 0) {
       const percent = Math.min(100, Math.round(contextUsed / window * 100))
-      lines.push(`Контекст: ${formatTokens(contextUsed)} / ${formatTokens(window)} токенов (${percent}%)`)
+      lines.push(`上下文：${formatTokens(contextUsed)} / ${formatTokens(window)} 令牌数 (${percent}%)`)
     } else if (contextUsed !== undefined) {
-      lines.push(`Контекст: ${formatTokens(contextUsed)} токенов (размер окна неизвестен)`)
+      lines.push(`上下文：${formatTokens(contextUsed)} 令牌数 (窗口大小未知)`)
     }
 
     const stats: string[] = []
     if ((runtime.steps ?? 0) > 0) {
-      stats.push(`ходов: ${runtime.turns ?? 0} · шагов: ${runtime.steps ?? 0}`)
+      stats.push(`轮次：${runtime.turns ?? 0} · 步数：${runtime.steps ?? 0}`)
       const durations: string[] = []
       if ((runtime.llmMs ?? 0) > 0) durations.push(`LLM ${formatDuration(runtime.llmMs!)}`)
-      if ((runtime.toolMs ?? 0) > 0) durations.push(`инструменты ${formatDuration(runtime.toolMs!)}`)
+      if ((runtime.toolMs ?? 0) > 0) durations.push(`工具 ${formatDuration(runtime.toolMs!)}`)
       if (durations.length > 0) stats.push(durations.join(' · '))
       const speeds: string[] = []
       if ((runtime.ttftSteps ?? 0) > 0) {
-        speeds.push(`средний TTFT ${formatDuration((runtime.ttftMs ?? 0) / runtime.ttftSteps!)}`)
+        speeds.push(`平均 TTFT ${formatDuration((runtime.ttftMs ?? 0) / runtime.ttftSteps!)}`)
       }
       if ((runtime.decodeMs ?? 0) > 0) {
         speeds.push(`${formatTokensPerSecond((runtime.decodeTokens ?? 0) / (runtime.decodeMs! / 1_000))} tok/s`)
@@ -210,21 +210,21 @@ export function formatStatusText(info: StatusInfo): string {
     if (billedInputTokens(runtime) > 0 || (runtime.outputTokens ?? 0) > 0) {
       const hit = cacheHitPercent(runtime)
       const billing = [
-        hit === null ? '' : `кэш ${hit}%`,
-        `вход ${formatTokens(billedInputTokens(runtime))} tok · выход ${formatTokens(runtime.outputTokens ?? 0)} tok`,
+        hit === null ? '' : `缓存 ${hit}%`,
+        `输入 ${formatTokens(billedInputTokens(runtime))} tok · 输出 ${formatTokens(runtime.outputTokens ?? 0)} tok`,
       ].filter(Boolean).join(' · ')
       stats.push(billing)
     }
     if (stats.length > 0) {
       lines.push('')
-      lines.push('Статистика (как в Web)')
+      lines.push('统计 (与 Web 一致)')
       lines.push(...stats.map((s) => `  ${s}`))
     }
   }
 
   if (info.live === false) {
     lines.push('')
-    lines.push('(сессия сейчас не в памяти; при отправке сообщения поднимется автоматически)')
+    lines.push('(会话当前不在内存中；发送消息时会自动拉起)')
   }
   return lines.join('\n')
 }

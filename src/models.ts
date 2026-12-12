@@ -165,12 +165,12 @@ async function loadSessionModelsFromHost(ctx: Context): Promise<ModelSnapshot> {
   const controller = hostController(ctx)
   const callHost = controller?.modelCatalog
   if (typeof callHost !== 'function') {
-    throw new Error('хост не отдал список моделей: нет ни apiProxy, ни sessionController.modelCatalog')
+    throw new Error('宿主未返回模型列表：apiProxy 与 sessionController.modelCatalog 均不可用')
   }
   const catalog = await callHost.call(controller)
   const current = catalog?.default
   if (!current?.provider || !current?.model) {
-    throw new Error('хост вернул пустой каталог моделей')
+    throw new Error('宿主返回了空的模型目录')
   }
   return {
     current,
@@ -188,7 +188,7 @@ async function selectSessionModelOnHost(
   const controller = hostController(ctx)
   const callHost = controller?.selectModel
   if (typeof callHost !== 'function') {
-    throw new Error('хост не умеет переключать модель: нет ни apiProxy, ни sessionController.selectModel')
+    throw new Error('宿主不支持切换模型：apiProxy 与 sessionController.selectModel 均不可用')
   }
   const request: {
     sessionId: string
@@ -200,7 +200,7 @@ async function selectSessionModelOnHost(
     request.reasoningEffort = selection.reasoningEffort
   }
   const res = await callHost.call(controller, request)
-  if (!res?.selected) throw new Error('хост не подтвердил смену модели')
+  if (!res?.selected) throw new Error('宿主未确认模型切换')
   return res.selected
 }
 

@@ -32,15 +32,13 @@ test('parse /rich with optional mode argument', () => {
   assert.equal(parseCommand('/setting html').type === 'rich' && parseCommand('/setting html').arg, 'html')
 })
 
-test('Русские тексты: отказ, справка, приглашение', () => {
-  assert.match(MSG.DENIED, /Нет доступа/)
+test('中文文案：拒绝、帮助、欢迎提示', () => {
+  assert.match(MSG.DENIED, /无访问权限/)
   assert.ok(MSG.HELP.includes('/sessions'))
   assert.ok(MSG.HELP.includes('/last'))
   assert.ok(MSG.HELP.includes('/model'))
   assert.ok(MSG.NEED_BIND.includes('/sessions'))
   assert.match(MSG.WELCOME, /DeepSeek Harness/)
-  // Ни одной китайской строки в пользовательских текстах не осталось.
-  assert.doesNotMatch(MSG.HELP + MSG.WELCOME + MSG.DENIED + MSG.NEED_BIND, /[\u4e00-\u9fff]/)
 })
 
 test('parse /compact', () => {

@@ -1,228 +1,228 @@
 export const MSG = {
-  DENIED: 'Нет доступа.',
+  DENIED: '无访问权限。',
   WELCOME: [
-    'Здравствуйте! Это мобильный пульт DeepSeek Harness в Telegram.',
-    'Источник истины — сессии на этом компьютере: откройте диалог в Web, затем через /sessions выберите рабочую область → сессию и привяжитесь.',
-    'Отправьте /help, чтобы увидеть команды.',
+    '您好！这是 DeepSeek Harness 的 Telegram 手机遥控器。',
+    '真正的数据源头是这台电脑上的会话：请在 Web 中打开对话，然后通过 /sessions 选择工作区 → 会话并绑定。',
+    '发送 /help 查看命令列表。',
   ].join('\n'),
   HELP: [
-    '/sessions — сессии по рабочим областям (как в Web, без архива) и привязка',
-    '/last — последний вопрос-ответ привязанной сессии (чтобы продолжить)',
-    '/model — сменить модель привязанной сессии (со следующего хода)',
-    '/status — состояние: привязка, ID сессии, рабочая область, модель, глубина размышлений, контекст, токены',
-    '/compact — сжать историю сессии (сократить контекст; только когда сессия свободна)',
-    '/rich — режим рендера: on=rich (нужен свежий клиент) / off=HTML (по умолчанию); запоминается для этого чата',
-    '/reasoning on|off — показывать рассуждения модели спойлером (по умолчанию on); запоминается для этого чата',
-    '/newproject <путь> [ | Название] — добавить папку как проект (рабочую область)',
-    '/archive — убрать привязанную сессию в архив (работа останавливается)',
-    '/archived — список архива с кнопкой «вернуть»',
-    '/history [seq] — предыдущие сообщения сессии: вопросы, ответы и рассуждения (листается «⬅ Раньше»)',
-    '/history tools on|off — показывать вызовы инструментов в истории спойлером (по умолчанию on); запоминается для этого чата',
-    '/retry — повторить последний отправленный запрос (после ошибки)',
-    '/find <текст> — найти сессии по названию или папке',
-    '/notify on|errors|off — какие события присылать; /notify every|bound — за всеми сессиями или только за привязанной',
-    'Вопрос сессии можно закрыть кнопкой-вариантом, кнопкой «✏️ Свой ответ» или просто текстом.',
-    '/projects — список проектов и сессий (то же, что /sessions)',
-    '/unbind — отвязать телефон (сессия на компьютере продолжает работать)',
-    '/help — помощь',
+    '/sessions — 按工作区列出会话 (与 Web 一致，不含归档) 并可绑定',
+    '/last — 已绑定会话的上一次问答 (用于继续对话)',
+    '/model — 更换已绑定会话的模型 (从下一轮起生效)',
+    '/status — 状态：绑定、会话 ID、工作区、模型、推理深度、上下文、令牌数',
+    '/compact — 压缩会话历史 (缩减上下文；仅会话空闲时可用)',
+    '/rich — 渲染模式：on=Rich 渲染 (需要较新的客户端) / off=HTML 渲染 (默认)；对此聊天记住设置',
+    '/reasoning on|off — 以折叠块显示模型推理过程 (默认 on)；对此聊天记住设置',
+    '/newproject <路径> [ | 名称] — 将文件夹添加为项目 (工作区)',
+    '/archive — 将已绑定的会话移入归档 (工作将停止)',
+    '/archived — 归档列表，带「恢复」按钮',
+    '/history [seq] — 会话的历史消息：问题、回答与推理过程 (用「⬅ 更早」翻页)',
+    '/history tools on|off — 在历史中以折叠块显示工具调用 (默认 on)；对此聊天记住设置',
+    '/retry — 重试上一次发送的请求 (出错后使用)',
+    '/find <文本> — 按标题或文件夹查找会话',
+    '/notify on|errors|off — 选择推送哪些事件；/notify every|bound — 跟踪所有会话或仅已绑定的会话',
+    '会话的提问可通过点选选项按钮、「✏️ 自定义回答」按钮或直接发送文本来回答。',
+    '/projects — 项目与会话列表 (同 /sessions)',
+    '/unbind — 解绑手机 (电脑上的会话继续运行)',
+    '/help — 帮助',
     '',
-    'После привязки просто пишите текст — сообщение уйдёт в эту сессию; Web и телефон видят одну и ту же переписку.',
-    'Картинку (в том числе с подписью) тоже можно отправить — подпись станет текстом сообщения.',
-    'Доступ только для пользователей из белого списка. Если сессий нет, сначала создайте диалог в dsh web.',
+    '绑定后直接发送文字即可——消息会进入该会话；Web 与手机看到的是同一段对话。',
+    '也可以发送图片 (包括带说明文字的)——说明文字将作为消息文本。',
+    '仅白名单内的用户可使用。如果还没有会话，请先在 dsh web 中创建对话。',
   ].join('\n'),
-  NEED_BIND: 'Сессия ещё не привязана. Отправьте /sessions и выберите одну.',
-  NO_SESSIONS: 'Нет сессий для привязки (архивные и пустые скрыты). Откройте или продолжите диалог в Web (dsh web) и снова отправьте /sessions.',
+  NEED_BIND: '尚未绑定会话。请发送 /sessions 并选择一个。',
+  NO_SESSIONS: '没有可绑定的会话 (归档与空会话已隐藏)。请在 Web (dsh web) 中打开或继续对话，然后重新发送 /sessions。',
   NO_SESSIONS_IN_WS(title: string): string {
-    return `В рабочей области «${title}» нет сессий для привязки.`
+    return `工作区「${title}」中没有可绑定的会话。`
   },
   /** @deprecated use NO_SESSIONS */
-  NO_LIVE: 'Нет сессий для привязки. Откройте или продолжите диалог в Web (dsh web) и снова отправьте /sessions.',
-  PICKER_STALE: 'Список устарел — отправьте /sessions заново.',
-  RESUME_FAILED: 'Не удалось привязать сессию (ошибка resume). Проверьте, что она есть в Web, или откройте её на компьютере и повторите.',
+  NO_LIVE: '没有可绑定的会话。请在 Web (dsh web) 中打开或继续对话，然后重新发送 /sessions。',
+  PICKER_STALE: '列表已过期——请重新发送 /sessions。',
+  RESUME_FAILED: '绑定会话失败 (resume 出错)。请确认它在 Web 中存在，或在电脑上打开它后重试。',
   BOUND(label: string): string {
-    return `Сессия привязана: ${label}\nДальше сообщения идут в неё (та же переписка, что в Web).\nЧтобы вспомнить контекст, нажмите «Последний диалог» или отправьте /last.`
+    return `会话已绑定：${label}\n之后的消息将发往该会话 (与 Web 中相同的对话)。\n需要回顾上下文时，点「上次对话」或发送 /last。`
   },
-  UNBOUND: 'Привязка снята. Сессия на компьютере продолжает работать.',
-  STATUS_NONE: 'Сейчас нет привязанной сессии. Отправьте /sessions и выберите.',
+  UNBOUND: '绑定已解除。电脑上的会话继续运行。',
+  STATUS_NONE: '当前没有已绑定的会话。请发送 /sessions 并选择。',
   STATUS_BOUND(label: string): string {
-    return `Привязано: ${label}`
+    return `已绑定：${label}`
   },
   STATUS_BOUND_COLD(label: string): string {
-    return `Привязано: ${label}\n(сессия сейчас не в памяти — при отправке сообщения она поднимется автоматически)`
+    return `已绑定：${label}\n(会话当前不在内存中——发送消息时将自动拉起)`
   },
-  COMPACT_USAGE: 'Использование: /compact (без параметров — сжать историю привязанной сессии, сократить контекст)',
-  COMPACT_UNAVAILABLE: 'Сжатие недоступно: команда /compact не зарегистрирована (нужны плагины command-compact / compaction-basic и перезапуск dsh web).',
-  COMPACT_STARTED: 'Сжатие истории начато…\nОно занимает один ход модели, новые сообщения встают в очередь; результат придёт сюда.',
-  COMPACT_BUSY: 'В сессии идёт работа (или она занята сжатием) — сжать нельзя. Дождитесь конца хода (или /stop) и повторите.',
-  COMPACT_INFLIGHT: 'Эта сессия уже сжимается — подождите, результат придёт сюда.',
-  COMPACT_NOTHING: 'Сжатие завершено: сжимать нечего (история слишком короткая либо нет участка, который можно безопасно свернуть).',
+  COMPACT_USAGE: '用法：/compact (不带参数——压缩已绑定会话的历史，缩减上下文)',
+  COMPACT_UNAVAILABLE: '无法压缩：/compact 命令未注册 (需要 command-compact / compaction-basic 插件并重启 dsh web)。',
+  COMPACT_STARTED: '历史压缩已开始…\n它会占用一轮模型调用，新消息将排队等待；结果将发送到这里。',
+  COMPACT_BUSY: '会话正在工作中 (或正在压缩)——无法压缩。请等待本轮结束 (或发送 /stop) 后重试。',
+  COMPACT_INFLIGHT: '该会话已在压缩中——请稍候，结果将发送到这里。',
+  COMPACT_NOTHING: '压缩完成：没有可压缩的内容 (历史太短，或没有可安全折叠的部分)。',
   COMPACT_DONE(n: number, tokens: number): string {
-    return `Сжатие завершено: объединено записей — ${n} (~${tokens} токенов). Контекст сокращён, работа продолжается.`
+    return `压缩完成：合并了 ${n} 条记录 (约 ${tokens} 令牌数)。上下文已缩减，工作继续。`
   },
-  COMPACT_CANCELLED: 'Сжатие отменено (сессия не изменилась).',
-  COMPACT_CHANGED: 'Сжатие не удалось: история изменилась во время процесса (сессия не тронута). Повторите.',
-  COMPACT_SUMMARY_FAILED: 'Сжатие не удалось: не получилось построить корректную сводку (сессия не тронута). Повторите.',
-  COMPACT_COMMIT_FAILED: 'Сжатие завершилось не полностью: часть истории могла измениться. Проверьте состояние сессии и повторите.',
-  COMPACT_PERSIST_FAILED: 'Сжатие выполнено, но сохранить не удалось. Проверьте хранилище и права, затем повторите.',
+  COMPACT_CANCELLED: '压缩已取消 (会话未改变)。',
+  COMPACT_CHANGED: '压缩失败：过程中历史发生了变化 (会话未受影响)。请重试。',
+  COMPACT_SUMMARY_FAILED: '压缩失败：未能生成有效的摘要 (会话未受影响)。请重试。',
+  COMPACT_COMMIT_FAILED: '压缩未完全完成：部分历史可能已变化。请检查会话状态后重试。',
+  COMPACT_PERSIST_FAILED: '压缩已完成，但保存失败。请检查存储与权限后重试。',
   COMPACT_FAILED(detail?: string): string {
-    const tip = 'Сжатие не удалось.'
+    const tip = '压缩失败。'
     if (!detail) return tip
-    return `${tip}\nПодробности: ${detail}`
+    return `${tip}\n详情：${detail}`
   },
-  ARCHIVE_USAGE: 'Использование: /archive — убрать текущую сессию в архив (из меню и из Web она исчезнет, работа останавливается)',
-  ARCHIVE_NONE: 'Сейчас нет привязанной сессии — архивировать нечего.',
+  ARCHIVE_USAGE: '用法：/archive — 将当前会话移入归档 (它会从菜单和 Web 中消失，工作停止)',
+  ARCHIVE_NONE: '当前没有已绑定的会话——没有可归档的内容。',
   ARCHIVE_DONE(label: string): string {
-    return `Сессия в архиве: ${label}\nПривязка снята. Вернуть из архива можно в Web.`
+    return `会话已归档：${label}\n绑定已解除。可在 Web 中从归档恢复。`
   },
   ARCHIVE_FAILED(detail?: string): string {
-    const tip = 'Не удалось архивировать сессию.'
+    const tip = '归档会话失败。'
     if (!detail) return tip
-    return `${tip}\nПодробности: ${detail}`
+    return `${tip}\n详情：${detail}`
   },
-  NOTIFY_USAGE: 'Использование: /notify on — все события, /notify errors — только ошибки, /notify off — выключить',
+  NOTIFY_USAGE: '用法：/notify on — 所有事件，/notify errors — 仅错误，/notify off — 关闭',
   NOTIFY_STATE(mode: 'all' | 'errors' | 'off'): string {
-    const human = mode === 'all' ? 'все события (старт/успех/ошибка/вопрос)' : mode === 'errors' ? 'только ошибки и обрывы' : 'выключены'
-    return `Уведомления в этом чате: ${human}.\nПоменять: /notify on | errors | off`
+    const human = mode === 'all' ? '所有事件 (开始/成功/错误/提问)' : mode === 'errors' ? '仅错误与中断' : '已关闭'
+    return `本聊天的通知：${human}。\n修改：/notify on | errors | off`
   },
   NOTIFY_SET(mode: 'all' | 'errors' | 'off'): string {
-    const human = mode === 'all' ? 'все события' : mode === 'errors' ? 'только ошибки' : 'выключены'
-    return `Готово, уведомления: ${human}.`
+    const human = mode === 'all' ? '所有事件' : mode === 'errors' ? '仅错误' : '已关闭'
+    return `完成，通知已设为：${human}。`
   },
-  NEWPROJECT_USAGE: 'Использование: /newproject <путь к папке> [ | Название]\nПример: /newproject /home/alexey/projects/my-game | My Game',
-  NEWPROJECT_PROMPT: 'Отправьте путь к папке проекта. Можно с названием: /home/alexey/projects/my-game | My Game',
+  NEWPROJECT_USAGE: '用法：/newproject <文件夹路径> [ | 名称]\n示例：/newproject /home/alexey/projects/my-game | My Game',
+  NEWPROJECT_PROMPT: '请发送项目文件夹路径。可附带名称：/home/alexey/projects/my-game | My Game',
   NEWPROJECT_CREATED(title: string, path: string): string {
-    return `Проект добавлен: ${title}\n${path}\nОткрыть его сессии: /sessions`
+    return `项目已添加：${title}\n${path}\n查看其会话：/sessions`
   },
   NEWPROJECT_FAILED(detail?: string): string {
-    const tip = 'Не удалось добавить проект.'
+    const tip = '添加项目失败。'
     if (!detail) return tip
-    return `${tip}\nПодробности: ${detail}`
+    return `${tip}\n详情：${detail}`
   },
-  NEWPROJECT_CANCELLED: 'Добавление проекта отменено.',
-  NO_PROJECTS: 'В реестре пока нет ни одной рабочей области. Создайте первую: /newproject <путь к папке>',
+  NEWPROJECT_CANCELLED: '添加项目已取消。',
+  NO_PROJECTS: '注册表中还没有任何工作区。请创建第一个：/newproject <文件夹路径>',
   NO_SESSIONS_IN_WS_EMPTY(title: string): string {
-    return `В рабочей области «${title}» пока нет сессий — можно создать новую кнопкой ниже.`
+    return `工作区「${title}」中还没有会话——可点击下方按钮创建新的会话。`
   },
-  GONE: 'Привязанная сессия больше недоступна. Отправьте /sessions заново.',
-  MEDIA_UNSUPPORTED: 'Этот тип сообщения пока не поддерживается (текст и картинки png/jpeg/webp/gif; голос, видео и файлы — через Web).',
-  IMAGE_MODEL_UNSUPPORTED: 'Текущая модель не принимает изображения. Переключитесь на мультимодальную (в Web или через /model) и повторите.',
+  GONE: '已绑定的会话不再可用。请重新发送 /sessions。',
+  MEDIA_UNSUPPORTED: '暂不支持此消息类型 (支持文本与 png/jpeg/webp/gif 图片；语音、视频与文件请通过 Web)。',
+  IMAGE_MODEL_UNSUPPORTED: '当前模型不支持图片。请切换到多模态模型 (在 Web 中或通过 /model) 后重试。',
   IMAGE_FAILED(detail?: string): string {
-    const tip = 'Не удалось отправить изображение.'
+    const tip = '发送图片失败。'
     if (!detail) return tip
-    return `${tip}\nПодробности: ${detail}`
+    return `${tip}\n详情：${detail}`
   },
-  LAST_FAILED: 'Не удалось прочитать прошлый диалог. Проверьте привязку и доступность dsh web / apiProxy.',
+  LAST_FAILED: '无法读取上次对话。请检查绑定状态以及 dsh web / apiProxy 是否可用。',
   MODEL_UNAVAILABLE(detail?: string): string {
-    const tip = 'Не удалось получить список моделей. Убедитесь, что сессия привязана и в dsh web загружен host-apiproxy.'
+    const tip = '无法获取模型列表。请确认已绑定会话，且 dsh web 中已加载 host-apiproxy。'
     if (!detail) return tip
-    return `${tip}\nПодробности: ${detail}`
+    return `${tip}\n详情：${detail}`
   },
   MODEL_UNROUTABLE(current: string): string {
-    return `Текущая модель недоступна: ${current}\nНастройте провайдера в Web и повторите /model.`
+    return `当前模型不可用：${current}\n请在 Web 中配置 provider 后重新执行 /model。`
   },
   MODEL_EMPTY(current: string): string {
-    return `Сейчас: ${current}\nНет моделей для переключения.`
+    return `当前：${current}\n没有可切换的模型。`
   },
   MODEL_SET(selected: string): string {
-    return `Модель переключена: ${selected}\nДействует со следующего хода.`
+    return `模型已切换：${selected}\n从下一轮起生效。`
   },
-  RICH_USAGE: 'Использование: /rich on (rich-рендер, нужен свежий клиент) | /rich off (HTML, по умолчанию) | /rich (текущее состояние)',
+  RICH_USAGE: '用法：/rich on (Rich 渲染，需要较新的客户端) | /rich off (HTML 渲染，默认) | /rich (查看当前状态)',
   RICH_STATE(mode: 'rich' | 'html'): string {
     return mode === 'rich'
-      ? 'Режим рендера: rich (on). Если клиент показывает «не поддерживается», отправьте /rich off.'
-      : 'Режим рендера: HTML (off). В новых клиентах можно включить /rich on.'
+      ? '渲染模式：Rich (on)。如果客户端显示「不支持」，请发送 /rich off。'
+      : '渲染模式：HTML (off)。较新的客户端可发送 /rich on 开启。'
   },
   RICH_SET(mode: 'rich' | 'html'): string {
     return mode === 'rich'
-      ? 'Включён rich-рендер (для этого чата). Нужен свежий клиент Telegram, старые покажут «не поддерживается».'
-      : 'Включён HTML-рендер (для этого чата) — отображается во всех версиях клиента.'
+      ? '已开启 Rich 渲染 (对此聊天生效)。需要较新的 Telegram 客户端，旧版会显示「不支持」。'
+      : '已开启 HTML 渲染 (对此聊天生效)——所有版本的客户端均可显示。'
   },
   /** Spoiler title above the model's reasoning. */
-  REASONING_TITLE: '🧠 Рассуждения',
-  REASONING_USAGE: 'Использование: /reasoning on — присылать рассуждения спойлером | /reasoning off — не присылать | /reasoning (текущее состояние)',
+  REASONING_TITLE: '🧠 推理过程',
+  REASONING_USAGE: '用法：/reasoning on — 以折叠块推送推理过程 | /reasoning off — 不推送 | /reasoning (查看当前状态)',
   REASONING_STATE(on: boolean): string {
     return on
-      ? 'Рассуждения модели приходят в этот чат спойлером «🧠 Рассуждения» (свернуто, нажмите, чтобы раскрыть).\nВыключить: /reasoning off'
-      : 'Рассуждения модели в этот чат не приходят.\nВключить: /reasoning on'
+      ? '模型推理过程会以折叠块「🧠 推理过程」发送到本聊天 (默认折叠，点击展开)。\n关闭：/reasoning off'
+      : '模型推理过程不会发送到本聊天。\n开启：/reasoning on'
   },
   REASONING_SET(on: boolean): string {
     return on
-      ? 'Готово: рассуждения модели будут приходить спойлером перед ответом (для этого чата).'
-      : 'Готово: рассуждения модели в этот чат больше не приходят (для этого чата).'
+      ? '完成：模型推理过程将在回答前以折叠块推送 (对此聊天生效)。'
+      : '完成：模型推理过程不再推送到本聊天 (对此聊天生效)。'
   },
   MODEL_FAILED(detail?: string): string {
-    const tip = 'Не удалось переключить модель. Повторите позже или смените её в Web.'
+    const tip = '切换模型失败。请稍后重试，或在 Web 中更换模型。'
     if (!detail) return tip
-    return `${tip}\nПодробности: ${detail}`
+    return `${tip}\n详情：${detail}`
   },
-  ASK_HEADER: '❓ Сессия задала вопрос и ждёт ответа',
-  ASK_HINT: 'Выберите вариант кнопкой ниже, нажмите «✏️ Свой ответ» или просто напишите ответ текстом; /cancel — закрыть ответы в TG.',
-  ASK_OPEN: '(открытый вопрос — просто введите ответ)',
-  ASK_CUSTOM_BUTTON: '✏️ Свой ответ',
-  ASK_DONE_BUTTON: '✅ Готово',
+  ASK_HEADER: '❓ 会话提问，等待回答',
+  ASK_HINT: '请点下方按钮选择选项、按「✏️ 自定义回答」，或直接输入回答；/cancel 可在 TG 中关闭回答。',
+  ASK_OPEN: '(开放问题——直接输入回答即可)',
+  ASK_CUSTOM_BUTTON: '✏️ 自定义回答',
+  ASK_DONE_BUTTON: '✅ 完成',
   ASK_CUSTOM_PROMPT(n: number): string {
-    return `✏️ Напишите свой ответ на вопрос${n > 1 ? ` №${n}` : ''} следующим сообщением.`
+    return `✏️ 请在下一条消息中写下你对${n > 1 ? `第 ${n} 问` : '问题'}的回答。`
   },
-  ASK_ANSWERED: 'Ответ отправлен',
-  ASK_CLOSED: 'Вопрос уже закрыт',
-  ASK_ALREADY: 'На этот вопрос уже ответили',
-  ASK_NONE_SELECTED: 'Ничего не выбрано — отметьте варианты, затем «✅ Готово»',
-  ASK_MULTI_TIP: 'Можно выбрать несколько — отметьте варианты и нажмите «✅ Готово».',
-  APPROVAL_HEADER: 'Запрос разрешения',
-  APPROVAL_ALLOW_BUTTON: '✅ Разрешить',
-  APPROVAL_DENY_BUTTON: '⛔ Отклонить',
-  APPROVAL_TIP: 'Кнопки ниже; можно и текстом: [A] — разрешить один раз, [B] — отклонить. /cancel — закрыть в TG.',
+  ASK_ANSWERED: '回答已发送',
+  ASK_CLOSED: '问题已关闭',
+  ASK_ALREADY: '该问题已被回答',
+  ASK_NONE_SELECTED: '尚未选择——请勾选选项后再按「✅ 完成」',
+  ASK_MULTI_TIP: '可选择多项——请勾选选项并按「✅ 完成」。',
+  APPROVAL_HEADER: '请求权限',
+  APPROVAL_ALLOW_BUTTON: '✅ 允许',
+  APPROVAL_DENY_BUTTON: '⛔ 拒绝',
+  APPROVAL_TIP: '请用下方按钮；也可用文本回复：[A] — 允许一次，[B] — 拒绝。/cancel 可在 TG 中关闭。',
   APPROVAL_ALLOWED(tool: string): string {
-    return `Разрешён один запуск: ${tool}`
+    return `已允许运行一次：${tool}`
   },
-  APPROVAL_REJECTED: 'Запуск инструмента отклонён',
-  APPROVAL_CLOSED: 'Это разрешение уже закрыто',
+  APPROVAL_REJECTED: '工具运行已被拒绝',
+  APPROVAL_CLOSED: '该权限请求已关闭',
   ASK_REMINDER(n: number): string {
-    return `⏳ Вопрос${n > 1 ? `ов: ${n}` : ''} всё ещё ждёт ответа — нажмите вариант, «✏️ Свой ответ» или просто напишите текст; /cancel — закрыть в TG.`
+    return `⏳ 问题${n > 1 ? ` (还有 ${n} 个)` : ''}仍在等待回答——请点选项、「✏️ 自定义回答」或直接输入文本；/cancel 可在 TG 中关闭。`
   },
-  RETRY_NONE: 'Нечего повторять: в этом чате ещё не было отправленного запроса.',
-  RETRY_SENT: '🔁 Повторяю последний запрос…',
-  RETRY_BUTTON: '🔁 Повторить',
-  CONTINUE_BUTTON: '▶ Продолжить',
-  CONTINUE_TEXT: 'Продолжай с того места, где остановился.',
-  NTF_LAST_BUTTON: '📜 Последний ответ',
-  NTF_HIST_BUTTON: '📖 История',
+  RETRY_NONE: '没有可重试的内容：本聊天还没有发送过请求。',
+  RETRY_SENT: '🔁 正在重试上一个请求…',
+  RETRY_BUTTON: '🔁 重试',
+  CONTINUE_BUTTON: '▶ 继续',
+  CONTINUE_TEXT: '请从上次中断的地方继续。',
+  NTF_LAST_BUTTON: '📜 上次回答',
+  NTF_HIST_BUTTON: '📖 历史',
   /** History-page toggle: label states what is shown *now*. */
-  HISTORY_TOOLS_ON: '🛠 Вызовы: вкл',
-  HISTORY_TOOLS_OFF: '🛠 Вызовы: выкл',
-  HISTORY_EARLIER: '⬅ Раньше',
-  HISTORY_USAGE: 'Использование: /history [seq] — страница истории; /history tools on|off — показывать вызовы инструментов (для этого чата)',
+  HISTORY_TOOLS_ON: '🛠 工具调用：开',
+  HISTORY_TOOLS_OFF: '🛠 工具调用：关',
+  HISTORY_EARLIER: '⬅ 更早',
+  HISTORY_USAGE: '用法：/history [seq] — 历史页；/history tools on|off — 是否显示工具调用 (对此聊天生效)',
   HISTORY_TOOLS_STATE(on: boolean): string {
     return on
-      ? 'Вызовы инструментов в /history показываются спойлером «🛠 имя».\nСкрыть: /history tools off'
-      : 'Вызовы инструментов в /history скрыты (вопросы, ответы и рассуждения остаются).\nПоказать: /history tools on'
+      ? '/history 中的工具调用以折叠块「🛠 名称」显示。\n隐藏：/history tools off'
+      : '/history 中的工具调用已隐藏 (问题、回答与推理过程仍保留)。\n显示：/history tools on'
   },
   HISTORY_TOOLS_SET(on: boolean): string {
     return on
-      ? 'Готово: вызовы инструментов снова видны в /history.'
-      : 'Готово: вызовы инструментов скрыты из /history.'
+      ? '完成：工具调用重新在 /history 中显示。'
+      : '完成：工具调用已从 /history 中隐藏。'
   },
-  FIND_USAGE: 'Использование: /find <текст> — поиск сессий по названию или папке',
+  FIND_USAGE: '用法：/find <文本> — 按标题或文件夹搜索会话',
   FIND_NONE(q: string): string {
-    return `По запросу «${q}» сессий не нашлось.`
+    return `没有找到与「${q}」匹配的会话。`
   },
   FIND_HEADER(q: string, n: number): string {
-    return `🔎 Найдено сессий: ${n} по запросу «${q}». Нажмите, чтобы привязаться:`
+    return `🔎 找到 ${n} 个与「${q}」匹配的会话。点击即可绑定：`
   },
-  FILE_UNSUPPORTED: 'Этот файл не текстовый — не могу прочитать. Текст (txt/md/json/код) можно отправлять как документ; остальное — через Web.',
+  FILE_UNSUPPORTED: '该文件不是文本文件，无法读取。文本类内容 (txt/md/json/代码) 可作为文档发送；其余请通过 Web。',
   FILE_TOO_LARGE(limitKb: number): string {
-    return `Файл слишком большой для чтения в чате (лимит ${limitKb} КБ). Отправьте меньший или приложите его в Web.`
+    return `文件过大，无法在聊天中读取 (上限 ${limitKb} KB)。请发送更小的文件，或在 Web 中附加。`
   },
   FILE_FAILED(detail?: string): string {
-    const tip = 'Не удалось прочитать файл.'
+    const tip = '读取文件失败。'
     if (!detail) return tip
-    return `${tip}\nПодробности: ${detail}`
+    return `${tip}\n详情：${detail}`
   },
   FILE_HEADER(name: string): string {
-    return `📄 Файл: ${name}`
+    return `📄 文件：${name}`
   },
   unknown(command: string): string {
-    return `Неизвестная команда ${command}. Отправьте /help со списком команд.`
+    return `未知命令 ${command}。发送 /help 查看命令列表。`
   },
 } as const
 

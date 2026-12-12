@@ -1,127 +1,121 @@
-# Происхождение, сборка, синхронизация
+# 出处、构建与同步
 
-`dsh-telegram-channel` — **русский клон
-[hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
-с доработками** (оригинал — MIT). База — коммит `7af6cef` (версия `0.3.5`);
-наши коммиты лежат сверху, поэтому в истории видны и авторы оригинала, и наши
-изменения. `upstream` — обычный remote для синхронизации с оригиналом.
+`dsh-telegram-channel` 是 **[hi-wenw/dsh-telegram-channel](https://github.com/hi-wenw/dsh-telegram-channel)
+的俄语克隆版，并带有增强**（原版为 MIT）。基础是提交 `7af6cef`（版本
+`0.3.5`）；我们的提交叠加在其上，因此历史中既能看到原作者，也能看到我们的
+改动。`upstream` 是与原版同步用的普通 remote。
 
 ```
 origin    https://github.com/danilinao/dsh-telegram-channel-ru.git
 upstream  https://github.com/hi-wenw/dsh-telegram-channel.git
 ```
 
-## Что сделано поверх базы
+> 注：本文档描述的是上游作者（danilinao）的原始仓库布局；本副本（ciskonc
+> fork）的 `origin` 为 <https://github.com/ciskonc/dsh-telegram-channel-ru.git>。
 
-1. **Русский интерфейс.** Все пользовательские строки: `/start`, `/help`, меню
-   команд Telegram, `/status`, `/compact`, `/model`, `/rich`, пикеры, уведомления,
-   тексты ошибок. Плюс карточка бота (`setMyDescription`, `setMyShortDescription`) —
-   раньше она была пустой.
-2. **Архивные сессии скрыты из меню выбора.** Сравниваются оба написания id
-   (`session-<uuid>` и `<uuid>`), учитываются проекционные флаги
-   `archived`/`archivedAt` и `archivedSessionIds`. Рабочие области без живых
-   сессий тоже исчезают.
-3. **На кнопке сессии — её наименование:** `N. <имя> ▶/▷`, где имя берётся из
-   заголовка сессии → первого сообщения (`titleInput.first.text`) → `область · дата`.
-   Для холодных сессий имя дотягивается через проекции хоста (кэш по `updatedAt`).
-4. **Работа с DSH 0.2.x.** Плагин 0.3.5 обращался к сервису `apiProxy`, которого в
-   0.2 больше нет: меню падало в режим «только запущенные сессии». Теперь каталог,
-   модели и создание сессий идут через хост-сервисы, которыми пользуется сам Web UI:
-   `workspaceRegistry` (порядок областей + архив), `sessionController.list()` (все
-   сессии с проекциями), `sessionController.modelCatalog()` /
-   `selectModel()` (модели), `create()` (`/new`) и `prompt()` (картинки). Путь
-   через `apiProxy` сохранён для старых хостов и используется, если сервис доступен.
-5. **Управление проектами и сессиями с телефона.** Список областей показывает все
-   проекты, включая пустые; в пустой области создаётся сессия. `/newproject`
-   добавляет папку через `workspaceRegistry.create`, 🗄/`/archive` убирают сессию
-   через `workspaceRegistry.archiveSession(id, { stopActivity: true })`.
-6. **Вывод с спойлерами и история.** Вызовы инструментов уходят с полными
-   аргументами, рассуждения — отдельным блоком, и то и другое в
-   `<blockquote expandable>` (свёрнуто до тапа). При привязке показывается
-   последняя страница истории через `sessionController.page` (реплики, ответы,
-   вызовы инструментов спойлером), кнопка «⬅ Раньше» листает по `beforeSeq`,
-   `/history` — вручную.
-7. **Архив с восстановлением.** `/archived` + кнопка «↩» →
-   `workspaceRegistry.unarchiveSession(id)`.
-8. **Уведомления о состоянии.** `turn/end` разбирается по причине: `completed`
-   (✅), `error` (текст + подсказка по коду/тексту), `max-tokens`, `blocked`,
-   `aborted`, `interrupted`; вопрос агента приходит как «❓ Сессия задала вопрос и
-   ждёт ответа» + название сессии и проекта (проект — из реестра областей, иначе
-   basename cwd). Канал уведомлений не привязан к привязке: по
-   умолчанию бот следит за всеми сессиями (`/notify every`), `/notify bound`
-   сужает до привязанной, `/notify on | errors | off` — набор событий. Состояние
-   хранится в `telegram-channel-bindings.json` (`notifyPrefs`, `notifyScope`,
-   `knownChats`); чат запоминается при любом обращении к боту.
+## 在基础之上做了什么
 
-Код: `src/catalog.ts` (`normalizeSessionId`, `isArchived`, `loadCatalogFromHost`,
-`resolveSessionTitle`), `src/bridge.ts` (`sessionButtonText`, `ensureSessionNames`),
-`src/client.ts` + `src/bridge.ts` (профиль бота).
+1. **俄语界面。** 所有面向用户的文案：`/start`、`/help`、Telegram 命令菜单、
+   `/status`、`/compact`、`/model`、`/rich`、选择器、通知、错误文本。外加
+   机器人资料卡（`setMyDescription`、`setMyShortDescription`）——之前是空的。
+2. **归档会话从选择菜单隐藏。** 比较两种 id 写法（`session-<uuid>` 与
+   `<uuid>`），遵循投影标志 `archived`/`archivedAt` 与 `archivedSessionIds`。
+   没有存活会话的工作区同样消失。
+3. **会话按钮上显示名称：** `N. <名称> ▶/▷`，名称取自会话标题 → 首条消息
+   （`titleInput.first.text`）→ `工作区 · 日期`。冷会话的名称经宿主投影
+   拉取（按 `updatedAt` 缓存）。
+4. **适配 DSH 0.2.x。** 0.3.5 插件依赖 `apiProxy` 服务，0.2 中已不存在：菜单
+   曾降级为「仅运行中的会话」。现在目录、模型与会话创建走 Web UI 自己使用的
+   宿主服务：`workspaceRegistry`（工作区排序 + 归档）、
+   `sessionController.list()`（带投影的全部会话）、
+   `sessionController.modelCatalog()` / `selectModel()`（模型）、`create()`
+   （`/new`）与 `prompt()`（图片）。`apiProxy` 路径为旧宿主保留，服务可用时
+   仍会使用。
+5. **手机上管理项目与会话。** 工作区列表显示全部项目，包括空项目；空工作区
+   可创建会话。`/newproject` 经 `workspaceRegistry.create` 添加文件夹，
+   🗄/`/archive` 经 `workspaceRegistry.archiveSession(id,
+   { stopActivity: true })` 归档会话。
+6. **折叠块输出与历史。** 工具调用带完整参数发送，推理过程为独立块，两者都
+   放在 `<blockquote expandable>` 里（点击前折叠）。绑定时经
+   `sessionController.page` 显示最后一页历史（提问、回答、折叠的工具调用），
+   「⬅ 更早」按钮按 `beforeSeq` 翻页，`/history` 手动翻页。
+7. **可恢复的归档。** `/archived` + 按钮「↩」→
+   `workspaceRegistry.unarchiveSession(id)`。
+8. **状态通知。** `turn/end` 按原因分类：`completed`（✅）、`error`（文本 +
+   按代码/文本给出的提示）、`max-tokens`、`blocked`、`aborted`、
+   `interrupted`；agent 提问以「❓ 会话提问，等待回答」+ 会话名与项目名送达
+   （项目取自工作区注册表，否则取 cwd 的 basename）。通知通道与绑定无关：
+   默认机器人关注所有会话（`/notify every`），`/notify bound` 收窄到已绑定
+   会话，`/notify on | errors | off` 选择事件集合。状态存于
+   `telegram-channel-bindings.json`（`notifyPrefs`、`notifyScope`、
+   `knownChats`）；对机器人的任何操作都会记住该聊天。
 
-## Сборка
+相关代码：`src/catalog.ts`（`normalizeSessionId`、`isArchived`、
+`loadCatalogFromHost`、`resolveSessionTitle`）、`src/bridge.ts`
+（`sessionButtonText`、`ensureSessionNames`）、`src/client.ts` +
+`src/bridge.ts`（机器人资料卡）。
 
-`src/` — источник истины, `lib/` — результат сборки (`npm run build`, tsc).
-До 0.8.0 toolchain на хосте не собирался и `lib/` правился руками параллельно с
-`src/`; это дало расхождение (например, `lib/*.d.ts` оставались китайскими).
-Теперь сборка работает, и дублировать код вручную не нужно:
+## 构建
+
+`src/` 是唯一事实来源，`lib/` 是构建产物（`npm run build`，tsc）。0.8.0
+之前宿主上没有可用的构建链，`lib/` 与 `src/` 靠手工并行维护；这导致了不一致
+（例如 `lib/*.d.ts` 仍是中文的）。现在构建可用，无需再手工复制代码：
 
 ```bash
-npm install      # tsc, tsx, @types/node + peer-пакеты DSH для типов
-npm run check    # typecheck → build → 62 теста → проверка свежести lib/
+npm install      # tsc、tsx、@types/node + 用于类型的 DSH peer 包
+npm run check    # typecheck → build → 128 个测试 → 构建新鲜度检查
 ```
 
-Подробности и публикация — в [BUILD.md](BUILD.md).
+细节与发布见 [BUILD.md](BUILD.md)。
 
-## Установка и версия
+## 安装与版本
 
 ```bash
-# онлайн-установка с GitHub (то, что стоит сейчас)
+# 从 GitHub 在线安装（当前所用的方式）
 dsh plugin --profile web add github:danilinao/dsh-telegram-channel-ru
-# разработка из этой папки
+# 从本目录开发
 dsh plugin --profile web add link:/home/alexey/projects/tg-bot-dsh
-systemctl restart dsh        # плагин монтируется только при старте
+systemctl restart dsh        # 插件仅在启动时挂载
 ```
 
-> Переезд 2026-10-21: код лежит в `/home/alexey/projects/tg-bot-dsh`.
-> Вечером того же дня профиль переведён на онлайн-установку —
-> `github:danilinao/dsh-telegram-channel-ru` (0.8.0); симлинк
-> `/home/alexey/dsh-plugins/dsh-telegram-channel` больше не используется и нужен
-> только для возврата к `link:` при разработке.
+> 2026-10-21 搬迁：代码位于 `/home/alexey/projects/tg-bot-dsh`。当晚配置
+> 文件改用在线安装——`github:danilinao/dsh-telegram-channel-ru`（0.8.0）；
+> 符号链接 `/home/alexey/dsh-plugins/dsh-telegram-channel` 不再使用，仅在
+> 开发时需要回到 `link:` 时有用。
 
-С 0.8.0 peer-диапазоны `@deepseek-ai/dsh*` рассчитаны на текущий рантайм
-(`^0.2.1-alpha.2`), поэтому исключение `allow-version` больше не требуется.
-Если хост обновится до несовместимой версии, DSH откажется грузить плагин —
-тогда выдаётся исключение:
+自 0.8.0 起，peer 范围 `@deepseek-ai/dsh*` 以当前运行时为准
+（`^0.2.1-alpha.2`），因此不再需要 `allow-version` 豁免。若宿主升级到不
+兼容版本，DSH 将拒绝加载插件——此时签发豁免：
 
 ```bash
-dsh plugin --profile web allow-version dsh-telegram-channel@<версия> \
-  --dsh-version <версия dsh> --accept-risk
+dsh plugin --profile web allow-version dsh-telegram-channel-ru@<version> \
+  --dsh-version <dsh version> --accept-risk
 ```
 
-Исключения копятся в `~/.dsh/profiles/web/compatibility.json`. Плагин
-подключается как `link:` — правки в репозитории применяются после перезапуска
-`dsh`.
+豁免累积在 `~/.dsh/profiles/web/compatibility.json`。插件以 `link:` 接入
+时——仓库里的修改在 `dsh` 重启后生效。
 
-## Синхронизация с оригиналом
+## 与原版同步
 
 ```bash
 git fetch upstream
-git log --oneline upstream/master..HEAD        # что у нас сверху
-git rebase upstream/master                     # перенести наши коммиты на свежий оригинал
+git log --oneline upstream/master..HEAD        # 我们叠加了什么
+git rebase upstream/master                     # 把我们的提交移到最新原版之上
 ```
 
-После ребейза обязательно: `npm run check` и перевод новых строк
-(`python3 -c "import re,sys;..."` или `git grep -nP '[\x{4e00}-\x{9fff}]' src/`
-на ripgrep). Русские тексты живут в `src/commands.ts`, в `lib/` они попадают
-сборкой.
+rebase 之后必做：`npm run check`，并翻译新增文案
+（`python3 -c "import re,sys;..."` 或 ripgrep 的
+`git grep -nP '[\x{4e00}-\x{9fff}]' src/`）。俄语文案在 `src/commands.ts`
+中，经构建进入 `lib/`。
 
-## Публикация
+## 发布
 
 ```bash
-./PUBLISH.sh              # push main + теги
-./PUBLISH.sh --dry-run    # что уйдёт
+./PUBLISH.sh              # push main + 标签
+./PUBLISH.sh --dry-run    # 查看将推送的内容
 ```
 
-Токен читается из `~/.dsh/.credentials.yaml` (`refs.GITHUB_TOKEN`) и передаётся
-git через `GIT_ASKPASS` — в `.git/config`, в истории shell и в репозитории его нет.
-Нужны права `Contents: write`; для правки описания и тем репозитория через API
-нужно ещё `Administration: write` (иначе — вручную в веб-интерфейсе).
+令牌从 `~/.dsh/.credentials.yaml`（`refs.GITHUB_TOKEN`）读取，经
+`GIT_ASKPASS` 传给 git——不会出现在 `.git/config`、shell 历史或仓库中。
+需要 `Contents: write` 权限；通过 API 修改仓库描述与主题还需
+`Administration: write`（否则在 Web 界面手动操作）。

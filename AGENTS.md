@@ -1,99 +1,99 @@
-# tg-bot-dsh — правила работы агента
+# tg-bot-dsh —— agent 工作规则
 
-Telegram-пульт для DeepSeek Harness: плагин `dsh-telegram-channel-ru` (пакет на
-npm; ответвление `hi-wenw/dsh-telegram-channel`, репозиторий тоже переименован в
-`danilinao/dsh-telegram-channel-ru`, старые адреса редиректятся).
-Плагин живёт **внутри процесса `dsh web`**. В профиле `web` он установлен
-онлайн — `github:danilinao/dsh-telegram-channel-ru` (снимок `main`), поэтому правки
-в этой папке в бота сами не попадают: для разработки переключить на
-`link:/home/alexey/projects/tg-bot-dsh`, после — вернуть `github:` и переустановить.
-Помнить: `id` плагина в профиле равен имени пакета (`dsh-telegram-channel-ru`),
-поэтому строка с токеном в `cordis.patch.yml` должна быть с этим `id`.
+> 注：本文档描述的是上游作者的原始开发环境（Linux，`/home/alexey/...`、
+> `systemd-run`），与本仓库（Windows / ciskonc fork）不完全对应；路径与命令
+> 按原文保留，仅作参考。
 
-## Сначала — память
+DeepSeek Harness 的 Telegram 遥控器：插件 `dsh-telegram-channel-ru`（npm 包；
+`hi-wenw/dsh-telegram-channel` 的分支，仓库也已更名为
+`danilinao/dsh-telegram-channel-ru`，旧地址会被重定向）。插件运行在
+`dsh web` 进程**内部**。在 `web` 配置文件中它以在线方式安装——
+`github:danilinao/dsh-telegram-channel-ru`（`main` 快照），因此对本目录的
+修改不会自动进入机器人：开发时切换到
+`link:/home/alexey/projects/tg-bot-dsh`，之后改回 `github:` 并重装。记住：
+插件在配置文件中的 `id` 等于包名（`dsh-telegram-channel-ru`），因此
+`cordis.patch.yml` 里的令牌行必须使用该 `id`。
 
-1. `/home/alexey/agent-memory/projects/tg-bot-dsh/MEMORY.md` — архитектура,
-   грабли, решения (читать первым делом);
-2. `state.md` — где мы сейчас;
-3. `NOW.md` — последние компакты (пишется автоматически).
+## 先读记忆
 
-## Код и сборка
+1. `/home/alexey/agent-memory/projects/tg-bot-dsh/MEMORY.md` —— 架构、踩坑、
+   决策（最先读）；
+2. `state.md` —— 当前进度；
+3. `NOW.md` —— 最近的压缩记录（自动写入）。
 
-- **`src/` — источник истины, `lib/` — результат сборки.** DSH исполняет
-  `lib/index.js`, поэтому после правки `src/` обязательно `npm run build` (или
-  `npm run check` целиком). `lib/` коммитится — клон без сборки тоже работает.
-- `npm test` — 99 тестов по `src/`; `npm run test:lib` проверяет, что `lib/`
-  собран из текущего `src/`; `npm run check` = typecheck → build → тесты.
-- **`client/client.js` — браузерная половина (страница настроек), без сборки.**
-  Это классический скрипт для `window.__ModuleLoader__`, его не трогает `tsc`;
-  правится и коммитится как есть. `npm run test:browser` рендерит его с
-  настоящим React в headless Chrome (в `npm run check` не входит).
-- Подробно — [BUILD.md](BUILD.md).
+## 代码与构建
 
-## Страница настроек в Web (контракт DSH 0.2)
+- **`src/` 是唯一事实来源，`lib/` 是构建产物。** DSH 执行 `lib/index.js`，
+  因此改完 `src/` 必须执行 `npm run build`（或完整执行 `npm run check`）。
+  `lib/` 要提交——克隆后不做构建也能运行。
+- `npm test` —— 针对 `src/` 的 128 个测试；`npm run test:lib` 检查 `lib/`
+  是否由当前 `src/` 构建；`npm run check` = typecheck → build → 测试。
+- **`client/client.js` —— 浏览器端一半（设置页面），不经构建。** 这是面向
+  `window.__ModuleLoader__` 的传统脚本，`tsc` 不处理它；直接修改、按原样
+  提交。`npm run test:browser` 用真实 React 在 headless Chrome 中渲染它
+  （不在 `npm run check` 之内）。
+- 详细内容见 [BUILD.md](BUILD.md)。
 
-- Поля Config помечены `.volatile()` — иначе DSH не строит форму, а запись
-  отклоняется (`isVolatilePath`). Плагин получает их как боксы (`Volatile`) и
-  читает через `readVolatile` (`src/config.ts`).
-- `token` помечен `.role('secret')`: DSH вырезает его из документа настроек,
-  поэтому страница показывает только «сохранён» + `getMe`-статус.
-- Форма регистрируется в слот `plugins.bundle.config` с ключом, равным **имени
-  пакета** (у нас `id` строки в профиле совпадает с именем пакета).
-- Сохранение = `scope.mutate(ops)` (атомарно, только изменённые поля). Плагин
-  ловит `loader/volatile-update`, останавливает мост (`AbortSignal` в
-  `getUpdates`!) и поднимает новый; смещение `getUpdates` переносят, при смене
-  токена — сбрасывают.
-- Несекретные факты (кто владелец токена, имена из `getChat`, кто писал боту)
-  отдаются двумя маршрутами `/plugins/dsh-telegram-channel-ru/settings/{info,resolve}`
-  (`src/settings-api.ts`); токен по ним не ходит.
-- Не добавлять в клиент импорты пакетов Harness: только `require('react')`
-  (иначе нужен `dsh.client.external` и сборка бандла).
-- В `lib/` не должно быть китайских литералов (наследие upstream): они ловятся
-  `test:lib`, но лучше сразу переводить строки в `src/commands.ts`.
+## Web 设置页面（DSH 0.2 契约）
 
-## Работа с живым DSH
+- Config 字段必须标记 `.volatile()`——否则 DSH 不生成表单，写入也会被拒绝
+  （`isVolatilePath`）。插件以 box（`Volatile`）形式接收，经 `readVolatile`
+  读取（`src/config.ts`）。
+- `token` 标记 `.role('secret')`：DSH 会把它从设置文档中剔除，因此页面只
+  显示「已保存」+ `getMe` 状态。
+- 表单以**包名**为键注册到 `plugins.bundle.config` 槽位（我们的配置行
+  `id` 与包名一致）。
+- 保存 = `scope.mutate(ops)`（原子操作，只含变化字段）。插件监听
+  `loader/volatile-update`，停掉桥接（`getUpdates` 里的 `AbortSignal`！）
+  并拉起新桥接；`getUpdates` 偏移随之迁移，更换令牌时重置。
+- 非密钥信息（令牌属主、来自 `getChat` 的名称、谁联系过机器人）经两条路由
+  `/plugins/dsh-telegram-channel-ru/settings/{info,resolve}` 提供
+  （`src/settings-api.ts`）；令牌不会经过它们。
+- 不要在客户端引入 Harness 的包：只能 `require('react')`（否则需要
+  `dsh.client.external` 并构建 bundle）。
+- `lib/` 中不应有中文文案（upstream 遗留）：`test:lib` 能查出来，但最好
+  直接在 `src/commands.ts` 中翻译字符串。
 
-- **Плагин монтируется только при старте `dsh`.** Правки в `lib/` без рестарта
-  не видны.
-- **Рестарт `dsh` — только по разрешению владельца.** Он просил спрашивать.
-  Безопасный способ: `sudo systemd-run --on-active=45
-  --unit=dsh-tg-reload-$(date +%H%M%S) /home/alexey/dsh-tg-reload.sh` — таймер
-  срабатывает после доставки сообщения, скрипт откатывает плагин из профиля,
-  если Web не поднялся. Лог: `/var/log/dsh-tg-reload.log`, успех —
-  `OK - telegram channel plugin mounted, no rollback`.
-- Версия в `package.json` участвует в проверке совместимости: peer-диапазоны
-  `@deepseek-ai/dsh*` рассчитаны на рантайм хоста. Если хост обновится до
-  несовместимой версии — либо правим диапазоны, либо выдаём исключение
-  `dsh plugin --profile web allow-version ... --accept-risk`.
+## 与运行中的 DSH 共事
 
-## Релизы и публикация
+- **插件只在 `dsh` 启动时挂载。** 不重启就看不到对 `lib/` 的修改。
+- **重启 `dsh` 必须先征得所有者同意。** 他要求事先询问。安全方式：
+  `sudo systemd-run --on-active=45
+  --unit=dsh-tg-reload-$(date +%H%M%S) /home/alexey/dsh-tg-reload.sh` ——
+  定时器在消息送达后触发，Web 没能起来时脚本会把插件从配置文件回滚。
+  日志：`/var/log/dsh-tg-reload.log`，成功标志是
+  `OK - telegram channel plugin mounted, no rollback`。
+- `package.json` 中的版本参与兼容性检查：peer 范围 `@deepseek-ai/dsh*`
+  以宿主运行时为准。宿主升级到不兼容版本时——要么调整范围，要么签发豁免
+  `dsh plugin --profile web allow-version ... --accept-risk`。
 
-- **Пуш и релизы делает агент сам**, без отдельного запроса.
-- **Релиз — только на крупное изменение** (новая возможность, смена модели
-  работы, крупный рефакторинг). Мелкие правки — обычные коммиты в `main`.
-- Порядок: `npm run check` → `npm version <major|minor|patch>
-  --no-git-tag-version` → запись в `CHANGELOG.md` → коммит → `git tag vX.Y.Z` →
-  `git push origin main --tags` (или `./PUBLISH.sh`, он берёт токен из хранилища
-  DSH) → GitHub Release с описанием из `CHANGELOG.md`.
-- npm-публикация: пакет `dsh-telegram-channel-ru` на npm (владелец
-  `lex1133`). **Основной путь — CI без токенов и работает:** толчок тега `v*`
-  запускает `.github/workflows/publish.yml` (Trusted Publishing по OIDC,
-  `--provenance`); первый прогон — `v0.8.2`, success, provenance ушла в
-  sigstore. Доверие привязано к `danilinao/dsh-telegram-channel-ru` +
-  `publish.yml` (настраивается владельцем через `npm trust github` или страницу
-  пакета — granular-токену оба запроса отвечают 403). Пуш правок в
-  `.github/workflows/*` требует scope `workflow` у `GITHUB_TOKEN`. Запасной
-  путь — `./PUBLISH-npm.sh` с токеном `NPM_TOKEN` (`--dry-run` — только
-  состав). Загвоздки ручной публикации (staged publishing, заглушка
-  `0.0.0-stage`, «cannot publish over») — в [BUILD.md](BUILD.md).
+## 发布与推送
 
-## Секреты
+- **推送与发布由 agent 自行完成**，无需单独请求。
+- **发布只针对大型改动**（新功能、工作方式变化、大型重构）。小改动直接
+  提交到 `main`。
+- 流程：`npm run check` → `npm version <major|minor|patch>
+  --no-git-tag-version` → 写入 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z` →
+  `git push origin main --tags`（或 `./PUBLISH.sh`，它从 DSH 凭据库取令牌）
+  → 发布带 `CHANGELOG.md` 描述的 GitHub Release。
+- npm 发布：包 `dsh-telegram-channel-ru`（所有者 `lex1133`）。**主通道是
+  CI，无需令牌且已可用：** 推送 `v*` 标签触发
+  `.github/workflows/publish.yml`（Trusted Publishing，OIDC，
+  `--provenance`）；首次运行是 `v0.8.2`，成功，provenance 已送入 sigstore。
+  信任绑定在 `danilinao/dsh-telegram-channel-ru` + `publish.yml` 上（由
+  所有者经 `npm trust github` 或包页面配置——granular 令牌对这两个请求都
+  得到 403）。向 `.github/workflows/*` 推送改动要求 `GITHUB_TOKEN` 带
+  `workflow` scope。备用路径是 `./PUBLISH-npm.sh`（令牌 `NPM_TOKEN`，
+  `--dry-run` 只看内容）。手动发布的坑（staged publishing、占位版本
+  `0.0.0-stage`、「cannot publish over」）见 [BUILD.md](BUILD.md)。
 
-Токен бота, `GITHUB_TOKEN` и `NPM_TOKEN` живут только в
-`~/.dsh/profiles/web/cordis.patch.yml` и `~/.dsh/.credentials.yaml`.
-В репозиторий, README, `CHANGELOG` и память их не писать.
+## 密钥
 
-## Проверка вживую
+机器人令牌、`GITHUB_TOKEN`、`NPM_TOKEN` 只存放在
+`~/.dsh/profiles/web/cordis.patch.yml` 与 `~/.dsh/.credentials.yaml`。
+不写入仓库、README、`CHANGELOG` 与记忆文件。
 
-Боту пишет владелец (у агента второй поллер даёт `409 Conflict`). После
-рестарта просить у него `/status` и одно сообщение в привязанную сессию.
+## 实机验证
+
+由所有者本人给机器人发消息（agent 的第二个 poller 会得到
+`409 Conflict`）。重启后向他索要 `/status`，并向已绑定会话发一条消息。

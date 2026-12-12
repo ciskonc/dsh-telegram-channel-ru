@@ -48,8 +48,8 @@ const info: SettingsInfo = {
   tokenSet: true,
   bot: { id: 42, username: 'dsh_lex1133_bot', name: 'DSH' },
   allowAllUsers: false,
-  users: [{ id: 333041652, name: 'Алексей', enabled: true }],
-  people: [{ id: 333041652, name: 'Алексей', username: 'danilinao', at: 1 }],
+  users: [{ id: 333041652, name: '阿列克谢', enabled: true }],
+  people: [{ id: 333041652, name: '阿列克谢', username: 'danilinao', at: 1 }],
   bindings: [],
 }
 
@@ -181,5 +181,5 @@ test('resolve refuses a malformed or oversized body', async () => {
   const oversized = makeRes()
   await handlers.resolve(makeReq('POST', {}, JSON.stringify({ query: 'x'.repeat(5000) })), oversized)
   assert.equal(oversized.json().ok, false)
-  assert.match(oversized.json().error, /большое/)
+  assert.match(oversized.json().error, /过大/)
 })

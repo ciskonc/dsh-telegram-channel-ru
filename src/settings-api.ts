@@ -101,14 +101,14 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req) {
     const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer)
     size += buffer.byteLength
-    if (size > MAX_BODY_BYTES) throw new Error('тело запроса слишком большое')
+    if (size > MAX_BODY_BYTES) throw new Error('请求体过大')
     chunks.push(buffer)
   }
   if (size === 0) return {}
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
-    throw new Error('тело запроса должно быть JSON')
+    throw new Error('请求体必须是 JSON')
   }
 }
 
@@ -121,7 +121,7 @@ export function createSettingsApi(deps: SettingsApiDeps): SettingsApiHandlers {
   const info = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.setHeader('allow', 'GET, HEAD')
-      sendJson(res, 405, { ok: false, error: 'только GET' })
+      sendJson(res, 405, { ok: false, error: '仅支持 GET' })
       return
     }
     try {
@@ -136,18 +136,18 @@ export function createSettingsApi(deps: SettingsApiDeps): SettingsApiHandlers {
       sendJson(res, 200, payload)
     } catch (err) {
       deps.logger.warn(`dsh-telegram-channel: settings info failed: ${err instanceof Error ? err.message : String(err)}`)
-      sendJson(res, 500, { ok: false, error: 'не удалось прочитать состояние бота' })
+      sendJson(res, 500, { ok: false, error: '无法读取机器人状态' })
     }
   }
 
   const resolve = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (req.method !== 'POST') {
       res.setHeader('allow', 'POST')
-      sendJson(res, 405, { ok: false, error: 'только POST' })
+      sendJson(res, 405, { ok: false, error: '仅支持 POST' })
       return
     }
     if (!sameOrigin(req)) {
-      sendJson(res, 403, { ok: false, error: 'чужой источник запроса' })
+      sendJson(res, 403, { ok: false, error: '跨站请求被拒绝' })
       return
     }
     try {
@@ -156,11 +156,11 @@ export function createSettingsApi(deps: SettingsApiDeps): SettingsApiHandlers {
         ? ((body as { query: string }).query).trim()
         : ''
       if (query.length === 0) {
-        sendJson(res, 400, { ok: false, error: 'укажите @username или числовой id' })
+        sendJson(res, 400, { ok: false, error: '请提供 @username 或数字 id' })
         return
       }
       if (query.length > 64) {
-        sendJson(res, 400, { ok: false, error: 'слишком длинный запрос' })
+        sendJson(res, 400, { ok: false, error: '查询内容过长' })
         return
       }
       const person = await deps.resolve(query)
