@@ -10,6 +10,7 @@ import type { ContentBlock, TextBlock } from '@deepseek-ai/dsh-llm/types'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session/types'
 import { isAuthorized } from './auth.js'
 import type { TelegramUserEntry } from './config.js'
+import { DEFAULT_CARD_STYLE, type CardStyle } from './config.js'
 import { resolveApiProxy } from './apiproxy.js'
 import {
   catalogFromLiveAgents,
@@ -65,6 +66,8 @@ export interface TelegramBridgeOptions {
   rendering?: 'rich' | 'html'
   /** Bot API base URL (Cloudflare proxy or the official endpoint). */
   baseUrl?: string
+  /** How much of the agent's work the card shows. */
+  cardStyle?: CardStyle
   /**
    * How long a finished session must stay idle before the bot announces it.
    * Tests set this to 0; production uses the default.
@@ -352,6 +355,57 @@ function isNoQuestionAnswererError(err: unknown): boolean {
   return /NO_PROVIDER|no user-questions answerer/i.test(message)
 }
 
+/**
+ * One live card per chat: the single message that the agent's work updates
+ * in place, instead of a dozen separate messages.
+ *
+ * `stream` holds the assistant text as it arrives (`assistant/chunk` carries
+ * deltas at runtime even though the typed event union does not list it), so
+ * the card can grow like a typewriter. `blocks` holds the collapsible pieces
+ * (reasoning, tool calls) that are folded away by default.
+ */
+interface ActivityCard {
+/** Telegram message id of the card; undefined until the first send. */
+messageId?: number
+/** Status line — always visible. */
+status: string
+/** Assistant text accumulated so far (plain text while streaming). */
+stream: string
+/** Collapsible HTML blocks, newest last. */
+blocks: string[]
+/** Metrics footer (full card style only). */
+metrics?: string
+/** When the card was last written to Telegram. */
+lastEditAt: number
+/** Pending flush timer (Telegram allows ~1 edit per second per message). */
+timer?: ReturnType<typeof setTimeout>
+/** Set once the turn finished; the next turn starts a fresh card. */
+settled: boolean
+/** Tool call id → index in `blocks`, so a result can update its call line. */
+toolBlocks: Map<string, { index: number; args: string }>
+/** The body last written to Telegram; an unchanged body is not rewritten. */
+lastBody: string
+/** When the current turn started, for the elapsed-time line. */
+startedAt: number
+/** Tool calls seen in this turn. */
+toolCount: number
+/** Reasoning blocks seen in this turn. */
+reasoningCount: number
+}
+
+/** Minimum gap between two writes to the same Telegram message. */
+const ACTIVITY_EDIT_INTERVAL_MS = 900
+
+/** Blocks kept on a card before the oldest ones are dropped. */
+const ACTIVITY_MAX_BLOCKS = 12
+
+/** Elapsed time, compact: `13s`, `2m14s`, `1h05m`. */
+function formatElapsed(seconds: number): string {
+if (seconds < 60) return `${seconds}s`
+if (seconds < 3600) return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
+return `${Math.floor(seconds / 3600)}h${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}m`
+}
+
 export class TelegramBridge {
   private readonly ctx: Context
   private readonly token: string
@@ -411,6 +465,12 @@ export class TelegramBridge {
    * floods the chat; the announcement waits until the session stays idle.
    */
   private readonly completionNotices = new Map<string, Set<ReturnType<typeof setTimeout>>>()
+  /** The live card per chat: one message the agent's work updates in place. */
+  private readonly activityCards = new Map<number, ActivityCard>()
+  /** Sampled `assistant/chunk` shapes, for diagnosing the host's stream format. */
+  private readonly chunkShapes = new Set<string>()
+  /** How much of the work the card shows. */
+  private readonly cardStyle: CardStyle
   /** Turn counters per session, used to tell "finished" from "kept working". */
   private readonly turnCounters = new Map<string, { ends: number; starts: number }>()
   /** Idle window before a finished session is announced. */
@@ -480,6 +540,7 @@ export class TelegramBridge {
     // messages, because old Telegram clients (10.x) cannot render them at all.
     this.renderingMode = options.rendering === 'rich' ? 'rich' : 'html'
     this.completionNoticeDelayMs = options.completionNoticeDelayMs ?? COMPLETION_NOTICE_DELAY_MS
+    this.cardStyle = options.cardStyle ?? DEFAULT_CARD_STYLE
   }
 
   /** Effective rendering mode for a chat: per-chat override, else the global mode. */
@@ -2283,7 +2344,10 @@ export class TelegramBridge {
       // Typing heartbeat — one sendChatAction expires in ~5s, so refresh it
       // for the whole turn instead of only at start.
       this.busySessions.add(id)
-      for (const b of targets) this.startTypingHeartbeat(b.chatId)
+      for (const b of targets) {
+        this.startActivity(b.chatId, '⏳ 思考中…')
+        this.startTypingHeartbeat(b.chatId)
+      }
       return
     }
 
@@ -2300,6 +2364,18 @@ export class TelegramBridge {
       const kind = reason?.kind
       const lifecycleSet = new Set(lifecycle)
       for (const chatId of lifecycleSet) {
+        // The card settles whatever the notification mode says: it is the
+        // progress display, not a notification.
+        const card = this.activityCards.get(chatId)
+        if (card !== undefined) {
+          const seconds = Math.max(0, Math.round((Date.now() - card.startedAt) / 1000))
+          card.status = kind === 'completed'
+            ? `✅ 完成 · 用时 ${formatElapsed(seconds)}`
+            : `⚠ 本轮结束 · 用时 ${formatElapsed(seconds)}`
+          card.metrics = `⏱ ${formatElapsed(seconds)} · 💭${card.reasoningCount} · 🔧${card.toolCount}`
+          card.settled = true
+          this.scheduleActivity(chatId)
+        }
         const mode = this.notificationMode(chatId)
         if (mode === 'off') continue
         if (kind === 'error') {
@@ -2344,10 +2420,17 @@ export class TelegramBridge {
       const rawArgs = typeof event.data?.arguments === 'string'
         ? event.data.arguments
         : JSON.stringify(event.data?.arguments ?? {}, null, 2)
+      const callId = event.data?.callId !== undefined ? String(event.data.callId) : undefined
       for (const b of targets) {
-        await this.sendHtml(
+        const card = this.activityCards.get(b.chatId)
+        if (card === undefined) continue
+        card.toolCount += 1
+        // One line first; the result fills in the summary when it arrives.
+        this.addActivityBlock(
           b.chatId,
           this.spoilerBlock(`🛠 ${escapeHtml(String(name))}`, rawArgs?.trim() ? rawArgs : '（无参数）'),
+          callId,
+          rawArgs?.trim() ? rawArgs : '（无参数）',
         )
       }
       return
@@ -2365,10 +2448,21 @@ export class TelegramBridge {
       if (reasoning.length > 0) {
         for (const b of targets) {
           if (!this.showReasoning(b.chatId)) continue
-          await this.sendHtml(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
+          const card = this.activityCards.get(b.chatId)
+          if (card === undefined) continue
+          card.reasoningCount += 1
+          await this.addActivityBlock(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
         }
       }
       if (!text) return
+      // The finished text replaces what was streamed, then goes out as its own
+      // message: editing a message does not notify the phone.
+      for (const b of targets) {
+        const card = this.activityCards.get(b.chatId)
+        if (card === undefined) continue
+        card.stream = text
+        this.scheduleActivity(b.chatId)
+      }
       await Promise.all(targets.map((b) => this.deliver(b.chatId, text)))
       return
     }
@@ -2383,31 +2477,50 @@ export class TelegramBridge {
       const ctype = String(chunk?.type ?? '')
       const btype = String(chunk?.block?.type ?? '')
       const isReasoning = ctype.includes('reasoning') || btype.includes('reasoning') || btype.includes('think')
+      const delta = typeof chunk?.text === 'string' ? chunk.text : ''
+      // Sample the chunk shapes once so the exact ctype/btype can be read off
+      // a real host instead of guessed.
+      if (delta.length > 0 && this.chunkShapes.size < 16) {
+        const shape = `${ctype}/${btype}`
+        if (!this.chunkShapes.has(shape)) {
+          this.chunkShapes.add(shape)
+          debugLog(`assistant/chunk shape: ctype="${ctype}" btype="${btype}" len=${delta.length}`)
+        }
+      }
       if (isReasoning) {
-        const delta = chunk?.text
-        if (typeof delta === 'string' && delta.length > 0) {
+        if (delta.length > 0) {
           this.reasoningBuffers.set(id, (this.reasoningBuffers.get(id) ?? '') + delta)
         }
         if (this.thinkingSessions.get(id) !== true) {
           this.thinkingSessions.set(id, true)
-          for (const b of targets)
-            this.enqueueNotice(b.chatId, '> 思考中…')
+          for (const b of targets) this.setActivityStatus(b.chatId, '⏳ 思考中…')
+        }
+        return
+      }
+      // Text deltas: the card grows like a typewriter.
+      if (delta.length > 0) {
+        for (const b of targets) {
+          const card = this.activityCards.get(b.chatId)
+          if (card === undefined) continue
+          card.stream += delta
+          this.scheduleActivity(b.chatId)
         }
       }
       return
     }
 
     if (event.type === 'tool/result') {
-      // Only failures — successful results are too noisy for the phone.
       const data = event.data as { error?: { name?: string; code?: string }; message?: { tool_use_id?: string; callId?: string } }
+      const callKey = String(data?.message?.tool_use_id ?? data?.message?.callId ?? '')
+      const name = this.callNames.get(callKey) ?? 'tool'
+      // Subagent bookkeeping stays off the phone, like the call itself.
+      if (SUBAGENT_TOOLS.has(name)) return
       if (data?.error) {
-        const callKey = String(data.message?.tool_use_id ?? data.message?.callId ?? '')
-        const name = this.callNames.get(callKey) ?? 'tool'
-        // Same rule as the call itself: a subagent failing to start or take a
-        // message is internal bookkeeping, not something the phone reports.
-        if (SUBAGENT_TOOLS.has(name)) return
-        for (const b of targets)
-          this.enqueueNotice(b.chatId, `> 工具 ${name} —— 错误：${String(data.error.name ?? 'Error')}${data.error.code ? `/${String(data.error.code)}` : ''}`)
+        const outcome = `错误：${String(data.error.name ?? 'Error')}${data.error.code ? `/${String(data.error.code)}` : ''}`
+        for (const b of targets) this.updateActivityTool(b.chatId, callKey, `${name} —— 错误`, outcome)
+      } else {
+        // One line is enough: the folded detail keeps the arguments.
+        for (const b of targets) this.updateActivityTool(b.chatId, callKey, `${name} → 完成`, '完成')
       }
       return
     }
@@ -2423,7 +2536,7 @@ export class TelegramBridge {
       const current = todos.find((t) => t?.status === 'in_progress') ?? todos.find((t) => t?.status === 'pending')
       const cur = current ? String(current.content ?? '').slice(0, 50) : ''
       for (const b of targets)
-        this.enqueueNotice(b.chatId, `> 进度 ${done}/${todos.length}${cur ? `：${cur}` : ''}`)
+        this.setActivityStatus(b.chatId, `⏳ 进度 ${done}/${todos.length}${cur ? `：${cur}` : ''}`)
       return
     }
   }
@@ -3500,6 +3613,179 @@ export class TelegramBridge {
   // ── вывод: HTML, спойлеры, архив, история ──
 
   /** Send pre-built HTML; if Telegram rejects the markup, fall back to plain. */
+  // ── The live card: one message per turn, updated in place ──
+
+  /** The card of a chat, created on demand. */
+  private activityFor(chatId: number): ActivityCard {
+    const existing = this.activityCards.get(chatId)
+    if (existing !== undefined) return existing
+    const card: ActivityCard = {
+      status: '⏳ 工作中…',
+      stream: '',
+      blocks: [],
+      lastEditAt: 0,
+      settled: false,
+      toolBlocks: new Map(),
+      lastBody: '',
+      startedAt: Date.now(),
+      toolCount: 0,
+      reasoningCount: 0,
+    }
+    this.activityCards.set(chatId, card)
+    return card
+  }
+
+  /**
+   * Start a fresh card for a new turn. The previous card stays in the chat as
+   * history — one card per turn keeps the thread readable and stops the body
+   * from growing past Telegram's 4096-character limit.
+   */
+  private startActivity(chatId: number, status: string): ActivityCard {
+    const previous = this.activityCards.get(chatId)
+    if (previous !== undefined) {
+      // Flush whatever the previous turn had, then let it be history.
+      void this.flushActivity(chatId)
+      this.activityCards.delete(chatId)
+    }
+    const card = this.activityFor(chatId)
+    card.status = status
+    this.scheduleActivity(chatId)
+    return card
+  }
+
+  /** Render the card body for the configured style. */
+  private renderActivityBody(card: ActivityCard): string {
+    if (this.cardStyle === 'minimal') return card.status
+    const parts: string[] = [`<b>${escapeHtml(card.status)}</b>`]
+    if (card.stream.length > 0) parts.push(escapeHtml(card.stream))
+    for (const block of card.blocks) parts.push(block)
+    if (this.cardStyle === 'full' && card.metrics !== undefined) parts.push(`<i>${escapeHtml(card.metrics)}</i>`)
+    return parts.join('\n\n')
+  }
+
+  /**
+   * Write the card to Telegram, throttled to roughly one edit per second —
+   * that is the practical limit for editing a single message. The newest state
+   * wins: a burst of events coalesces into one write.
+   */
+  private scheduleActivity(chatId: number): void {
+    const card = this.activityCards.get(chatId)
+    if (card === undefined) return
+    const wait = ACTIVITY_EDIT_INTERVAL_MS - (Date.now() - card.lastEditAt)
+    if (wait <= 0) {
+      void this.flushActivity(chatId)
+      return
+    }
+    if (card.timer !== undefined) return
+    card.timer = setTimeout(() => {
+      card.timer = undefined
+      void this.flushActivity(chatId)
+    }, wait)
+    if (typeof (card.timer as { unref?: () => void }).unref === 'function') {
+      (card.timer as { unref: () => void }).unref()
+    }
+  }
+
+  /**
+   * Send or edit the card. A failed edit (the message was deleted, or Telegram
+   * rejected it) falls back to a fresh card so the work is never lost.
+   */
+  private async flushActivity(chatId: number, retried = false): Promise<void> {
+    const card = this.activityCards.get(chatId)
+    if (card === undefined) return
+    if (card.timer !== undefined) {
+      clearTimeout(card.timer)
+      card.timer = undefined
+    }
+    const body = this.renderActivityBody(card)
+    if (body.length === 0 || body === card.lastBody) return
+    const parseMode = this.cardStyle === 'minimal' ? undefined : 'HTML'
+    try {
+      if (card.messageId === undefined) {
+        const sent = await this.client.sendMessage(chatId, body, parseMode)
+        const id = sent?.message_id
+        if (typeof id !== 'number') return
+        card.messageId = id
+      } else {
+        const edited = await this.client.editMessageText?.(chatId, card.messageId, body, parseMode)
+        if (edited === false) {
+          // The message is gone (deleted, or too old to edit): start over.
+          card.messageId = undefined
+          if (!retried) {
+            await this.flushActivity(chatId, true)
+            return
+          }
+        }
+      }
+      card.lastBody = body
+      card.lastEditAt = Date.now()
+    } catch (err) {
+      this.ctx.logger.warn(`dsh-telegram-channel: activity card update failed: ${this.redact(err)}`)
+    }
+  }
+
+  /** Replace the status line of the card. */
+  private setActivityStatus(chatId: number, status: string): void {
+    const card = this.activityCards.get(chatId)
+    if (card === undefined) return
+    if (card.status === status) return
+    card.status = status
+    this.scheduleActivity(chatId)
+  }
+
+  /**
+   * Append a collapsible block (reasoning, tool call) to the card. The oldest
+   * blocks are dropped when the card would grow too long.
+   */
+  private async addActivityBlock(
+    chatId: number,
+    html: string,
+    callId?: string,
+    args?: string,
+  ): Promise<void> {
+    // A tool call may arrive without a turn/start (a resumed session, a host
+    // quirk): create the card on demand rather than dropping the event.
+    const isNew = this.activityCards.get(chatId) === undefined
+    const card = this.activityFor(chatId)
+    card.blocks.push(html)
+    while (card.blocks.length > ACTIVITY_MAX_BLOCKS) {
+      const dropped = card.blocks.shift()
+      if (dropped === undefined) break
+      for (const [key, entry] of card.toolBlocks) {
+        if (entry.index === 0) card.toolBlocks.delete(key)
+        else card.toolBlocks.set(key, { index: entry.index - 1, args: entry.args })
+      }
+    }
+    if (callId !== undefined) {
+      card.toolBlocks.set(callId, { index: card.blocks.length - 1, args: args ?? '' })
+    }
+    // The first block creates the message: that send is awaited, so the caller
+    // knows the card exists. Later edits are throttled and fire-and-forget.
+    if (isNew) await this.flushActivity(chatId)
+    else this.scheduleActivity(chatId)
+  }
+
+  /**
+   * Update the summary line of a tool call once its result arrives: one line
+   * that says what happened, with the arguments kept in the folded detail.
+   */
+  private updateActivityTool(chatId: number, callId: string, summary: string, outcome: string): void {
+    const card = this.activityCards.get(chatId)
+    if (card === undefined) return
+    const entry = card.toolBlocks.get(callId)
+    if (entry === undefined) return
+    const detail = [entry.args, outcome].filter((part) => part.length > 0).join('\n\n')
+    card.blocks[entry.index] = this.spoilerBlock(`🛠 ${escapeHtml(summary)}`, detail)
+    this.scheduleActivity(chatId)
+  }
+
+  /** Drop a chat's card (the chat is gone, or the plugin is stopping). */
+  private clearActivity(chatId: number): void {
+    const card = this.activityCards.get(chatId)
+    if (card?.timer !== undefined) clearTimeout(card.timer)
+    this.activityCards.delete(chatId)
+  }
+
   private async sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
     try {
       await this.withRetry(() => this.client.sendMessage(chatId, html, 'HTML', keyboard))
@@ -3977,7 +4263,8 @@ export class TelegramBridge {
     }
   }
 
-  /** Inline actions on a turn/end notice: retry, continue, last answer, history. */
+
+
   private turnNoticeKeyboard(sessionId: string, kind: 'error' | 'completed' | 'max-tokens'): InlineKeyboardMarkup | undefined {
     const rows: Array<Array<{ text: string; callback_data: string }>> = []
     if (kind === 'error' && this.lastPromptBySession.has(sessionId)) {

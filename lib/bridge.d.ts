@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { TelegramUserEntry } from './config.js';
+import { type CardStyle } from './config.js';
 import { type TelegramClientLike, type TelegramUpdate } from './client.js';
 export interface TelegramBridgeOptions {
     token: string;
@@ -14,6 +15,8 @@ export interface TelegramBridgeOptions {
     rendering?: 'rich' | 'html';
     /** Bot API base URL (Cloudflare proxy or the official endpoint). */
     baseUrl?: string;
+    /** How much of the agent's work the card shows. */
+    cardStyle?: CardStyle;
     /**
      * How long a finished session must stay idle before the bot announces it.
      * Tests set this to 0; production uses the default.
@@ -98,6 +101,12 @@ export declare class TelegramBridge {
      * floods the chat; the announcement waits until the session stays idle.
      */
     private readonly completionNotices;
+    /** The live card per chat: one message the agent's work updates in place. */
+    private readonly activityCards;
+    /** Sampled `assistant/chunk` shapes, for diagnosing the host's stream format. */
+    private readonly chunkShapes;
+    /** How much of the work the card shows. */
+    private readonly cardStyle;
     /** Turn counters per session, used to tell "finished" from "kept working". */
     private readonly turnCounters;
     /** Idle window before a finished session is announced. */
@@ -406,6 +415,41 @@ export declare class TelegramBridge {
     /** «1 сессия / 2 сессии / 5 сессий» */
     private ruCount;
     /** Send pre-built HTML; if Telegram rejects the markup, fall back to plain. */
+    /** The card of a chat, created on demand. */
+    private activityFor;
+    /**
+     * Start a fresh card for a new turn. The previous card stays in the chat as
+     * history — one card per turn keeps the thread readable and stops the body
+     * from growing past Telegram's 4096-character limit.
+     */
+    private startActivity;
+    /** Render the card body for the configured style. */
+    private renderActivityBody;
+    /**
+     * Write the card to Telegram, throttled to roughly one edit per second —
+     * that is the practical limit for editing a single message. The newest state
+     * wins: a burst of events coalesces into one write.
+     */
+    private scheduleActivity;
+    /**
+     * Send or edit the card. A failed edit (the message was deleted, or Telegram
+     * rejected it) falls back to a fresh card so the work is never lost.
+     */
+    private flushActivity;
+    /** Replace the status line of the card. */
+    private setActivityStatus;
+    /**
+     * Append a collapsible block (reasoning, tool call) to the card. The oldest
+     * blocks are dropped when the card would grow too long.
+     */
+    private addActivityBlock;
+    /**
+     * Update the summary line of a tool call once its result arrives: one line
+     * that says what happened, with the arguments kept in the folded detail.
+     */
+    private updateActivityTool;
+    /** Drop a chat's card (the chat is gone, or the plugin is stopping). */
+    private clearActivity;
     private sendHtml;
     /** Collapsible block: Telegram shows it as "expandable quote", hidden by default. */
     private spoilerBlock;
@@ -450,7 +494,6 @@ export declare class TelegramBridge {
     private bindingsPath;
     private saveBindings;
     private loadBindings;
-    /** Inline actions on a turn/end notice: retry, continue, last answer, history. */
     private turnNoticeKeyboard;
     private redact;
 }

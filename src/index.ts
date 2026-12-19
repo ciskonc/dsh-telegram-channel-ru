@@ -68,6 +68,10 @@ export const Config = Schema.object({
   /** Bot API base URL; empty = the official endpoint. Point it at a Cloudflare
    *  worker or another reverse proxy in front of the Telegram Bot API. */
   baseUrl: Schema.string().volatile().default(''),
+  /** How much of the agent's work the Telegram card shows:
+   *  'minimal' (status line only), 'compact' (status + collapsible blocks),
+   *  'full' (compact plus a metrics footer). */
+  cardStyle: Schema.string().volatile().default('compact'),
 }) as unknown as Schema<TelegramChannelConfig>
 
 /** Structural view of the host's HTTP server, so this package needs no host dependency. */
@@ -156,6 +160,7 @@ export function applyWith(
       pollingTimeoutSec: resolved.pollingTimeoutSec,
       rendering: resolved.rendering,
       baseUrl: resolved.baseUrl,
+      cardStyle: resolved.cardStyle,
       client: clientFor(resolved.token),
       ...(offset === undefined ? {} : { offset }),
     })

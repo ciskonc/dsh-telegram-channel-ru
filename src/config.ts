@@ -48,6 +48,13 @@ export interface TelegramChannelConfig {
   /** Telegram Bot API base URL. Empty = the official https://api.telegram.org.
    *  Set it to a Cloudflare worker / reverse proxy in front of the Bot API. */
   baseUrl?: string
+  /**
+   * How much of the agent's work the Telegram card shows.
+   *   'minimal' — one status line only
+   *   'compact' — status line + collapsible reasoning / tool blocks
+   *   'full'    — compact plus a metrics footer
+   */
+  cardStyle?: string
 }
 
 /**
@@ -66,6 +73,7 @@ export interface RawTelegramChannelConfig {
   pollingTimeoutSec?: MaybeVolatile<number>
   rendering?: MaybeVolatile<string>
   baseUrl?: MaybeVolatile<string>
+  cardStyle?: MaybeVolatile<string>
 }
 
 /** Fully resolved values the bridge is built from. */
@@ -83,6 +91,25 @@ export interface ResolvedConfig {
   rendering: 'html' | 'rich'
   /** Bot API base URL, without a trailing slash. Never empty. */
   baseUrl: string
+  /** How much of the agent's work the card shows. */
+  cardStyle: CardStyle
+}
+
+/** How much of the agent's work the Telegram card shows. */
+export type CardStyle = 'full' | 'compact' | 'minimal'
+
+/** The default card style: enough to follow the work, not enough to drown in it. */
+export const DEFAULT_CARD_STYLE: CardStyle = 'compact'
+
+/**
+ * Normalize the card style. Anything unknown falls back to the default rather
+ * than silently showing nothing.
+ * @param value - whatever the config held for `cardStyle`.
+ */
+export function normalizeCardStyle(value: unknown): CardStyle {
+  const text = asText(value).toLowerCase()
+  if (text === 'full' || text === 'compact' || text === 'minimal') return text
+  return DEFAULT_CARD_STYLE
 }
 
 /** Defensive cap: a settings page cannot grow the allowlist without bound. */
@@ -240,6 +267,7 @@ export function resolveConfig(
     pollingTimeoutSec: asClamped(readVolatile(config.pollingTimeoutSec), 0, 120, 30),
     rendering: readVolatile(config.rendering) === 'rich' ? 'rich' : 'html',
     baseUrl: normalizeBaseUrl(readVolatile(config.baseUrl)),
+    cardStyle: normalizeCardStyle(readVolatile(config.cardStyle)),
   }
 }
 
@@ -258,6 +286,7 @@ export function configSignature(resolved: ResolvedConfig): string {
     resolved.pollingTimeoutSec,
     resolved.rendering,
     resolved.baseUrl,
+    resolved.cardStyle,
     resolved.effectiveUserIds,
     resolved.users.map((user) => [user.id, user.name ?? '', user.enabled !== false]),
   ])

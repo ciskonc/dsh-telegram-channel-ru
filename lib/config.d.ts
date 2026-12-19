@@ -45,6 +45,13 @@ export interface TelegramChannelConfig {
     /** Telegram Bot API base URL. Empty = the official https://api.telegram.org.
      *  Set it to a Cloudflare worker / reverse proxy in front of the Bot API. */
     baseUrl?: string;
+    /**
+     * How much of the agent's work the Telegram card shows.
+     *   'minimal' — one status line only
+     *   'compact' — status line + collapsible reasoning / tool blocks
+     *   'full'    — compact plus a metrics footer
+     */
+    cardStyle?: string;
 }
 /**
  * A config value DSH may hand `apply` either plainly (hosts without volatile
@@ -61,6 +68,7 @@ export interface RawTelegramChannelConfig {
     pollingTimeoutSec?: MaybeVolatile<number>;
     rendering?: MaybeVolatile<string>;
     baseUrl?: MaybeVolatile<string>;
+    cardStyle?: MaybeVolatile<string>;
 }
 /** Fully resolved values the bridge is built from. */
 export interface ResolvedConfig {
@@ -77,7 +85,19 @@ export interface ResolvedConfig {
     rendering: 'html' | 'rich';
     /** Bot API base URL, without a trailing slash. Never empty. */
     baseUrl: string;
+    /** How much of the agent's work the card shows. */
+    cardStyle: CardStyle;
 }
+/** How much of the agent's work the Telegram card shows. */
+export type CardStyle = 'full' | 'compact' | 'minimal';
+/** The default card style: enough to follow the work, not enough to drown in it. */
+export declare const DEFAULT_CARD_STYLE: CardStyle;
+/**
+ * Normalize the card style. Anything unknown falls back to the default rather
+ * than silently showing nothing.
+ * @param value - whatever the config held for `cardStyle`.
+ */
+export declare function normalizeCardStyle(value: unknown): CardStyle;
 /** Defensive cap: a settings page cannot grow the allowlist without bound. */
 export declare const MAX_USERS = 200;
 /** Is this value one of DSH's live config references? */
