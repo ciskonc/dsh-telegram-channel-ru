@@ -90,6 +90,11 @@ window.__ModuleLoader__.load({
       renderingHtml: 'HTML — работает в любом клиенте Telegram',
       renderingRich: 'Rich — нативные Rich Messages (нужен свежий клиент)',
       renderingHint: 'Отдельный чат может переопределить это командой /rich on|off.',
+      cardStyle: 'Стиль карточки активности',
+      cardStyleFull: 'Полный — статус, ответ, рассуждения и вызовы инструментов, плюс время и счётчики',
+      cardStyleCompact: 'Компактный — статус, ответ, рассуждения и вызовы инструментов',
+      cardStyleMinimal: 'Минимальный — только строка статуса',
+      cardStyleHint: 'Одно сообщение на ход, обновляется на месте; стиль задаёт, сколько оно показывает.',
       advanced: 'Дополнительно',
       maxLength: 'Максимальная длина сообщения',
       maxLengthHint: 'Telegram принимает не больше 4096 символов; длинные ответы режутся на части.',
@@ -153,6 +158,11 @@ window.__ModuleLoader__.load({
       renderingHtml: 'HTML — renders in any Telegram client',
       renderingRich: 'Rich — native Rich Messages (needs a recent client)',
       renderingHint: 'A single chat can override this with /rich on|off.',
+      cardStyle: 'Activity card style',
+      cardStyleFull: 'Full — status, answer, reasoning and tool calls, plus elapsed time and counts',
+      cardStyleCompact: 'Compact — status, answer, reasoning and tool calls',
+      cardStyleMinimal: 'Minimal — status line only',
+      cardStyleHint: 'One message per turn, updated in place; the style decides how much it shows.',
       advanced: 'Advanced',
       maxLength: 'Maximum message length',
       maxLengthHint: 'Telegram accepts at most 4096 characters; longer answers are split.',
@@ -216,6 +226,11 @@ window.__ModuleLoader__.load({
       renderingHtml: 'HTML——在任何 Telegram 客户端都能显示',
       renderingRich: 'Rich——原生 Rich Messages (需要较新的客户端)',
       renderingHint: '单个聊天可用 /rich on|off 命令覆盖此设置。',
+      cardStyle: '活动卡样式',
+      cardStyleFull: '完整——状态、正文、推理过程、工具调用，外加用时与计数',
+      cardStyleCompact: '精简——状态、正文、推理过程与工具调用',
+      cardStyleMinimal: '极简——只显示状态行',
+      cardStyleHint: '每轮一条消息就地更新；样式决定卡片里显示多少细节。',
       advanced: '高级',
       maxLength: '消息最大长度',
       maxLengthHint: 'Telegram 最多接受 4096 个字符；过长的回答会被分段发送。',
@@ -334,6 +349,7 @@ window.__ModuleLoader__.load({
         users: usersOf(value),
         allowAllUsers: value.allowAllUsers === true,
         rendering: value.rendering === 'rich' ? 'rich' : 'html',
+        cardStyle: value.cardStyle === 'full' || value.cardStyle === 'minimal' ? value.cardStyle : 'compact',
         maxMessageLength: String(value.maxMessageLength === undefined ? 4096 : value.maxMessageLength),
         pollingTimeoutSec: String(value.pollingTimeoutSec === undefined ? 30 : value.pollingTimeoutSec),
         baseUrl: typeof value.baseUrl === 'string' ? value.baseUrl : '',
@@ -404,6 +420,7 @@ window.__ModuleLoader__.load({
           || JSON.stringify(draft.users) !== JSON.stringify(baseline.users)
           || draft.allowAllUsers !== baseline.allowAllUsers
           || draft.rendering !== baseline.rendering
+          || draft.cardStyle !== baseline.cardStyle
           || draft.maxMessageLength !== baseline.maxMessageLength
           || draft.pollingTimeoutSec !== baseline.pollingTimeoutSec
           || draft.baseUrl !== baseline.baseUrl
@@ -451,6 +468,9 @@ window.__ModuleLoader__.load({
           }
           if (draft.rendering !== baseline.rendering) {
             ops.push({ op: 'set', path: ['rendering'], value: draft.rendering })
+          }
+          if (draft.cardStyle !== baseline.cardStyle) {
+            ops.push({ op: 'set', path: ['cardStyle'], value: draft.cardStyle })
           }
           if (draft.maxMessageLength !== baseline.maxMessageLength) {
             ops.push({ op: 'set', path: ['maxMessageLength'], value: Math.min(4096, Math.max(100, Math.trunc(maxLength))) })
@@ -752,6 +772,28 @@ window.__ModuleLoader__.load({
                 h('option', { value: 'rich' }, t('renderingRich')),
               ),
               h('p', { className: 'tgch-hint' }, t('renderingHint')),
+            ),
+            h(
+              'div',
+              { className: 'tgch-field' },
+              h('label', { className: 'tgch-label', htmlFor: 'tgch-card-style' }, t('cardStyle')),
+              h(
+                'select',
+                {
+                  id: 'tgch-card-style',
+                  className: 'tgch-select',
+                  value: draft.cardStyle,
+                  disabled: !writable || busy,
+                  onChange: (event) => {
+                    const value = event.target.value
+                    setDraft({ ...draft, cardStyle: value === 'full' || value === 'minimal' ? value : 'compact' })
+                  },
+                },
+                h('option', { value: 'full' }, t('cardStyleFull')),
+                h('option', { value: 'compact' }, t('cardStyleCompact')),
+                h('option', { value: 'minimal' }, t('cardStyleMinimal')),
+              ),
+              h('p', { className: 'tgch-hint' }, t('cardStyleHint')),
             ),
           ),
           // ── advanced ──
