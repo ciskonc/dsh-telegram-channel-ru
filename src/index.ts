@@ -71,7 +71,7 @@ export const Config = Schema.object({
   /** How much of the agent's work the Telegram card shows:
    *  'minimal' (status line only), 'compact' (status + collapsible blocks),
    *  'full' (compact plus a metrics footer). */
-  cardStyle: Schema.string().volatile().default('compact'),
+  pushMode: Schema.string().volatile().default('edit'),
 }) as unknown as Schema<TelegramChannelConfig>
 
 /** Structural view of the host's HTTP server, so this package needs no host dependency. */
@@ -160,7 +160,7 @@ export function applyWith(
       pollingTimeoutSec: resolved.pollingTimeoutSec,
       rendering: resolved.rendering,
       baseUrl: resolved.baseUrl,
-      cardStyle: resolved.cardStyle,
+      pushMode: resolved.pushMode,
       client: clientFor(resolved.token),
       ...(offset === undefined ? {} : { offset }),
     })

@@ -229,26 +229,26 @@ window.onerror = (message, source, line, column, error) => {
   check('users written as an entry list', opOf('users') !== undefined && Array.isArray(opOf('users').value) && opOf('users').value.length === 2)
   check('new user saved as disabled', opOf('users') !== undefined && opOf('users').value.some((user) => user.id === 777000888 && user.enabled === false))
   check('legacy flat list cleared in the same write', opOf('allowedUserIds') !== undefined && opOf('allowedUserIds').op === 'unset')
-  check('unchanged fields are not restated', opOf('rendering') === undefined && opOf('maxMessageLength') === undefined && opOf('cardStyle') === undefined)
+  check('unchanged fields are not restated', opOf('rendering') === undefined && opOf('maxMessageLength') === undefined && opOf('pushMode') === undefined)
   check('saved message shown', text().includes('已保存'))
 
-  // ── card style: three options, default compact, written only when changed ──
-  const cardStyle = $('select#tgch-card-style')
-  check('card style select offers the three styles', !!cardStyle && [...cardStyle.options].map((option) => option.value).join(',') === 'full,compact,minimal')
-  check('card style defaults to compact', !!cardStyle && cardStyle.value === 'compact')
+  // ── push mode: three options, default edit, written only when changed ──
+  const pushMode = $('select#tgch-push-mode')
+  check('push mode select offers the three modes', !!pushMode && [...pushMode.options].map((option) => option.value).join(',') === 'result,edit,stream')
+  check('push mode defaults to edit', !!pushMode && pushMode.value === 'edit')
   const setSelect = (node, value) => {
     Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(node, value)
     node.dispatchEvent(new window.Event('change', { bubbles: true }))
   }
-  setSelect(cardStyle, 'full')
+  setSelect(pushMode, 'stream')
   await tick()
   click($('button#tgch-save'))
   await tick(160)
-  const cardMutation = requests.filter((request) => request.method === 'MUTATE').at(-1)
-  let cardOps = []
-  try { cardOps = JSON.parse(cardMutation.body) } catch { cardOps = [] }
-  const cardOp = cardOps.find((op) => Array.isArray(op.path) && op.path.join('.') === 'cardStyle')
-  check('card style written only because it changed', cardOps.length === 1 && cardOp !== undefined && cardOp.value === 'full')
+  const modeMutation = requests.filter((request) => request.method === 'MUTATE').at(-1)
+  let modeOps = []
+  try { modeOps = JSON.parse(modeMutation.body) } catch { modeOps = [] }
+  const modeOp = modeOps.find((op) => Array.isArray(op.path) && op.path.join('.') === 'pushMode')
+  check('push mode written only because it changed', modeOps.length === 1 && modeOp !== undefined && modeOp.value === 'stream')
 
   // ── remove the last user, check the count follows ──
   const removeButtons = [...container.querySelectorAll('.tgch-row button')]

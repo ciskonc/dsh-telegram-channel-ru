@@ -81,6 +81,8 @@ async function boundBridge(
     allowAllUsers: false,
     client: fakeClient(sent),
     sleep: async () => {},
+    // These cases assert reasoning and the answer arrive as separate messages.
+    pushMode: 'stream',
   })
   bridge.start()
   const update: TelegramUpdate = {

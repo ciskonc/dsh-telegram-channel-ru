@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { TelegramUserEntry } from './config.js';
-import { type CardStyle } from './config.js';
+import { type PushMode } from './config.js';
 import { type TelegramClientLike, type TelegramUpdate } from './client.js';
 export interface TelegramBridgeOptions {
     token: string;
@@ -16,7 +16,7 @@ export interface TelegramBridgeOptions {
     /** Bot API base URL (Cloudflare proxy or the official endpoint). */
     baseUrl?: string;
     /** How much of the agent's work the card shows. */
-    cardStyle?: CardStyle;
+    pushMode?: PushMode;
     /**
      * How long a finished session must stay idle before the bot announces it.
      * Tests set this to 0; production uses the default.
@@ -105,8 +105,8 @@ export declare class TelegramBridge {
     private readonly activityCards;
     /** Sampled `assistant/chunk` shapes, for diagnosing the host's stream format. */
     private readonly chunkShapes;
-    /** How much of the work the card shows. */
-    private readonly cardStyle;
+    /** How progress and the final answer reach the chat. */
+    private readonly pushMode;
     /** Turn counters per session, used to tell "finished" from "kept working". */
     private readonly turnCounters;
     /** Idle window before a finished session is announced. */
@@ -423,7 +423,7 @@ export declare class TelegramBridge {
      * from growing past Telegram's 4096-character limit.
      */
     private startActivity;
-    /** Render the card body for the configured style. */
+    /** Render the card body: `result` keeps a bare status line, `edit` shows everything. */
     private renderActivityBody;
     /**
      * Write the card to Telegram, throttled to roughly one edit per second —
@@ -450,6 +450,8 @@ export declare class TelegramBridge {
     private updateActivityTool;
     /** Drop a chat's card (the chat is gone, or the plugin is stopping). */
     private clearActivity;
+    /** End-of-turn cleanup: forget the card and delete its silent Telegram message. */
+    private disposeCard;
     private sendHtml;
     /** Collapsible block: Telegram shows it as "expandable quote", hidden by default. */
     private spoilerBlock;

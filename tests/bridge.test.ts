@@ -305,6 +305,9 @@ test('callback bind then plain text followups live agent; mirror assistant to ch
     allowAllUsers: false,
     client: fakeClient(sent),
     sleep: async () => {},
+    // This case asserts the assistant reply lands in the chat right away, which
+    // is the `stream` contract; the card modes defer it to turn/end.
+    pushMode: 'stream',
   })
   bridge.start()
 
@@ -727,6 +730,8 @@ function renderHarness(
       },
     }),
     sleep: async () => {},
+    // Rendering-mode assertions need the reply delivered per message (`stream`).
+    pushMode: 'stream',
   })
   bridge.start()
   const emitAssistant = async (text: string): Promise<void> => {

@@ -110,6 +110,8 @@ export interface TelegramClientLike {
     text: string,
     parseMode?: string,
     replyMarkup?: InlineKeyboardMarkup,
+    /** `true` for the silent progress card: it must not ping the phone. */
+    disableNotification?: boolean,
   ): Promise<TelegramMessage>
   /** Rewrite a sent message (used to mark an answered question). */
   editMessageText?(
@@ -125,6 +127,8 @@ export interface TelegramClientLike {
     messageId: number,
     replyMarkup?: InlineKeyboardMarkup | null,
   ): Promise<boolean>
+  /** Delete a message the bot sent (cleanup of the silent progress card). */
+  deleteMessage?(chatId: number, messageId: number): Promise<boolean>
   sendRichMessage(chatId: number, markdown: string): Promise<TelegramMessage>
   sendChatAction(chatId: number, action: string): Promise<boolean>
   answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>
@@ -245,6 +249,7 @@ export class TelegramClient implements TelegramClientLike {
     text: string,
     parseMode?: string,
     replyMarkup?: InlineKeyboardMarkup,
+    disableNotification?: boolean,
   ): Promise<TelegramMessage> {
     const body: Record<string, unknown> = { chat_id: chatId, text }
     if (parseMode !== undefined) {
@@ -252,6 +257,9 @@ export class TelegramClient implements TelegramClientLike {
     }
     if (replyMarkup !== undefined) {
       body.reply_markup = replyMarkup
+    }
+    if (disableNotification !== undefined) {
+      body.disable_notification = disableNotification
     }
     return this.call<TelegramMessage>('sendMessage', body)
   }
@@ -279,6 +287,10 @@ export class TelegramClient implements TelegramClientLike {
       message_id: messageId,
       reply_markup: replyMarkup ?? { inline_keyboard: [] },
     })
+  }
+
+  async deleteMessage(chatId: number, messageId: number): Promise<boolean> {
+    return this.call<boolean>('deleteMessage', { chat_id: chatId, message_id: messageId })
   }
 
   async sendRichMessage(chatId: number, markdown: string): Promise<TelegramMessage> {

@@ -84,11 +84,15 @@ export interface TelegramClientLike {
     /** `getChat` — resolves an id or `@username`; optional so partial mocks still satisfy the type. */
     getChat?(chatId: number | string): Promise<TelegramChatInfo>;
     getUpdates(offset?: number, signal?: AbortSignal): Promise<TelegramUpdate[]>;
-    sendMessage(chatId: number, text: string, parseMode?: string, replyMarkup?: InlineKeyboardMarkup): Promise<TelegramMessage>;
+    sendMessage(chatId: number, text: string, parseMode?: string, replyMarkup?: InlineKeyboardMarkup, 
+    /** `true` for the silent progress card: it must not ping the phone. */
+    disableNotification?: boolean): Promise<TelegramMessage>;
     /** Rewrite a sent message (used to mark an answered question). */
     editMessageText?(chatId: number, messageId: number, text: string, parseMode?: string, replyMarkup?: InlineKeyboardMarkup | null): Promise<TelegramMessage | boolean>;
     /** Replace/remove the inline keyboard of a sent message. */
     editMessageReplyMarkup?(chatId: number, messageId: number, replyMarkup?: InlineKeyboardMarkup | null): Promise<boolean>;
+    /** Delete a message the bot sent (cleanup of the silent progress card). */
+    deleteMessage?(chatId: number, messageId: number): Promise<boolean>;
     sendRichMessage(chatId: number, markdown: string): Promise<TelegramMessage>;
     sendChatAction(chatId: number, action: string): Promise<boolean>;
     answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>;
@@ -113,9 +117,10 @@ export declare class TelegramClient implements TelegramClientLike {
     getMe(): Promise<TelegramUser>;
     getChat(chatId: number | string): Promise<TelegramChatInfo>;
     getUpdates(offset?: number, signal?: AbortSignal): Promise<TelegramUpdate[]>;
-    sendMessage(chatId: number, text: string, parseMode?: string, replyMarkup?: InlineKeyboardMarkup): Promise<TelegramMessage>;
+    sendMessage(chatId: number, text: string, parseMode?: string, replyMarkup?: InlineKeyboardMarkup, disableNotification?: boolean): Promise<TelegramMessage>;
     editMessageText(chatId: number, messageId: number, text: string, parseMode?: string, replyMarkup?: InlineKeyboardMarkup | null): Promise<TelegramMessage | boolean>;
     editMessageReplyMarkup(chatId: number, messageId: number, replyMarkup?: InlineKeyboardMarkup | null): Promise<boolean>;
+    deleteMessage(chatId: number, messageId: number): Promise<boolean>;
     sendRichMessage(chatId: number, markdown: string): Promise<TelegramMessage>;
     sendChatAction(chatId: number, action: string): Promise<boolean>;
     answerCallbackQuery(callbackQueryId: string, text?: string): Promise<boolean>;

@@ -10,7 +10,7 @@ import type { ContentBlock, TextBlock } from '@deepseek-ai/dsh-llm/types'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session/types'
 import { isAuthorized } from './auth.js'
 import type { TelegramUserEntry } from './config.js'
-import { DEFAULT_CARD_STYLE, type CardStyle } from './config.js'
+import { DEFAULT_PUSH_MODE, type PushMode } from './config.js'
 import { resolveApiProxy } from './apiproxy.js'
 import {
   catalogFromLiveAgents,
@@ -67,7 +67,7 @@ export interface TelegramBridgeOptions {
   /** Bot API base URL (Cloudflare proxy or the official endpoint). */
   baseUrl?: string
   /** How much of the agent's work the card shows. */
-  cardStyle?: CardStyle
+  pushMode?: PushMode
   /**
    * How long a finished session must stay idle before the bot announces it.
    * Tests set this to 0; production uses the default.
@@ -469,8 +469,8 @@ export class TelegramBridge {
   private readonly activityCards = new Map<number, ActivityCard>()
   /** Sampled `assistant/chunk` shapes, for diagnosing the host's stream format. */
   private readonly chunkShapes = new Set<string>()
-  /** How much of the work the card shows. */
-  private readonly cardStyle: CardStyle
+  /** How progress and the final answer reach the chat. */
+  private readonly pushMode: PushMode
   /** Turn counters per session, used to tell "finished" from "kept working". */
   private readonly turnCounters = new Map<string, { ends: number; starts: number }>()
   /** Idle window before a finished session is announced. */
@@ -540,7 +540,7 @@ export class TelegramBridge {
     // messages, because old Telegram clients (10.x) cannot render them at all.
     this.renderingMode = options.rendering === 'rich' ? 'rich' : 'html'
     this.completionNoticeDelayMs = options.completionNoticeDelayMs ?? COMPLETION_NOTICE_DELAY_MS
-    this.cardStyle = options.cardStyle ?? DEFAULT_CARD_STYLE
+    this.pushMode = options.pushMode ?? DEFAULT_PUSH_MODE
   }
 
   /** Effective rendering mode for a chat: per-chat override, else the global mode. */
@@ -2345,7 +2345,8 @@ export class TelegramBridge {
       // for the whole turn instead of only at start.
       this.busySessions.add(id)
       for (const b of targets) {
-        this.startActivity(b.chatId, '⏳ 思考中…')
+        // `stream` mode has no card; it sends per-process messages instead.
+        if (this.pushMode !== 'stream') this.startActivity(b.chatId, '⏳ 思考中…')
         this.startTypingHeartbeat(b.chatId)
       }
       return
@@ -2364,17 +2365,15 @@ export class TelegramBridge {
       const kind = reason?.kind
       const lifecycleSet = new Set(lifecycle)
       for (const chatId of lifecycleSet) {
-        // The card settles whatever the notification mode says: it is the
-        // progress display, not a notification.
-        const card = this.activityCards.get(chatId)
-        if (card !== undefined) {
-          const seconds = Math.max(0, Math.round((Date.now() - card.startedAt) / 1000))
-          card.status = kind === 'completed'
-            ? `✅ 完成 · 用时 ${formatElapsed(seconds)}`
-            : `⚠ 本轮结束 · 用时 ${formatElapsed(seconds)}`
-          card.metrics = `⏱ ${formatElapsed(seconds)} · 💭${card.reasoningCount} · 🔧${card.toolCount}`
-          card.settled = true
-          this.scheduleActivity(chatId)
+        // Card modes finish here: drop the silent progress card and send the
+        // accumulated answer as one notifying message (Markdown rendered).
+        if (this.pushMode !== 'stream') {
+          const card = this.activityCards.get(chatId)
+          if (card !== undefined) {
+            const finalText = card.stream
+            await this.disposeCard(chatId)
+            if (finalText.trim().length > 0) await this.deliver(chatId, finalText)
+          }
         }
         const mode = this.notificationMode(chatId)
         if (mode === 'off') continue
@@ -2421,17 +2420,20 @@ export class TelegramBridge {
         ? event.data.arguments
         : JSON.stringify(event.data?.arguments ?? {}, null, 2)
       const callId = event.data?.callId !== undefined ? String(event.data.callId) : undefined
+      const detail = rawArgs?.trim() ? rawArgs : '（无参数）'
       for (const b of targets) {
-        // One line first; the result fills in the summary when it arrives.
-        // addActivityBlock creates the card when turn/start never came, so a
-        // tool call is never dropped for want of one.
-        await this.addActivityBlock(
-          b.chatId,
-          this.spoilerBlock(`🛠 ${escapeHtml(String(name))}`, rawArgs?.trim() ? rawArgs : '（无参数）'),
-          callId,
-          rawArgs?.trim() ? rawArgs : '（无参数）',
-        )
-        this.activityFor(b.chatId).toolCount += 1
+        if (this.pushMode === 'stream') {
+          // Per-process mode: every tool call is its own message.
+          await this.sendHtml(b.chatId, this.spoilerBlock(`🛠 ${escapeHtml(String(name))}`, detail))
+        } else if (this.pushMode === 'edit') {
+          // One line first; the result fills in the summary when it arrives.
+          await this.addActivityBlock(b.chatId, this.spoilerBlock(`🛠 ${escapeHtml(String(name))}`, detail), callId, detail)
+          this.activityFor(b.chatId).toolCount += 1
+        } else {
+          // result mode: the card stays a single silent status line.
+          const card = this.activityCards.get(b.chatId)
+          if (card !== undefined) card.toolCount += 1
+        }
       }
       return
     }
@@ -2448,20 +2450,31 @@ export class TelegramBridge {
       if (reasoning.length > 0) {
         for (const b of targets) {
           if (!this.showReasoning(b.chatId)) continue
-          await this.addActivityBlock(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
-          this.activityFor(b.chatId).reasoningCount += 1
+          if (this.pushMode === 'stream') {
+            await this.sendHtml(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
+          } else if (this.pushMode === 'edit') {
+            await this.addActivityBlock(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
+            this.activityFor(b.chatId).reasoningCount += 1
+          } else {
+            const card = this.activityCards.get(b.chatId)
+            if (card !== undefined) card.reasoningCount += 1
+          }
         }
       }
       if (!text) return
-      // The finished text replaces what was streamed, then goes out as its own
-      // message: editing a message does not notify the phone.
+      if (this.pushMode === 'stream') {
+        // Per-process mode: the answer is its own notifying message, right away.
+        await Promise.all(targets.map((b) => this.deliver(b.chatId, text)))
+        return
+      }
+      // Card modes: the text rides on the silent card (typewriter in `edit`) and
+      // is delivered as a notifying message once the turn ends (see turn/end).
       for (const b of targets) {
         const card = this.activityCards.get(b.chatId)
         if (card === undefined) continue
         card.stream = text
-        this.scheduleActivity(b.chatId)
+        if (this.pushMode === 'edit') this.scheduleActivity(b.chatId)
       }
-      await Promise.all(targets.map((b) => this.deliver(b.chatId, text)))
       return
     }
 
@@ -2495,8 +2508,9 @@ export class TelegramBridge {
         }
         return
       }
-      // Text deltas: the card grows like a typewriter.
-      if (delta.length > 0) {
+      // Text deltas grow the card like a typewriter — only in `edit` mode;
+      // `result` keeps the card silent until the final answer, `stream` has none.
+      if (delta.length > 0 && this.pushMode === 'edit') {
         for (const b of targets) {
           const card = this.activityCards.get(b.chatId)
           if (card === undefined) continue
@@ -3651,13 +3665,13 @@ export class TelegramBridge {
     return card
   }
 
-  /** Render the card body for the configured style. */
+  /** Render the card body: `result` keeps a bare status line, `edit` shows everything. */
   private renderActivityBody(card: ActivityCard): string {
-    if (this.cardStyle === 'minimal') return card.status
+    if (this.pushMode === 'result') return card.status
     const parts: string[] = [`<b>${escapeHtml(card.status)}</b>`]
     if (card.stream.length > 0) parts.push(escapeHtml(card.stream))
     for (const block of card.blocks) parts.push(block)
-    if (this.cardStyle === 'full' && card.metrics !== undefined) parts.push(`<i>${escapeHtml(card.metrics)}</i>`)
+    if (card.metrics !== undefined) parts.push(`<i>${escapeHtml(card.metrics)}</i>`)
     return parts.join('\n\n')
   }
 
@@ -3697,10 +3711,12 @@ export class TelegramBridge {
     }
     const body = this.renderActivityBody(card)
     if (body.length === 0 || body === card.lastBody) return
-    const parseMode = this.cardStyle === 'minimal' ? undefined : 'HTML'
+    const parseMode = 'HTML'
     try {
       if (card.messageId === undefined) {
-        const sent = await this.client.sendMessage(chatId, body, parseMode)
+        // The progress card is silent on purpose: it must not ping the phone.
+        // The final answer is delivered as a notifying message at turn/end.
+        const sent = await this.client.sendMessage(chatId, body, parseMode, undefined, true)
         const id = sent?.message_id
         if (typeof id !== 'number') return
         card.messageId = id
@@ -3726,6 +3742,8 @@ export class TelegramBridge {
   private setActivityStatus(chatId: number, status: string): void {
     const card = this.activityCards.get(chatId)
     if (card === undefined) return
+    // Only `edit` rewrites the card mid-turn; `result` keeps its first status.
+    if (this.pushMode !== 'edit') return
     if (card.status === status) return
     card.status = status
     this.scheduleActivity(chatId)
@@ -3784,6 +3802,19 @@ export class TelegramBridge {
     this.activityCards.delete(chatId)
   }
 
+  /** End-of-turn cleanup: forget the card and delete its silent Telegram message. */
+  private async disposeCard(chatId: number): Promise<void> {
+    const card = this.activityCards.get(chatId)
+    this.clearActivity(chatId)
+    if (card?.messageId !== undefined && this.client.deleteMessage !== undefined) {
+      try {
+        await this.client.deleteMessage(chatId, card.messageId)
+      } catch {
+        // The message may already be gone (deleted by the user); nothing to do.
+      }
+    }
+  }
+
   private async sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
     try {
       await this.withRetry(() => this.client.sendMessage(chatId, html, 'HTML', keyboard))
@@ -3812,7 +3843,10 @@ export class TelegramBridge {
     const targets = [...this.bindings.values()].filter((b) => b.sessionId === sessionId)
     for (const b of targets) {
       if (!this.showReasoning(b.chatId)) continue
-      await this.sendHtml(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, buffered.trim()))
+      const html = this.spoilerBlock(MSG.REASONING_TITLE, buffered.trim())
+      if (this.pushMode === 'stream') await this.sendHtml(b.chatId, html)
+      else if (this.pushMode === 'edit') await this.addActivityBlock(b.chatId, html)
+      // result mode does not surface reasoning during the turn.
     }
   }
 

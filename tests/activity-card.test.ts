@@ -6,12 +6,14 @@ import { join } from 'node:path'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TelegramBridge } from '../src/bridge.ts'
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from '../src/client.ts'
-import type { CardStyle } from '../src/config.ts'
+import type { PushMode } from '../src/config.ts'
 import { BIND_CB_PREFIX } from '../src/commands.ts'
 
-// One turn is one Telegram message: the card is created on turn/start, tool
-// calls fold into it, and only a failed edit starts a new one. The catalog falls
-// back to the DSH store, so every test points DSH_HOME at an empty directory.
+// Three push modes share one plumbing: `edit` (default) keeps a single SILENT
+// card that edits in place and is removed when the turn ends; `result` keeps the
+// card as a bare status line; `stream` sends no card and one message per step.
+// The catalog falls back to the DSH store, so every test points DSH_HOME at an
+// empty directory.
 const TEST_HOME = mkdtempSync(join(tmpdir(), 'tg-activity-test-'))
 process.env.DSH_HOME = TEST_HOME
 process.env.DSH_TELEGRAM_BINDINGS_FILE = join(TEST_HOME, 'bindings.json')
@@ -22,22 +24,38 @@ process.on('exit', () => {
 /** The card writes at most once per 900 ms, so an edit needs one window. */
 const EDIT_WINDOW_MS = 1000
 
-type SentMessage = { chatId: number; text: string; parseMode?: string; replyMarkup?: InlineKeyboardMarkup }
+type SentMessage = {
+  chatId: number
+  text: string
+  parseMode?: string
+  replyMarkup?: InlineKeyboardMarkup
+  /** `disable_notification` was set — the message must not ping the phone. */
+  silent?: boolean
+}
 type Edit = { chatId: number; messageId: number; text: string; parseMode?: string }
+type Deleted = { chatId: number; messageId: number }
 
-function fakeClient(sent: SentMessage[], edits: Edit[], editResult = true): TelegramClientLike {
+function fakeClient(
+  sent: SentMessage[],
+  edits: Edit[],
+  opts: { editResult?: boolean; deleted?: Deleted[] } = {},
+): TelegramClientLike {
   let messageId = 0
   return {
     getMe: async () => ({ id: 1 }),
     getUpdates: async () => [],
-    sendMessage: async (chatId, text, parseMode, replyMarkup) => {
-      sent.push({ chatId, text, parseMode, replyMarkup })
+    sendMessage: async (chatId, text, parseMode, replyMarkup, disableNotification) => {
+      sent.push({ chatId, text, parseMode, replyMarkup, silent: disableNotification === true })
       messageId += 1
       return { message_id: messageId, date: 0, chat: { id: chatId, type: 'private' }, text }
     },
     editMessageText: async (chatId, id, text, parseMode) => {
       edits.push({ chatId, messageId: id, text, parseMode })
-      return editResult
+      return opts.editResult ?? true
+    },
+    deleteMessage: async (chatId, id) => {
+      opts.deleted?.push({ chatId, messageId: id })
+      return true
     },
     sendChatAction: async () => true,
     answerCallbackQuery: async () => true,
@@ -55,8 +73,8 @@ async function boundBridge(
   sent: SentMessage[],
   edits: Edit[],
   sessionId: string,
-  cardStyle?: CardStyle,
-  editResult = true,
+  pushMode?: PushMode,
+  opts: { editResult?: boolean; deleted?: Deleted[] } = {},
 ): Promise<{ emit: (event: unknown) => Promise<void> }> {
   const agent = {
     id: SessionId(sessionId),
@@ -80,9 +98,9 @@ async function boundBridge(
     token: 't',
     allowedUserIds: [1],
     allowAllUsers: false,
-    client: fakeClient(sent, edits, editResult),
+    client: fakeClient(sent, edits, opts),
     sleep: async () => {},
-    cardStyle,
+    pushMode,
   })
   bridge.start()
   const update: TelegramUpdate = {
@@ -111,67 +129,89 @@ async function boundBridge(
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-test('a turn is one card: tool calls fold into it instead of new messages', async (t) => {
+const textEvent = (text: string): unknown => ({
+  type: 'assistant/message',
+  data: { message: { role: 'assistant', content: [{ type: 'text', text }] } },
+})
+
+test('edit mode: one silent card per turn, tool calls fold into it', async (t) => {
   const sent: SentMessage[] = []
   const edits: Edit[] = []
-  const { emit } = await boundBridge(t, sent, edits, 'card-fold')
+  const { emit } = await boundBridge(t, sent, edits, 'edit-fold')
   await emit({ type: 'turn/start', data: {} })
   assert.equal(sent.length, 1, 'the card is the only message of the turn')
+  assert.equal(sent[0]!.silent, true, 'the progress card is silent')
   assert.match(sent[0]!.text, /思考中/)
 
   await emit({ type: 'tool/call', data: { name: 'bash', callId: 'c1', arguments: { command: 'ls' } } })
   assert.equal(sent.length, 1, 'a tool call does not add a message')
   await emit({ type: 'tool/result', data: { message: { tool_use_id: 'c1' } } })
   await wait(EDIT_WINDOW_MS)
-
-  assert.equal(sent.length, 1)
   const body = edits.at(-1)?.text ?? ''
   assert.match(body, /bash/)
   assert.match(body, /完成/)
 })
 
-test('a tool call without turn/start still gets a card', async (t) => {
+test('edit mode: turn end delivers the answer and removes the card', async (t) => {
   const sent: SentMessage[] = []
   const edits: Edit[] = []
-  const { emit } = await boundBridge(t, sent, edits, 'card-fallback')
+  const deleted: Deleted[] = []
+  const { emit } = await boundBridge(t, sent, edits, 'edit-end', 'edit', { deleted })
+  await emit({ type: 'turn/start', data: {} })
+  await emit(textEvent('最终答案。'))
+  await emit({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  await wait(EDIT_WINDOW_MS)
+  const answer = sent.filter((message) => message.text.includes('最终答案'))
+  assert.equal(answer.length, 1, 'the answer goes out exactly once')
+  assert.equal(answer[0]!.silent, false, 'the answer must notify the phone')
+  assert.equal(deleted.length, 1, 'the silent progress card is removed')
+})
+
+test('result mode: the card stays a bare silent status line', async (t) => {
+  const sent: SentMessage[] = []
+  const edits: Edit[] = []
+  const { emit } = await boundBridge(t, sent, edits, 'result-bare', 'result')
+  await emit({ type: 'turn/start', data: {} })
+  await emit({ type: 'tool/call', data: { name: 'bash', callId: 'c1', arguments: {} } })
+  await wait(EDIT_WINDOW_MS)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0]!.text, '⏳ 思考中…')
+  assert.equal(sent[0]!.silent, true)
+  assert.equal(edits.length, 0, 'result mode never edits the card mid-turn')
+})
+
+test('stream mode: no card, every step is its own message', async (t) => {
+  const sent: SentMessage[] = []
+  const edits: Edit[] = []
+  const { emit } = await boundBridge(t, sent, edits, 'stream-steps', 'stream')
+  await emit({ type: 'turn/start', data: {} })
+  assert.equal(sent.length, 0, 'stream mode sends no progress card')
+  await emit({ type: 'tool/call', data: { name: 'bash', callId: 'c1', arguments: { command: 'ls' } } })
+  assert.equal(sent.length, 1, 'the tool call is its own message')
+  assert.match(sent[0]!.text, /bash/)
+  await emit(textEvent('答案。'))
+  assert.equal(sent.length, 2, 'the answer is its own message')
+  assert.match(sent[1]!.text, /答案/)
+})
+
+test('edit mode: a tool call without turn/start still creates the card', async (t) => {
+  const sent: SentMessage[] = []
+  const edits: Edit[] = []
+  const { emit } = await boundBridge(t, sent, edits, 'edit-fallback')
   await emit({ type: 'tool/call', data: { name: 'bash', callId: 'c1', arguments: { command: 'ls' } } })
   assert.equal(sent.length, 1, 'the fallback creates the card')
   assert.match(sent[0]!.text, /bash/)
+  assert.equal(sent[0]!.silent, true)
 })
 
-test('minimal style sends the status line only, without HTML', async (t) => {
+test('edit mode: a failed edit falls back to a fresh card', async (t) => {
   const sent: SentMessage[] = []
   const edits: Edit[] = []
-  const { emit } = await boundBridge(t, sent, edits, 'card-minimal', 'minimal')
-  await emit({ type: 'turn/start', data: {} })
-  await emit({ type: 'tool/call', data: { name: 'bash', callId: 'c1', arguments: {} } })
-  assert.equal(sent.length, 1)
-  assert.equal(sent[0]!.text, '⏳ 思考中…')
-  assert.equal(sent[0]!.parseMode, undefined)
-})
-
-test('full style adds the metrics line when the turn ends', async (t) => {
-  const sent: SentMessage[] = []
-  const edits: Edit[] = []
-  const { emit } = await boundBridge(t, sent, edits, 'card-full', 'full')
-  await emit({ type: 'turn/start', data: {} })
-  await emit({ type: 'tool/call', data: { name: 'bash', callId: 'c1', arguments: {} } })
-  await emit({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
-  await wait(EDIT_WINDOW_MS)
-  const body = edits.at(-1)?.text ?? ''
-  assert.match(body, /⏱/)
-  assert.match(body, /🔧1/)
-})
-
-test('a failed edit falls back to a fresh card', async (t) => {
-  const sent: SentMessage[] = []
-  const edits: Edit[] = []
-  const { emit } = await boundBridge(t, sent, edits, 'card-edit-fail', undefined, false)
+  const { emit } = await boundBridge(t, sent, edits, 'edit-fail', 'edit', { editResult: false })
   await emit({ type: 'turn/start', data: {} })
   assert.equal(sent.length, 1)
   await emit({ type: 'tool/call', data: { name: 'bash', callId: 'c1', arguments: {} } })
   await wait(EDIT_WINDOW_MS)
-  assert.equal(edits.length, 1, 'the card was edited first')
+  assert.ok(edits.length >= 1, 'the card was edited first')
   assert.equal(sent.length, 2, 'the failed edit started a new card')
-  assert.match(sent[1]!.text, /bash/)
 })

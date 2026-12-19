@@ -51,7 +51,7 @@ export interface TelegramChannelConfig {
      *   'compact' — status line + collapsible reasoning / tool blocks
      *   'full'    — compact plus a metrics footer
      */
-    cardStyle?: string;
+    pushMode?: string;
 }
 /**
  * A config value DSH may hand `apply` either plainly (hosts without volatile
@@ -68,7 +68,7 @@ export interface RawTelegramChannelConfig {
     pollingTimeoutSec?: MaybeVolatile<number>;
     rendering?: MaybeVolatile<string>;
     baseUrl?: MaybeVolatile<string>;
-    cardStyle?: MaybeVolatile<string>;
+    pushMode?: MaybeVolatile<string>;
 }
 /** Fully resolved values the bridge is built from. */
 export interface ResolvedConfig {
@@ -86,18 +86,18 @@ export interface ResolvedConfig {
     /** Bot API base URL, without a trailing slash. Never empty. */
     baseUrl: string;
     /** How much of the agent's work the card shows. */
-    cardStyle: CardStyle;
+    pushMode: PushMode;
 }
-/** How much of the agent's work the Telegram card shows. */
-export type CardStyle = 'full' | 'compact' | 'minimal';
-/** The default card style: enough to follow the work, not enough to drown in it. */
-export declare const DEFAULT_CARD_STYLE: CardStyle;
+/** How progress and the final answer reach the chat. */
+export type PushMode = 'result' | 'edit' | 'stream';
+/** The default push mode: a silent card edits in place, the answer pops at the end. */
+export declare const DEFAULT_PUSH_MODE: PushMode;
 /**
- * Normalize the card style. Anything unknown falls back to the default rather
- * than silently showing nothing.
- * @param value - whatever the config held for `cardStyle`.
+ * Normalize the push mode. Anything unknown falls back to the default rather
+ * than silently dropping progress.
+ * @param value - whatever the config held for `pushMode`.
  */
-export declare function normalizeCardStyle(value: unknown): CardStyle;
+export declare function normalizePushMode(value: unknown): PushMode;
 /** Defensive cap: a settings page cannot grow the allowlist without bound. */
 export declare const MAX_USERS = 200;
 /** Is this value one of DSH's live config references? */
