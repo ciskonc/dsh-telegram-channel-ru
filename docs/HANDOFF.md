@@ -9,7 +9,9 @@
 > # 交接文档：docs/HANDOFF.md
 > `
 >
-> 交接时的代码基线：1a79627（活动卡改造）。其后的修复请在此之上叠加。
+> 交接时的代码基线：活动卡改造 `1a79627`；本交接文档随其后的提交分发。
+> **实际基线以 `git log -1 origin/main` 为准**（撰写时为 `1bddc9c`，之后可能只有文档提交）。
+> 其后的修复请在基线之上叠加。
 
 
 **撰写时间**：2026-12-19 15:57 +08:00（本机 `Get-Date` 实测；会话消息头显示的日期与本机时钟不一致，以本机为准）
@@ -27,7 +29,7 @@
 | 项目目录 | `D:\libraries\Desktop\agent\01_PROJECTS\DSH-telegram\` |
 | 代码副本 | `D:\libraries\Desktop\agent\01_PROJECTS\DSH-telegram\src\`（git 工作副本） |
 | 分支 | `main`（**注意**：早期用过的 `feature/zh-cn` 已合并进 main，工作在 main 上） |
-| 最新提交 | `1bddc9c`（含本交接文档）；代码基线 `1a79627` feat: 活动卡 —— 一轮一条消息就地更新（cardStyle 三档） |
+| 最新提交 | 代码基线 `1a79627` feat: 活动卡 —— 一轮一条消息就地更新（cardStyle 三档）；交接文档随其后的提交分发，**实际 HEAD 见 `git log -1 origin/main`** |
 | 工作区 | 干净（0 行未提交）；**已全部推送到 GitHub `origin/main`** |
 | npm 包 / 插件 id | `dsh-telegram-channel-zh` |
 | GitHub 仓库 | `ciskonc/dsh-telegram-channel-ru`（仓库名带 `-ru`，包名带 `-zh`，**刻意不同**，勿混用） |
