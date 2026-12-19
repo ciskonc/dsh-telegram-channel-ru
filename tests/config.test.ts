@@ -170,7 +170,7 @@ test('every Config field is volatile, and the token is a secret', async () => {
   const dict = (Config as unknown as { dict: Record<string, { meta?: { volatile?: boolean; role?: string } }> }).dict
   assert.deepEqual(
     Object.keys(dict).sort(),
-    ['allowAllUsers', 'allowedUserIds', 'baseUrl', 'maxMessageLength', 'pollingTimeoutSec', 'rendering', 'token', 'users'],
+    ['allowAllUsers', 'allowedUserIds', 'baseUrl', 'cardStyle', 'maxMessageLength', 'pollingTimeoutSec', 'rendering', 'token', 'users'],
   )
   for (const [key, field] of Object.entries(dict)) {
     assert.equal(field.meta?.volatile, true, `${key} 应为 .volatile()`)
@@ -185,4 +185,21 @@ test('every Config field is volatile, and the token is a secret', async () => {
   const root = wire.refs[String(wire.uid)]
   assert.equal(root?.type, 'object')
   assert.deepEqual(Object.keys(root?.dict ?? {}).sort(), Object.keys(dict).sort())
+})
+
+test('cardStyle accepts the three styles and falls back to the default', () => {
+  const env = {} as NodeJS.ProcessEnv
+  assert.equal(resolveConfig({ cardStyle: 'full' }, env).cardStyle, 'full')
+  assert.equal(resolveConfig({ cardStyle: 'compact' }, env).cardStyle, 'compact')
+  assert.equal(resolveConfig({ cardStyle: 'minimal' }, env).cardStyle, 'minimal')
+  assert.equal(resolveConfig({ cardStyle: 'FULL' }, env).cardStyle, 'full')
+  assert.equal(resolveConfig({ cardStyle: 'fancy' }, env).cardStyle, 'compact')
+  assert.equal(resolveConfig({}, env).cardStyle, 'compact')
+})
+
+test('the card style reaches the resolved config through a volatile box and changes the signature', () => {
+  const env = {} as NodeJS.ProcessEnv
+  const resolved = resolveConfig({ cardStyle: box('minimal') }, env)
+  assert.equal(resolved.cardStyle, 'minimal')
+  assert.notEqual(configSignature(resolveConfig({ cardStyle: 'full' }, env)), configSignature(resolved))
 })

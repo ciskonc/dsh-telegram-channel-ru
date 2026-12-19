@@ -2422,16 +2422,16 @@ export class TelegramBridge {
         : JSON.stringify(event.data?.arguments ?? {}, null, 2)
       const callId = event.data?.callId !== undefined ? String(event.data.callId) : undefined
       for (const b of targets) {
-        const card = this.activityCards.get(b.chatId)
-        if (card === undefined) continue
-        card.toolCount += 1
         // One line first; the result fills in the summary when it arrives.
-        this.addActivityBlock(
+        // addActivityBlock creates the card when turn/start never came, so a
+        // tool call is never dropped for want of one.
+        await this.addActivityBlock(
           b.chatId,
           this.spoilerBlock(`🛠 ${escapeHtml(String(name))}`, rawArgs?.trim() ? rawArgs : '（无参数）'),
           callId,
           rawArgs?.trim() ? rawArgs : '（无参数）',
         )
+        this.activityFor(b.chatId).toolCount += 1
       }
       return
     }
@@ -2448,10 +2448,8 @@ export class TelegramBridge {
       if (reasoning.length > 0) {
         for (const b of targets) {
           if (!this.showReasoning(b.chatId)) continue
-          const card = this.activityCards.get(b.chatId)
-          if (card === undefined) continue
-          card.reasoningCount += 1
           await this.addActivityBlock(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
+          this.activityFor(b.chatId).reasoningCount += 1
         }
       }
       if (!text) return
