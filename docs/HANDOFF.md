@@ -27,11 +27,13 @@
 | 项目目录 | `D:\libraries\Desktop\agent\01_PROJECTS\DSH-telegram\` |
 | 代码副本 | `D:\libraries\Desktop\agent\01_PROJECTS\DSH-telegram\src\`（git 工作副本） |
 | 分支 | `main`（**注意**：早期用过的 `feature/zh-cn` 已合并进 main，工作在 main 上） |
-| 最新提交 | `1a79627` feat: 活动卡 —— 一轮一条消息就地更新（cardStyle 三档） |
-| 工作区 | 干净（0 行未提交） |
+| 最新提交 | `1bddc9c`（含本交接文档）；代码基线 `1a79627` feat: 活动卡 —— 一轮一条消息就地更新（cardStyle 三档） |
+| 工作区 | 干净（0 行未提交）；**已全部推送到 GitHub `origin/main`** |
 | npm 包 / 插件 id | `dsh-telegram-channel-zh` |
 | GitHub 仓库 | `ciskonc/dsh-telegram-channel-ru`（仓库名带 `-ru`，包名带 `-zh`，**刻意不同**，勿混用） |
 | 本机安装方式 | `link:` 指向 AOS 工作副本，DSH profile `web`（`C:\Users\Gamer\.dsh\profiles\web`） |
+
+**GitHub 同步状态（撰写时）**：上述全部提交均已推送到 `origin/main`（`ciskonc/dsh-telegram-channel-ru`），另一台电脑 clone 即可获得同���代码与本文档；**只有 AOS 本地文件（记忆、凭据库、导出目录）不同步**。
 
 **已有产物（不要重写，直接引用）**：
 - 代码合规审查报告：`07_EXPORTS/DSH-telegram/DSH-telegram 代码合规审查报告.md`（含 5 高危 / 11 中危 / 架构评估 / 行动清单）
