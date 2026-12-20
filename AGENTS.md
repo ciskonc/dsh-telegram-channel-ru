@@ -29,7 +29,7 @@
 - `npm test` —— 针对 `src/` 的测试；`npm run test:lib` 检查 `lib/` 是否由当前 `src/` 构建；`npm run check` = typecheck → build → 测试 → test:lib。当前基线（main @ `5e3de38`）：**327 个测试 = 326 通过 + 1 跳过**（zstd 回退用例）；`npm run test:browser` 38 项（需 `CHROME_PATH`）。
 - **`client/client.js` —— 浏览器端一半（设置页面），不经构建。** 它是面向 `window.__ModuleLoader__` 的传统脚本，`tsc` 不处理它；直接修改、按原样提交。`npm run test:browser` 用真实 React 在 headless Chrome 中渲染它（**不在** `npm run check` 之内）。
   - **Windows 上必须设 `CHROME_PATH`** 才会真正执行，否则会静默跳过：上游的探测逻辑用 `sh -c 'command -v …'`，Windows 没有 `sh`。
-- **模块结构（Track R 拆分后）**：`bridge.ts`（980 行）只保留公开 API 与装配；命令分发在 `update-router.ts`、选择器在 `pickers.ts`、通知动作在 `notice-actions.ts`、提问/审批镜像在 `questions.ts`/`approvals.ts`、发送层在 `render.ts`、长轮询在 `polling.ts`、绑定持久化在 `bindings-store.ts`、路径校验在 `workspace-path.ts` 等。各模块职责见 README「代码结构」一节。**新模块不得反向 import `bridge`**；公共导出键集合保持稳定（`tests/lib/consistency.test.ts` 守护）。
+- **模块结构（Track R 拆分后）**：`bridge.ts`（1100 行，其中非空行 980）只保留公开 API 与装配；命令分发在 `update-router.ts`、选择器在 `pickers.ts`、通知动作在 `notice-actions.ts`、提问/审批镜像在 `questions.ts`/`approvals.ts`、发送层在 `render.ts`、长轮询在 `polling.ts`、绑定持久化在 `bindings-store.ts`、路径校验在 `workspace-path.ts` 等。各模块职责见 README「代码结构」一节。**新模块不得反向 import `bridge`**；公共导出键集合保持稳定（`tests/lib/consistency.test.ts` 守护）。
 - 详见 [BUILD.md](BUILD.md)。
 
 ---

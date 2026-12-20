@@ -42,12 +42,12 @@
 | C | status/models/catalog 磁盘路径单测补齐 | `47d9b26` |
 | E | package-lock 版本同步至 0.14.0 + 版本一致性测试 | `c8673c0` |
 | F | 发布前必改（PUBLISH.sh 令牌变量、CI action SHA）+ 部署前加固（凭据落盘、/tmp PID、Invoke-Stop 限定 profile） | `5ac0e3c` |
-| R | `bridge.ts` 三阶段拆分：4319 → **980 行**，拆出 18 个职责模块（行为不变） | 阶段 1–3 系列 + 合并 `5e3de38` |
+| R | `bridge.ts` 三阶段拆分：4319 → **1100 行**（其中非空行 980），拆出 18 个职责模块（行为不变） | 阶段 1–3 系列 + 合并 `5e3de38` |
 | 文档 | README/CHANGELOG/AGENTS/BUILD/UPSTREAM/HANDOFF/PROJECT-NOTES 同步（本轨道） | 见 impl/tg-docs 分支 |
 
 **行为变化（发版时需重点告知用户）**：`/notify` 默认范围改为 `bound`（`/notify every` 显式开启）；旧版按钮（无 token 的 `ws:`/`sid:`/`bind:` 等）一次性失效；`settings/resolve` 上游错误从 200 改为 502；群聊一律静默丢弃；绑定聊天即使在 `/notify off` 下仍收审批（有意取舍）。完整清单见 `CHANGELOG.md`「未发布」。
 
-**模块结构（Track R 拆分后）**：`bridge.ts`（980 行，公开 API 与装配）+ `update-router.ts`（命令分发）+ `pickers.ts` + `notice-actions.ts` + `questions.ts`/`approvals.ts` + `render.ts` + `polling.ts` + `bindings-store.ts` + `workspace-path.ts` + `session-ops.ts` + `history-page.ts` + `activity-card.ts` + `media.ts` + `event-mirror.ts` + `host-api.ts` + `heartbeat.ts` + `bounded.ts`/`content.ts` 等。职责详见 README「代码结构」。
+**模块结构（Track R 拆分后）**：`bridge.ts`（1100 行，其中非空行 980，公开 API 与装配）+ `update-router.ts`（命令分发）+ `pickers.ts` + `notice-actions.ts` + `questions.ts`/`approvals.ts` + `render.ts` + `polling.ts` + `bindings-store.ts` + `workspace-path.ts` + `session-ops.ts` + `history-page.ts` + `activity-card.ts` + `media.ts` + `event-mirror.ts` + `host-api.ts` + `heartbeat.ts` + `bounded.ts`/`content.ts` 等。职责详见 README「代码结构」。
 
 ---
 
