@@ -18,6 +18,14 @@ export declare function hostService<T>(ctx: Context, name: string): T | undefine
  * 只走 loose get + 自有属性两条路径，且不写诊断日志（/compact、/status 的热路径）。
  */
 export declare function serviceOf<T>(ctx: Context, name: string): T | undefined;
+/**
+ * Deadline for one host `sessionController` / `sessionQuery` call that requires
+ * an AbortSignal. The host starts such methods with `signal.throwIfAborted()`,
+ * so a signal is mandatory; the bound only stops a wedged persistence read from
+ * hanging the call forever. 阶段 2 起由 media / history-page 等拆分模块共用
+ * （迁自 bridge.ts，Track R 阶段 2）。
+ */
+export declare const HOST_CALL_TIMEOUT_MS = 20000;
 /** Wire prompt content part (mirrors host PromptContentPart): text or base64 image. */
 export type WireContentPart = {
     type: 'text';

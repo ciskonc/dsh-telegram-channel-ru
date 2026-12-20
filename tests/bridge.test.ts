@@ -8,6 +8,7 @@ import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TelegramBridge, checkWorkspaceDir, validateWorkspacePathSyntax } from '../src/bridge.ts'
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from '../src/client.ts'
 import { LAST_CB, MSG } from '../src/commands.ts'
+import { spoilerBlock } from '../src/render.ts'
 
 // The catalog falls back to the on-disk DSH store, so every test must point
 // DSH_HOME at an empty directory — otherwise the developer's real sessions leak
@@ -3428,22 +3429,10 @@ test('H4: an approval reaches only bound chats, even with /notify off (no off fi
 })
 
 test('spoilerBlock 内部统一转义 title，且只转义一次', () => {
-  const sent: SentMessage[] = []
-  const ctx = {
-    logger: { info() {}, warn() {}, error() {} },
-    agents: { list: () => [], roots: () => [], get: () => undefined },
-    on() { return () => {} },
-  }
-  const bridge = new TelegramBridge(ctx as any, {
-    token: 't',
-    allowedUserIds: [1],
-    allowAllUsers: false,
-    client: fakeClient(sent),
-    sleep: async () => {},
-  })
-  const spoiler = (bridge as unknown as {
-    spoilerBlock: (title: string, body: string) => string
-  }).spoilerBlock('we<ird>&"tool', 'body text')
+  // spoilerBlock 真身在 render.ts（B6 修复点）；Track R 阶段 2 中 bridge 的
+  // 委托方法已随 onSessionEvent 迁出而删除（无调用点），故此处直接锁定转义
+  // 行为，断言与 B6 时期完全一致。
+  const spoiler = spoilerBlock('we<ird>&"tool', 'body text')
   // title 应被转义一次：< > & " → 实体；不得出现双重转义（&amp;lt; 等）。
   assert.ok(spoiler.includes('we&lt;ird&gt;&amp;&quot;tool'), `title 应转义一次：${spoiler}`)
   assert.ok(!spoiler.includes('&amp;lt;'), '不得双重转义 <')

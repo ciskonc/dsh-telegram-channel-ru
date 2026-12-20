@@ -5,7 +5,7 @@ import { posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
-import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session/types'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { isAuthorized } from './auth.js'
 import type { TelegramUserEntry } from './config.js'
 import { DEFAULT_PUSH_MODE, type PushMode } from './config.js'
@@ -31,7 +31,6 @@ import {
   type WorkspaceRegistryHost,
 } from './host-api.js'
 import { boundedSet, CACHE_LIMIT } from './bounded.js'
-import { contentToText, reasoningToText } from './content.js'
 import {
   isPersonFresh,
   loadBindingsFile,
@@ -43,7 +42,7 @@ import {
   type KnownPerson,
   type StoreLog,
 } from './bindings-store.js'
-import { DeliveryLayer, redactToken, spoilerBlock as spoilerBlockHtml } from './render.js'
+import { DeliveryLayer, redactToken } from './render.js'
 import { PollLoopRunner } from './polling.js'
 import { ActivityCardBoard } from './activity-card.js'
 import { MediaHandler, isImageDocument } from './media.js'
@@ -65,6 +64,7 @@ import {
   BACK_SESS_CB,
 } from './pickers.js'
 import { HistoryPages, HIST_CB, HIST_TOOLS_CB } from './history-page.js'
+import { EventMirror } from './event-mirror.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -137,9 +137,7 @@ export interface BotIdentity {
 // PickerState 接口已迁至 pickers.ts（Track R 阶段 2）；bridge 经 PickersBoard.get
 // 读取快照（类型由 PickersBoard 推断，无需显式导入）。
 
-interface SessionLike {
-  id: ReturnType<typeof SessionId>
-}
+// SessionLike 已迁至 event-mirror.ts（MirroredSession，Track R 阶段 2）。
 
 /** ── Stability & interactivity additions: local types (host seam shapes mirrored structurally) ── */
 
@@ -230,20 +228,7 @@ function translateCompactResult(result: { kind: string; text?: string } | undefi
 
 // HIST_CB / HIST_TOOLS_CB 已迁至 history-page.ts（Track R 阶段 2），经 import 使用。
 
-/**
- * Tools whose only job is to run / steer / list subagents. Their calls are the
- * parent's private bookkeeping about child agents: the phone asked for the
- * conversation, not for "subagent started / finished / message delivered"
- * reports, so these calls are never mirrored into Telegram. Everything else
- * (including `job_*` background jobs and `workflow`) keeps its spoiler.
- */
-const SUBAGENT_TOOLS: ReadonlySet<string> = new Set([
-  'subagent',
-  'subagent_fork',
-  'send_message',
-  'list_agents',
-  'interrupt_agent',
-])
+// SUBAGENT_TOOLS 已迁至 event-mirror.ts（Track R 阶段 2：子代理 bookkeeping 不上手机）。
 
 /** Cap for the learned subagent-session ids; a session list, not a log. */
 const SUBAGENT_CACHE_LIMIT = 500
@@ -366,18 +351,18 @@ export class TelegramBridge {
   private readonly completionNotices = new Map<string, Set<ReturnType<typeof setTimeout>>>()
   /** 活动卡编排（Track R 阶段 2）：activityCards Map 所有权与三模式发送编排已迁至 ActivityCardBoard。 */
   private readonly activity: ActivityCardBoard
-  /** Sampled `assistant/chunk` shapes, for diagnosing the host's stream format. */
-  private readonly chunkShapes = new Set<string>()
+  // chunkShapes 已迁至 EventMirror（Track R 阶段 2：事件镜像内部状态）。
   /** How progress and the final answer reach the chat. */
   private readonly pushMode: PushMode
   /** Turn counters per session, used to tell "finished" from "kept working". */
   private readonly turnCounters = new Map<string, { ends: number; starts: number }>()
   /** Idle window before a finished session is announced. */
   private readonly completionNoticeDelayMs: number
-  /** sessionId → накопленные рассуждения текущего шага (уходят спойлером). */
-  private readonly reasoningBuffers = new Map<string, string>()
+  // reasoningBuffers 已迁至 EventMirror（Track R 阶段 2：推理缓冲内部状态）。
   /** 历史页（Track R 阶段 2）：historyCursors 所有权、M6 token 与历史页发送已迁至 HistoryPages。 */
   private readonly history: HistoryPages
+  /** 事件镜像（Track R 阶段 2）：onSessionEvent 归一化与生命周期/工具/推理镜像已迁至 EventMirror；turnCounters/busySessions/lastTodos 显式注入。 */
+  private readonly eventMirror: EventMirror
   // pendingModels 已迁至 PickersBoard（Track R 阶段 2）。
   private polling = false
   /** M1: flipped by stop(); entries guarded by this stop side effects and disk writes. */
@@ -404,10 +389,7 @@ export class TelegramBridge {
   private readonly pendingAsks = new Map<string, TgPendingAsk>()
   private readonly pendingApprovalsTG = new Map<string, TgPendingApproval>()
   private disposeApprovalHook: (() => void) | undefined
-  /** sessionId → thinking indicator state (one notice per reasoning phase) */
-  private readonly thinkingSessions = new Map<string, boolean>()
-  /** callId → tool name (tool/result failure notices) */
-  private readonly callNames = new Map<string, string>()
+  // thinkingSessions / callNames 已迁至 EventMirror（Track R 阶段 2：事件镜像内部状态）。
   /** sessionId → latest todo snapshot (/mission) */
   private readonly lastTodos = new Map<string, Array<{ content?: string; status?: string }>>()
   /** sessionId → in-flight manual compaction (dedup /compact) */
@@ -504,6 +486,34 @@ export class TelegramBridge {
       redact: (value) => this.redact(value),
       warn: (message) => { this.ctx.logger.warn(message) },
     })
+    // 事件镜像收敛（Track R 阶段 2）：onSessionEvent 归一化与生命周期/工具/推理
+    // 镜像迁入 EventMirror；reasoningBuffers/thinkingSessions/callNames/chunkShapes
+    // 状态随迁；turnCounters/busySessions/lastTodos 以 bridge 拥有的引用显式注入；
+    // 通知触发（scheduleCompletionNotice/turnNoticeKeyboard）经回调注入（阶段 3
+    // notice-actions 范围）。行为不变。
+    this.eventMirror = new EventMirror({
+      pushMode: this.pushMode,
+      activity: this.activity,
+      turnCounters: this.turnCounters,
+      busySessions: this.busySessions,
+      lastTodos: this.lastTodos,
+      isStopped: () => this.stopped,
+      isSubagentSession: (sessionId, session) => this.isSubagentSessionId(sessionId, session),
+      targetsFor: (sessionId) => [...this.bindings.values()].filter((b) => b.sessionId === sessionId),
+      lifecycleTargetsFor: (sessionId) => this.lifecycleTargets(sessionId),
+      startTypingHeartbeat: (chatId) => this.startTypingHeartbeat(chatId),
+      stopTypingHeartbeat: (chatId) => this.stopTypingHeartbeat(chatId),
+      showReasoning: (chatId) => this.showReasoning(chatId),
+      notificationMode: (chatId) => this.notificationMode(chatId),
+      scheduleCompletionNotice: (sessionId, chatId, label, startsAtSchedule) => this.scheduleCompletionNotice(sessionId, chatId, label, startsAtSchedule),
+      turnNoticeKeyboard: (sessionId, kind, chatId) => this.turnNoticeKeyboard(sessionId, kind, chatId),
+      sessionLabelFor: (sessionId) => this.sessionLabelFor(sessionId),
+      catalogHasSession: (sessionId) => Boolean(this.lastCatalog?.sessionsById.has(sessionId)),
+      prefetchCatalog: () => this.prefetchCatalog(),
+      enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
+      deliver: (chatId, markdown) => this.deliver(chatId, markdown),
+      sendHtml: (chatId, html) => this.sendHtml(chatId, html),
+    })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
     // currentOffset 交接语义、H2 毒丸与 B2 stopped/超时行为由这些回调原样保留。
@@ -536,7 +546,7 @@ export class TelegramBridge {
     this.stopPromise = undefined
     this.disposeSessionListener?.()
     this.disposeSessionListener = this.ctx.on('session/event', (session, event) => {
-      void this.onSessionEvent(session, event).catch((err) => {
+      void this.eventMirror.handle(session, event).catch((err) => {
         this.ctx.logger.error(this.redact(err))
       })
     })
@@ -684,8 +694,8 @@ export class TelegramBridge {
     // H4: the nonce table dies with the bridge — buttons from a previous
     // instance resolve to nothing and are answered with PICKER_STALE.
     this.noticeActions.clear()
-    this.thinkingSessions.clear()
-    this.callNames.clear()
+    // thinkingSessions / callNames 清理委托 EventMirror（Track R 阶段 2）。
+    this.eventMirror.clearEventMirrors()
     this.lastTodos.clear()
     for (const controller of this.compactAborts.values()) controller.abort()
     this.compactAborts.clear()
@@ -1919,237 +1929,9 @@ export class TelegramBridge {
     return this.pollRunner.run(this.pollAbort?.signal)
   }
 
-  private async onSessionEvent(session: SessionLike, event: SessionEvent): Promise<void> {
-    if (this.stopped) return
-    const id = String(session.id)
-    // Count turns before anything can await: the events interleave across
-    // awaits, so "did another turn start since this one ended" has to be
-    // decided on counters, not on arrival order.
-    const counter = this.turnCounters.get(id) ?? { ends: 0, starts: 0 }
-    this.turnCounters.set(id, counter)
-    // Snapshot how many turns had started when this event arrived. A later
-    // turn/start means the session kept working, so no "completed" notice.
-    const startsAtEntry = counter.starts
-    if (event.type === 'turn/start') counter.starts += 1
-    if (event.type === 'turn/end') counter.ends += 1
-    // A subagent's session is the parent's private machinery: its turns, tool
-    // calls and lifecycle are never mirrored into any chat. Nothing is bound to
-    // it either, so this is also what keeps `lifecycleTargets` from broadcasting
-    // "subagent finished" to every chat that follows all sessions.
-    if (this.isSubagentSessionId(id, session)) return
-    const targets = [...this.bindings.values()].filter((b) => b.sessionId === id)
-    const lifecycle = this.lifecycleTargets(id)
-    // Content (assistant text, tool progress) stays bound-only; lifecycle goes wider.
-    if (targets.length === 0 && !(lifecycle.length > 0 && event.type === 'turn/end')) return
-
-    if (event.type === 'turn/start') {
-      // Typing heartbeat — one sendChatAction expires in ~5s, so refresh it
-      // for the whole turn instead of only at start.
-      this.busySessions.add(id)
-      for (const b of targets) {
-        // `stream` mode has no card; it sends per-process messages instead.
-        if (this.pushMode !== 'stream') this.activity.startActivity(b.chatId, '⏳ 思考中…')
-        this.startTypingHeartbeat(b.chatId)
-      }
-      return
-    }
-
-    if (event.type === 'turn/end') {
-      await this.flushReasoning(id)
-      this.busySessions.delete(id)
-      this.thinkingSessions.delete(id)
-      for (const b of targets) this.stopTypingHeartbeat(b.chatId)
-      if (!this.lastCatalog?.sessionsById.has(id)) this.prefetchCatalog()
-      const label = await this.sessionLabelFor(id)
-      // Abnormal endings (API failure / abort / crash-recovery) must be
-      // visible on the phone — previously they ended in silence.
-      const reason = event.data?.reason as { kind?: string; error?: { message?: string; code?: string }; reason?: { kind?: string } } | undefined
-      const kind = reason?.kind
-      const lifecycleSet = new Set(lifecycle)
-      for (const chatId of lifecycleSet) {
-        // Card modes finish here: drop the silent progress card and send the
-        // accumulated answer as one notifying message (Markdown rendered).
-        if (this.pushMode !== 'stream') {
-          const card = this.activity.get(chatId)
-          if (card !== undefined) {
-            const finalText = card.stream
-            await this.activity.disposeCard(chatId)
-            if (finalText.trim().length > 0) await this.deliver(chatId, finalText)
-          }
-        }
-        const mode = this.notificationMode(chatId)
-        if (mode === 'off') continue
-        if (kind === 'error') {
-          this.enqueueNotice(chatId, `${this.describeTurnError(reason?.error)}\n会话：${label}`, this.turnNoticeKeyboard(id, 'error', chatId))
-        } else if (kind === 'completed') {
-          if (mode === 'all') this.scheduleCompletionNotice(id, chatId, label, startsAtEntry)
-        } else if (kind === 'max-tokens') {
-          this.enqueueNotice(chatId, `⚠️ 已达到输出 Token 上限 —— 本轮已结束\n会话：${label}`, this.turnNoticeKeyboard(id, 'max-tokens', chatId))
-        } else if (kind === 'blocked') {
-          this.enqueueNotice(chatId, `⛔ 本轮被宿主阻止（会话已归档或工作已停止）\n会话：${label}`)
-        } else if (kind === 'aborted') {
-          const manual = reason?.reason?.kind === 'user'
-          if (mode === 'all') this.enqueueNotice(chatId, manual ? `⏹ 本轮已手动停止 — ${label}` : `⏹ 本轮已中断 — ${label}`)
-        } else if (kind === 'interrupted') {
-          this.enqueueNotice(chatId, `⚠️ 会话意外中断：异常终止（崩溃后恢复），本轮标记为中断\n会话：${label}`)
-        }
-      }
-      return
-    }
-
-    if (event.type === 'step/end') {
-      await this.flushReasoning(id)
-      return
-    }
-    if (event.type === 'tool/call') {
-      // Progress summary; ask_user is owned by the provider hook (avoids duplicates).
-      const name = event.data?.name ?? 'tool'
-      if (name === 'ask_user_question') return
-      boundedSet(this.thinkingSessions, id, false, CACHE_LIMIT)
-      if (event.data?.callId !== undefined) {
-        boundedSet(this.callNames, String(event.data.callId), String(name), CACHE_LIMIT)
-      }
-      // Subagent bookkeeping (spawn / steer / list / stop) stays off the phone:
-      // the owner asked not to be told about subagent status, and the spoiler
-      // would dump the whole subagent prompt into the chat. Recorded above so a
-      // later error notice can still name the tool, then dropped here.
-      if (SUBAGENT_TOOLS.has(String(name))) return
-      const rawArgs = typeof event.data?.arguments === 'string'
-        ? event.data.arguments
-        : JSON.stringify(event.data?.arguments ?? {}, null, 2)
-      const callId = event.data?.callId !== undefined ? String(event.data.callId) : undefined
-      const detail = rawArgs?.trim() ? rawArgs : '（无参数）'
-      for (const b of targets) {
-        if (this.pushMode === 'stream') {
-          // Per-process mode: every tool call is its own message.
-          await this.sendHtml(b.chatId, this.spoilerBlock(`🛠 ${String(name)}`, detail))
-        } else if (this.pushMode === 'edit') {
-          // One line first; the result fills in the summary when it arrives.
-          await this.activity.addActivityBlock(b.chatId, this.spoilerBlock(`🛠 ${String(name)}`, detail), callId, detail)
-          this.activity.activityFor(b.chatId).toolCount += 1
-        } else {
-          // result mode: the card stays a single silent status line.
-          const card = this.activity.get(b.chatId)
-          if (card !== undefined) card.toolCount += 1
-        }
-      }
-      return
-    }
-
-    if (event.type === 'assistant/message') {
-      const content = event.data.message.content
-      const text = contentToText(content)
-      boundedSet(this.thinkingSessions, id, false, CACHE_LIMIT)
-      // Reasoning rides on the finalized message (see `reasoningToText`); a
-      // streamed prefix in the buffer is the fallback, never both at once.
-      const streamed = this.reasoningBuffers.get(id)
-      this.reasoningBuffers.delete(id)
-      const reasoning = reasoningToText(content).trim() || (streamed ?? '').trim()
-      if (reasoning.length > 0) {
-        for (const b of targets) {
-          if (!this.showReasoning(b.chatId)) continue
-          if (this.pushMode === 'stream') {
-            await this.sendHtml(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
-          } else if (this.pushMode === 'edit') {
-            await this.activity.addActivityBlock(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
-            this.activity.activityFor(b.chatId).reasoningCount += 1
-          } else {
-            const card = this.activity.get(b.chatId)
-            if (card !== undefined) card.reasoningCount += 1
-          }
-        }
-      }
-      if (!text) return
-      if (this.pushMode === 'stream') {
-        // Per-process mode: the answer is its own notifying message, right away.
-        await Promise.all(targets.map((b) => this.deliver(b.chatId, text)))
-        return
-      }
-      // Card modes: the text rides on the silent card (typewriter in `edit`) and
-      // is delivered as a notifying message once the turn ends (see turn/end).
-      for (const b of targets) {
-        const card = this.activity.get(b.chatId)
-        if (card === undefined) continue
-        card.stream = text
-        if (this.pushMode === 'edit') this.activity.scheduleActivity(b.chatId)
-      }
-      return
-    }
-
-    // `assistant/chunk` and `todo/write` exist at runtime but are missing from the
-    // narrowed SessionEvent union of @deepseek-ai/dsh-session, so widen once.
-    if ((event.type as string) === 'assistant/chunk') {
-      // Thinking indicator: once per reasoning phase, status only (no content).
-      const chunk = (event as unknown as {
-        data?: { chunk?: { type?: string; block?: { type?: string }; text?: unknown } }
-      }).data?.chunk
-      const ctype = String(chunk?.type ?? '')
-      const btype = String(chunk?.block?.type ?? '')
-      const isReasoning = ctype.includes('reasoning') || btype.includes('reasoning') || btype.includes('think')
-      const delta = typeof chunk?.text === 'string' ? chunk.text : ''
-      // Sample the chunk shapes once so the exact ctype/btype can be read off
-      // a real host instead of guessed.
-      if (delta.length > 0 && this.chunkShapes.size < 16) {
-        const shape = `${ctype}/${btype}`
-        if (!this.chunkShapes.has(shape)) {
-          this.chunkShapes.add(shape)
-          debugLog(`assistant/chunk shape: ctype="${ctype}" btype="${btype}" len=${delta.length}`)
-        }
-      }
-      if (isReasoning) {
-        if (delta.length > 0) {
-          this.reasoningBuffers.set(id, (this.reasoningBuffers.get(id) ?? '') + delta)
-        }
-        if (this.thinkingSessions.get(id) !== true) {
-          boundedSet(this.thinkingSessions, id, true, CACHE_LIMIT)
-          for (const b of targets) this.activity.setActivityStatus(b.chatId, '⏳ 思考中…')
-        }
-        return
-      }
-      // Text deltas grow the card like a typewriter — only in `edit` mode;
-      // `result` keeps the card silent until the final answer, `stream` has none.
-      if (delta.length > 0 && this.pushMode === 'edit') {
-        for (const b of targets) {
-          const card = this.activity.get(b.chatId)
-          if (card === undefined) continue
-          card.stream += delta
-          this.activity.scheduleActivity(b.chatId)
-        }
-      }
-      return
-    }
-
-    if (event.type === 'tool/result') {
-      const data = event.data as { error?: { name?: string; code?: string }; message?: { tool_use_id?: string; callId?: string } }
-      const callKey = String(data?.message?.tool_use_id ?? data?.message?.callId ?? '')
-      const name = this.callNames.get(callKey) ?? 'tool'
-      // Subagent bookkeeping stays off the phone, like the call itself.
-      if (SUBAGENT_TOOLS.has(name)) return
-      if (data?.error) {
-        const outcome = `错误：${String(data.error.name ?? 'Error')}${data.error.code ? `/${String(data.error.code)}` : ''}`
-        for (const b of targets) this.activity.updateActivityTool(b.chatId, callKey, `${name} —— 错误`, outcome)
-      } else {
-        // One line is enough: the folded detail keeps the arguments.
-        for (const b of targets) this.activity.updateActivityTool(b.chatId, callKey, `${name} → 完成`, '完成')
-      }
-      return
-    }
-
-    if ((event.type as string) === 'todo/write') {
-      const todoData = (event as unknown as {
-        data?: { todos?: Array<{ content?: string; status?: string }> }
-      }).data
-      const todos: Array<{ content?: string; status?: string }> = Array.isArray(todoData?.todos) ? todoData.todos : []
-      boundedSet(this.lastTodos, id, todos, CACHE_LIMIT)
-      if (todos.length === 0) return
-      const done = todos.filter((t) => t?.status === 'completed').length
-      const current = todos.find((t) => t?.status === 'in_progress') ?? todos.find((t) => t?.status === 'pending')
-      const cur = current ? String(current.content ?? '').slice(0, 50) : ''
-      for (const b of targets)
-        this.activity.setActivityStatus(b.chatId, `⏳ 进度 ${done}/${todos.length}${cur ? `：${cur}` : ''}`)
-      return
-    }
-  }
+  // onSessionEvent（事件归一化与生命周期/工具/推理镜像）已迁至 event-mirror.ts
+  // 的 EventMirror.handle（Track R 阶段 2）；bridge 经 this.eventMirror 调用，
+  // turnCounters/busySessions/lastTodos 显式注入，通知触发经回调注入。
 
   // ── /rich: per-chat rendering mode (persisted) ──
   //
@@ -3136,29 +2918,7 @@ export class TelegramBridge {
     return this.notifyPrefs.get(String(chatId)) ?? 'all'
   }
 
-  /** Human explanation for a failed turn, with a hint for the usual causes. */
-  private describeTurnError(error?: { message?: string; code?: string }): string {
-    const raw = String(error?.message ?? '').replace(/\s+/g, ' ').trim()
-    const code = String(error?.code ?? '').trim()
-    const probe = `${code} ${raw}`.toLowerCase()
-    let hint = ''
-    if (/quota|credit|balance|insufficient|402|payment|token.?limit/.test(probe)) {
-      hint = '看起来是 Token 或供应商额度用完了'
-    } else if (/429|rate.?limit|too many requests|overload/.test(probe)) {
-      hint = '看起来是触发了请求频率限制 —— 请稍后再试'
-    } else if (/404|model.?not.?found|no such model|model.*(unavailable|not available|disabled)/.test(probe)) {
-      hint = '看起来是模型不可用 —— 请用 /model 更换'
-    } else if (/context|too long|maximum.*token|overflow/.test(probe)) {
-      hint = '看起来是上下文已满 —— 可用 /compact 压缩'
-    } else if (/timeout|timed out|econnreset|econnrefused|network|fetch failed|dns/.test(probe)) {
-      hint = '看起来是网络异常或供应商不可达'
-    } else if (/401|403|unauthor|forbidden|api.?key|credential/.test(probe)) {
-      hint = '看起来是密钥或供应商访问权限未被接受'
-    }
-    const tail = [code ? `代码：${code}` : '', hint ? `看起来：${hint}` : ''].filter(Boolean).join(' · ')
-    const head = raw || code || '未说明原因'
-    return `⚠️ 会话失败：${head}${tail ? `\n${tail}` : ''}`
-  }
+  // describeTurnError 已迁至 event-mirror.ts（Track R 阶段 2：仅 onSessionEvent 使用）。
 
   // ruCount（俄语复数文案辅助）已迁至 pickers.ts（Track R 阶段 2）。
 
@@ -3175,30 +2935,15 @@ export class TelegramBridge {
     await this.delivery.sendHtml(chatId, html, keyboard)
   }
 
-  /** Collapsible block: Telegram shows it as "expandable quote", hidden by default.（实现已迁至 render.ts，B6 统一转义保留。） */
-  private spoilerBlock(title: string, body: string, limit = 3000): string {
-    return spoilerBlockHtml(title, body, limit)
-  }
+  // spoilerBlock 方法已删除：实现一直在 render.ts，onSessionEvent/flushReasoning/
+  // renderHistoryPage 迁出后 bridge 不再有调用点，各拆分模块直接 import render.ts。
 
   /** Whether this chat wants the model's reasoning as a spoiler (default: yes). */
   private showReasoning(chatId: number): boolean {
     return this.reasoningPrefs.get(String(chatId)) !== false
   }
 
-  /** Flush streamed reasoning of one session as a spoiler block (fallback path). */
-  private async flushReasoning(sessionId: string): Promise<void> {
-    const buffered = this.reasoningBuffers.get(sessionId)
-    this.reasoningBuffers.delete(sessionId)
-    if (!buffered || buffered.trim().length === 0) return
-    const targets = [...this.bindings.values()].filter((b) => b.sessionId === sessionId)
-    for (const b of targets) {
-      if (!this.showReasoning(b.chatId)) continue
-      const html = this.spoilerBlock(MSG.REASONING_TITLE, buffered.trim())
-      if (this.pushMode === 'stream') await this.sendHtml(b.chatId, html)
-      else if (this.pushMode === 'edit') await this.activity.addActivityBlock(b.chatId, html)
-      // result mode does not surface reasoning during the turn.
-    }
-  }
+  // flushReasoning（推理缓冲兜底刷新）已迁至 EventMirror（Track R 阶段 2）。
 
   /** `/reasoning [on|off]` — remember whether reasoning is mirrored into this chat. */
   private async handleReasoningCommand(chatId: number, arg: string | undefined): Promise<void> {

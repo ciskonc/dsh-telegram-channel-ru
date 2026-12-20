@@ -4,6 +4,8 @@ import { type PushMode } from './config.js';
 import { type KnownPerson } from './bindings-store.js';
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js';
 export type { KnownPerson } from './bindings-store.js';
+export { CACHE_LIMIT } from './bounded.js';
+export { MAX_TEXT_FILE_BYTES, MAX_MEDIA_BYTES, MEDIA_GROUP_LIMIT } from './media.js';
 import { type TelegramClientLike, type TelegramUpdate } from './client.js';
 export interface TelegramBridgeOptions {
     token: string;
@@ -39,22 +41,8 @@ export interface BotIdentity {
     username?: string;
     name?: string;
 }
-/** Cap on a document we inline into a prompt (a phone should not paste a book). */
-export declare const MAX_TEXT_FILE_BYTES: number;
-/** Cap on image media (photos / image documents) — mirrors the client download cap. */
-export declare const MAX_MEDIA_BYTES: number;
 /** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
 export declare const ASK_REMINDER_MS: number;
-/**
- * B6：会话/聊天级内存缓存的统一上限（titleCache、chatLookupFailed、
- * historyCursors、pendingModels、thinkingSessions、callNames、lastTodos、
- * lastPromptBySession 等）。正常负载远小于此值；超限按插入序淘汰最旧。
- * 淘汰只影响未被正常清理的陈旧条目（重读即恢复），不改变正常语义。
- * 导出供测试直接引用，避免测试硬编码阈值。
- */
-export declare const CACHE_LIMIT = 500;
-/** B6：相册累积（mediaGroups）兜底上限；正常流程 timer 触发即清。 */
-export declare const MEDIA_GROUP_LIMIT = 100;
 export declare class TelegramBridge {
     private readonly ctx;
     private readonly token;
@@ -76,9 +64,8 @@ export declare class TelegramBridge {
     /** chatId → показывать вызовы инструментов в /history (по умолчанию да; persisted). */
     private readonly historyToolPrefs;
     private readonly bindings;
+    /** 选择器（Track R 阶段 2）：pickers/pendingModels/titleCache 所有权与选择器发送已迁至 PickersBoard。 */
     private readonly pickers;
-    /** Session names fetched from host projections, keyed by id and updatedAt. */
-    private readonly titleCache;
     /** chatId → ждём путь нового проекта следующим сообщением. */
     private readonly pendingProject;
     /** chatId → какие события присылать: всё, только ошибки или ничего. */
@@ -119,22 +106,18 @@ export declare class TelegramBridge {
      * floods the chat; the announcement waits until the session stays idle.
      */
     private readonly completionNotices;
-    /** The live card per chat: one message the agent's work updates in place. */
-    private readonly activityCards;
-    /** Sampled `assistant/chunk` shapes, for diagnosing the host's stream format. */
-    private readonly chunkShapes;
+    /** 活动卡编排（Track R 阶段 2）：activityCards Map 所有权与三模式发送编排已迁至 ActivityCardBoard。 */
+    private readonly activity;
     /** How progress and the final answer reach the chat. */
     private readonly pushMode;
     /** Turn counters per session, used to tell "finished" from "kept working". */
     private readonly turnCounters;
     /** Idle window before a finished session is announced. */
     private readonly completionNoticeDelayMs;
-    /** sessionId → накопленные рассуждения текущего шага (уходят спойлером). */
-    private readonly reasoningBuffers;
-    /** chatId → курсор для листания истории (beforeSeq) и признак «есть ещё». */
-    private readonly historyCursors;
-    /** chatId → model awaiting reasoning-effort pick (kept outside picker so list refreshes won't drop it). */
-    private readonly pendingModels;
+    /** 历史页（Track R 阶段 2）：historyCursors 所有权、M6 token 与历史页发送已迁至 HistoryPages。 */
+    private readonly history;
+    /** 事件镜像（Track R 阶段 2）：onSessionEvent 归一化与生命周期/工具/推理镜像已迁至 EventMirror；turnCounters/busySessions/lastTodos 显式注入。 */
+    private readonly eventMirror;
     private polling;
     /** M1: flipped by stop(); entries guarded by this stop side effects and disk writes. */
     private stopped;
@@ -158,18 +141,14 @@ export declare class TelegramBridge {
     private readonly pendingAsks;
     private readonly pendingApprovalsTG;
     private disposeApprovalHook;
-    /** sessionId → thinking indicator state (one notice per reasoning phase) */
-    private readonly thinkingSessions;
-    /** callId → tool name (tool/result failure notices) */
-    private readonly callNames;
     /** sessionId → latest todo snapshot (/mission) */
     private readonly lastTodos;
     /** sessionId → in-flight manual compaction (dedup /compact) */
     private readonly compacting;
     /** sessionId → compaction abort controller (cancelled on bridge stop) */
     private readonly compactAborts;
-    /** Album accumulation: chatId:media_group_id → parts buffered into one prompt. */
-    private readonly mediaGroups;
+    /** 媒体处理（Track R 阶段 2）：mediaGroups 状态与下载/投递逻辑已迁至 MediaHandler。 */
+    private readonly media;
     /** sessionId → last text prompt sent from Telegram (for /retry and the 🔁 button). */
     private readonly lastPromptBySession;
     constructor(ctx: Context, options: TelegramBridgeOptions);
@@ -251,13 +230,6 @@ export declare class TelegramBridge {
      * （不绑定、不归档、不翻页、不写状态），只告诉用户列表已过期。
      */
     private answerStale;
-    /**
-     * M6：所有 picker 快照写入的唯一入口——每次写入生成新 token，旧按钮全部
-     * 按过期处理。返回写入的快照（生成按钮时用它的 token）。
-     */
-    private setPicker;
-    /** M6：保留内容、刷新 token——模型切换成功后旧 mdl:/eff: 按钮全部失效。 */
-    private invalidatePicker;
     private resolveCatalog;
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;
@@ -321,29 +293,8 @@ export declare class TelegramBridge {
      * does not own the session.
      */
     private boundChatsFor;
-    private sendWorkspacePicker;
-    /**
-     * Button caption for one session: `N. <name> <state>`. The name is the Web
-     * session title (the catalog falls back to `workspace · date`), so the phone
-     * list reads like the desktop sidebar instead of bare numbers.
-     * ▶ = the session is live in memory, ▷ = parked (resumed on attach).
-     */
-    private sessionButtonText;
-    /**
-     * Fill in real session names for the rows the picker is about to show.
-     * `sessions.list` leaves cold sessions without a projection block, so ask the
-     * host per session (cached by updatedAt) — that is what makes a button read
-     * like the Web sidebar instead of "workspace · date".
-     */
-    private ensureSessionNames;
-    private sendSessionPicker;
-    /** Archived sessions of one workspace, each with a restore button. */
-    private sendArchivedInWorkspace;
     private bindSession;
     private sendLastTurn;
-    private sendModelPicker;
-    private sendEffortPicker;
-    private applyModel;
     private liveAgents;
     private findLiveAgent;
     /** Resume cold sessions when needed; never dispose the returned handle. */
@@ -362,38 +313,7 @@ export declare class TelegramBridge {
     private deliverPrompt;
     /** /retry: re-send the last text prompt of this chat's session. */
     private retryLastPrompt;
-    /**
-     * Extract wire prompt parts from a media message.
-     * Returns undefined when the message carries no media at all; returns [] for
-     * an unsupported media type (the user was already notified); otherwise the
-     * caption text part (when present) followed by the image part.
-     */
-    private isImageDocument;
-    private isTextDocument;
-    /**
-     * Download a text document and deliver it as prompt text (with the caption).
-     * Binary documents are refused with an explicit notice — they would arrive as
-     * mojibake, and there is no attachment seam for arbitrary files.
-     */
-    private handleTextDocument;
-    private collectMediaParts;
-    /** Download one TG file and encode it as a canonical-base64 wire image part. */
-    private downloadImagePart;
-    /**
-     * Album photos arrive as separate updates sharing a media_group_id — debounce
-     * them into ONE prompt so an album does not spawn N sequential turns.
-     */
-    private accumulateMediaGroup;
-    /**
-     * Dispatch an image-bearing message to the bound session through the host
-     * prompt RPC — the exact channel the Web composer uses. The host checks
-     * whether the current model accepts image input, admits the bytes into the
-     * durable attachment store, then queues the message on the agent (mode
-     * 'queue' — same semantics as the text path's agent.followup).
-     */
-    private sendImageFollowup;
     private pollLoop;
-    private onSessionEvent;
     private handleRichCommand;
     private deliver;
     private deliverHtml;
@@ -454,8 +374,6 @@ export declare class TelegramBridge {
     private handleHistoryCommand;
     /** `/history tools [on|off]` — помнить, показывать ли вызовы инструментов. */
     private handleHistoryToolsCommand;
-    /** /find <text>: search session titles and folders, then bind with a button. */
-    private handleFindCommand;
     /** /new: create a session in the bound session's workspace and attach to it. */
     private newSessionHere;
     /**
@@ -477,87 +395,14 @@ export declare class TelegramBridge {
     /** /notify: what this chat receives, and about which sessions. */
     private handleNotifyCommand;
     private notificationMode;
-    /** Human explanation for a failed turn, with a hint for the usual causes. */
-    private describeTurnError;
-    /** «1 сессия / 2 сессии / 5 сессий» */
-    private ruCount;
     /** Send pre-built HTML; if Telegram rejects the markup, fall back to plain. */
-    /** The card of a chat, created on demand. */
-    private activityFor;
-    /**
-     * Start a fresh card for a new turn. The previous card stays in the chat as
-     * history — one card per turn keeps the thread readable and stops the body
-     * from growing past Telegram's 4096-character limit.
-     */
-    private startActivity;
-    /** Render the card body: `result` keeps a bare status line, `edit` shows everything. */
-    private renderActivityBody;
-    /**
-     * Write the card to Telegram, throttled to roughly one edit per second —
-     * that is the practical limit for editing a single message. The newest state
-     * wins: a burst of events coalesces into one write.
-     */
-    private scheduleActivity;
-    /**
-     * Send or edit the card. A failed edit (the message was deleted, or Telegram
-     * rejected it) falls back to a fresh card so the work is never lost.
-     */
-    private flushActivity;
-    /** Replace the status line of the card. */
-    private setActivityStatus;
-    /**
-     * Append a collapsible block (reasoning, tool call) to the card. The oldest
-     * blocks are dropped when the card would grow too long.
-     */
-    private addActivityBlock;
-    /**
-     * Update the summary line of a tool call once its result arrives: one line
-     * that says what happened, with the arguments kept in the folded detail.
-     */
-    private updateActivityTool;
-    /** Drop a chat's card (the chat is gone, or the plugin is stopping). */
-    private clearActivity;
-    /** End-of-turn cleanup: forget the card and delete its silent Telegram message. */
-    private disposeCard;
     private sendHtml;
-    /** Collapsible block: Telegram shows it as "expandable quote", hidden by default.（实现已迁至 render.ts，B6 统一转义保留。） */
-    private spoilerBlock;
     /** Whether this chat wants the model's reasoning as a spoiler (default: yes). */
     private showReasoning;
-    /** Flush streamed reasoning of one session as a spoiler block (fallback path). */
-    private flushReasoning;
     /** `/reasoning [on|off]` — remember whether reasoning is mirrored into this chat. */
     private handleReasoningCommand;
-    /** List archived sessions with one-tap restore. */
-    private sendArchivedPicker;
     /** Restore one session from the archive (host registry, DSH 0.2). */
     private unarchiveSessionById;
-    /**
-     * One page of real session history: user/assistant messages, the model's
-     * reasoning (spoiler) and — when the chat wants them — tool calls as spoilers.
-     *
-     * The whole trick is the cursor. `page({throughSeq: -1})` is NOT "latest" on
-     * DSH 0.2: the host computes `end = min(throughSeq + 1, …) = 0` and returns an
-     * empty page. That is the "Нет истории" bug — 0.12.x asked for `-1` and every
-     * session answered "Сообщений в сессии пока нет". A page needs the Session's
-     * log cursor, which comes from `sessionQuery.observeSession()` — the same
-     * non-activating read `page()` itself does. Only when that service is out of
-     * reach do we fall back to the `follow()` snapshot frame, because `follow()`
-     * promotes a cold session into a live Agent.
-     */
-    private fetchHistoryPage;
-    /**
-     * Session log cursor without activating the Agent (`page()` needs it).
-     * `observeSession(id, {projectionMode: 'none'})` is the same read the host's
-     * own `page()` performs, so it has no side effects on the session.
-     */
-    private sessionLogCursor;
-    /** Turn raw page records into Telegram blocks (reasoning and tool calls per prefs). */
-    private renderHistoryPage;
-    /** Send a history page to the chat: paging plus a tool-calls on/off toggle. */
-    private sendHistoryPage;
-    /** Controls under a history page: "earlier" (when known) + tool-calls toggle. */
-    private historyKeyboard;
     /** Whether this chat wants tool calls in /history (default: yes). */
     private showHistoryTools;
     /** 持久化状态视图：把 bridge 各字段聚合为 bindings-store 的容器（offset 用回调显式交接）。 */
