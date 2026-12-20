@@ -129,7 +129,8 @@ export declare class TelegramBridge {
     private readonly delivery;
     /** 提问镜像（Track R 阶段 3）：pendingAsks 所有权、双路径竞速与 H4 广播收敛已迁至 QuestionsBoard。 */
     private readonly questions;
-    private readonly pendingApprovalsTG;
+    /** 审批镜像（Track R 阶段 3）：pendingApprovalsTG 所有权与双路径竞速已迁至 ApprovalsBoard。 */
+    private readonly approvals;
     private disposeApprovalHook;
     /** sessionId → latest todo snapshot (/mission) */
     private readonly lastTodos;
@@ -298,10 +299,6 @@ export declare class TelegramBridge {
     private startTypingHeartbeat;
     private stopTypingHeartbeat;
     private stopAllHeartbeats;
-    private onApprovalRequest;
-    private handleTgApproval;
-    private clearApprovalKeyboard;
-    private handleApprovalCallback;
     private stopBound;
     private sendMission;
     /** /history [beforeSeq] | /history tools on|off: история сессии и её настройки. */

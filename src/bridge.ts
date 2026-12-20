@@ -64,7 +64,8 @@ import {
 import { HistoryPages, HIST_CB, HIST_TOOLS_CB } from './history-page.js'
 import { EventMirror } from './event-mirror.js'
 import { NoticeActions } from './notice-actions.js'
-import { QuestionsBoard, type TgAnswerHandle } from './questions.js'
+import { QuestionsBoard } from './questions.js'
+import { ApprovalsBoard } from './approvals.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -144,12 +145,7 @@ export interface BotIdentity {
 // QuestionItem 已迁至 host-api.ts（QuestionItem）；TgAnswerHandle / TgPendingAsk
 // 已迁至 questions.ts（Track R 阶段 3），TgAnswerHandle 经 import 使用（approval 共用）。
 
-/** chatId → pending approval request mirrored to Telegram. */
-interface TgPendingApproval {
-  toolName: string
-  ask: TgAnswerHandle
-  messageId?: number
-}
+// TgPendingApproval 已迁至 approvals.ts（Track R 阶段 3）。
 
 // UserQuestionRequest / ApprovalRequest / ProjectionRegistryHost / CommandsRuntimeHost
 // 已迁至 host-api.ts（Track R 阶段 1：宿主缝隙类型集中），bridge 改为 import 使用。
@@ -339,7 +335,8 @@ export class TelegramBridge {
   private readonly delivery: DeliveryLayer
   /** 提问镜像（Track R 阶段 3）：pendingAsks 所有权、双路径竞速与 H4 广播收敛已迁至 QuestionsBoard。 */
   private readonly questions: QuestionsBoard
-  private readonly pendingApprovalsTG = new Map<string, TgPendingApproval>()
+  /** 审批镜像（Track R 阶段 3）：pendingApprovalsTG 所有权与双路径竞速已迁至 ApprovalsBoard。 */
+  private readonly approvals: ApprovalsBoard
   private disposeApprovalHook: (() => void) | undefined
   // thinkingSessions / callNames 已迁至 EventMirror（Track R 阶段 2：事件镜像内部状态）。
   /** sessionId → latest todo snapshot (/mission) */
@@ -494,6 +491,16 @@ export class TelegramBridge {
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
     })
+    // 审批镜像收敛（Track R 阶段 3）：工具审批镜像、双路径竞速与 pendingApprovalsTG
+    // 所有权迁入 ApprovalsBoard；bindings 以 bridge 拥有的引用注入（targets 计算）。
+    // 行为不变（abort 监听器生命周期的修复在后续单独 commit）。
+    this.approvals = new ApprovalsBoard({
+      client: this.client,
+      bindings: this.bindings,
+      enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
+      warn: (message) => { this.ctx.logger.warn(message) },
+      redact: (value) => this.redact(value),
+    })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
     // currentOffset 交接语义、H2 毒丸与 B2 stopped/超时行为由这些回调原样保留。
@@ -547,7 +554,7 @@ export class TelegramBridge {
     this.disposeApprovalHook?.()
     this.disposeApprovalHook = (this.ctx as unknown as {
       on: (event: string, handler: (req: ApprovalRequest, next: () => Promise<string>) => Promise<string>) => () => void
-    }).on('approval/request', (req, next) => this.onApprovalRequest(req, next))
+    }).on('approval/request', (req, next) => this.approvals.handleRequest(req, next))
     void this.client.setMyCommands([
       { command: 'start', description: '欢迎与使用说明' },
       { command: 'sessions', description: '按工作区列出会话并绑定' },
@@ -668,7 +675,7 @@ export class TelegramBridge {
     this.busySessions.clear()
     this.delivery.clearNotices()
     this.questions.clear()
-    this.pendingApprovalsTG.clear()
+    this.approvals.clear()
     // H4 nonce 表清理已并入 this.notice.clearNotices()（Track R 阶段 3）。
     // thinkingSessions / callNames 清理委托 EventMirror（Track R 阶段 2）。
     this.eventMirror.clearEventMirrors()
@@ -994,13 +1001,8 @@ export class TelegramBridge {
       case 'cancel': {
         // /cancel closes the TG-side answer/approval channel; the UI side stays open.
         let cancelled = false
-        const approval = this.pendingApprovalsTG.get(String(chatId))
-        if (approval) {
-          this.pendingApprovalsTG.delete(String(chatId))
-          this.clearApprovalKeyboard(chatId, approval)
-          cancelled = true
-        }
-        // 提问通道关闭委托 QuestionsBoard（Track R 阶段 3）。
+        // 审批/提问通道关闭分别委托 ApprovalsBoard / QuestionsBoard（Track R 阶段 3）。
+        if (this.approvals.cancelForChat(chatId)) cancelled = true
         if (this.questions.cancelForChat(chatId)) cancelled = true
         if (cancelled)
           await this.enqueueNotice(chatId, 'Telegram 上的提问/确认已关闭（Web 端的问题仍可查看）')
@@ -1013,12 +1015,8 @@ export class TelegramBridge {
         return
       case 'plain': {
         // A pending approval/ask on TG consumes the message as an answer.
-        const approval = this.pendingApprovalsTG.get(String(chatId))
-        if (approval) {
-          await this.handleTgApproval(chatId, approval, parsed.text)
-          return
-        }
-        // 待答提问消费文本委托 QuestionsBoard（Track R 阶段 3）。
+        // 审批/提问消费文本分别委托 ApprovalsBoard / QuestionsBoard（Track R 阶段 3）。
+        if (await this.approvals.consumeText(chatId, parsed.text)) return
         if (await this.questions.consumeText(chatId, parsed.text)) return
         await this.followupBound(chatId, parsed.text)
         return
@@ -1060,7 +1058,8 @@ export class TelegramBridge {
       return
     }
     if (data.startsWith(APPROVAL_CB)) {
-      await this.handleApprovalCallback(chatId, cq.id, data)
+      // 审批回调处理委托 ApprovalsBoard（Track R 阶段 3）。
+      await this.approvals.handleCallback(chatId, cq.id, data)
       return
     }
     // H4: opaque nonce action buttons. Resolve the nonce through the table;
@@ -1966,132 +1965,9 @@ export class TelegramBridge {
   // handleAskCustomText/handleTgAnswer 与 pendingAsks Map）已迁至 questions.ts 的
   // QuestionsBoard（Track R 阶段 3）；bridge 经 this.questions 调用，行为不变。
 
-  // ── approval: TG answering via dual-path race on the request waterfall ──
-
-  private async onApprovalRequest(
-    req: ApprovalRequest,
-    next: () => Promise<string>,
-  ): Promise<string> {
-    const sessionId = req?.agent?.id !== undefined ? String(req.agent.id) : undefined
-    const targets = sessionId !== undefined
-      ? [...this.bindings.values()].filter((b) => b.sessionId === sessionId).map((b) => String(b.chatId))
-      : []
-    let resolveFn: (v: unknown) => void = () => {}
-    let rejectFn: (err: Error) => void = () => {}
-    const promise = new Promise<unknown>((resolve, reject) => {
-      resolveFn = resolve
-      rejectFn = reject
-    })
-    const ask: TgAnswerHandle = { resolve: resolveFn, reject: rejectFn, answered: false }
-    const onAbort = (): void => {
-      for (const [chatId, p] of this.pendingApprovalsTG) {
-        if (p.ask !== ask) continue
-        this.pendingApprovalsTG.delete(chatId)
-        this.clearApprovalKeyboard(Number(chatId), p)
-      }
-      rejectFn(new Error('approval withdrawn'))
-    }
-    if (req?.signal?.aborted) {
-      rejectFn(new Error('approval withdrawn'))
-      return next()
-    }
-    req?.signal?.addEventListener('abort', onAbort, { once: true })
-    if (targets.length > 0) {
-      const toolName = String(req?.toolName ?? 'tool')
-      const reason = req?.reason ? String(req.reason).slice(0, 200) : ''
-      for (const chatId of targets) {
-        let messageId: number | undefined
-        try {
-          const message = await this.client.sendMessage(
-            Number(chatId),
-            `🔐 ${MSG.APPROVAL_HEADER}: ${toolName}${reason ? `\n(${reason})` : ''}\n${MSG.APPROVAL_TIP}`,
-            undefined,
-            {
-              inline_keyboard: [[
-                { text: MSG.APPROVAL_ALLOW_BUTTON, callback_data: `${APPROVAL_CB}1` },
-                { text: MSG.APPROVAL_DENY_BUTTON, callback_data: `${APPROVAL_CB}0` },
-              ]],
-            },
-          )
-          messageId = message?.message_id
-        } catch (err) {
-          this.ctx.logger.warn(`dsh-telegram-channel: approval prompt failed: ${this.redact(err)}`)
-        }
-        this.pendingApprovalsTG.set(chatId, { toolName, ask, messageId })
-      }
-    }
-    // No bound TG chat: promise never settles — the UI remains the only answer path.
-    const gui = next()
-    void gui.then(() => {
-      for (const [chatId, p] of [...this.pendingApprovalsTG]) {
-        if (p.ask !== ask) continue
-        this.pendingApprovalsTG.delete(chatId)
-        this.clearApprovalKeyboard(Number(chatId), p)
-        if (!p.ask.answered) {
-          p.ask.reject(new Error('superseded-by-gui'))
-          this.enqueueNotice(Number(chatId), '该权限请求已在 Web 中处理')
-        }
-      }
-    }, () => {
-      for (const [chatId, p] of [...this.pendingApprovalsTG]) {
-        if (p.ask !== ask) continue
-        this.pendingApprovalsTG.delete(chatId)
-        this.clearApprovalKeyboard(Number(chatId), p)
-      }
-    })
-    return Promise.race([promise, gui]) as Promise<string>
-  }
-
-  private async handleTgApproval(chatId: number, approval: TgPendingApproval, text: string): Promise<void> {
-    const cleaned = text.trim().replace(/^\[+/, '').replace(/\]+$/, '').toUpperCase()
-    if (cleaned === 'A' || cleaned === 'B') {
-      approval.ask.answered = true
-      for (const [cid, p] of this.pendingApprovalsTG) {
-        if (p.ask === approval.ask) this.pendingApprovalsTG.delete(cid)
-      }
-      this.clearApprovalKeyboard(chatId, approval)
-      if (cleaned === 'A') {
-        approval.ask.resolve('allowed-once')
-        await this.enqueueNotice(chatId, MSG.APPROVAL_ALLOWED(approval.toolName))
-      } else {
-        approval.ask.resolve('rejected')
-        await this.enqueueNotice(chatId, MSG.APPROVAL_REJECTED)
-      }
-      return
-    }
-    await this.enqueueNotice(chatId, MSG.APPROVAL_TIP)
-  }
-
-  private clearApprovalKeyboard(chatId: number, pending: TgPendingApproval): void {
-    const edit = this.client.editMessageReplyMarkup
-    if (pending.messageId === undefined || !edit) return
-    void edit.call(this.client, chatId, pending.messageId, null).catch(() => {})
-  }
-
-  private async handleApprovalCallback(chatId: number, callbackId: string, data: string): Promise<void> {
-    const pending = this.pendingApprovalsTG.get(String(chatId))
-    if (!pending || pending.ask.answered) {
-      await this.client.answerCallbackQuery(callbackId, MSG.APPROVAL_CLOSED)
-      return
-    }
-    const allow = data.slice(APPROVAL_CB.length) === '1'
-    pending.ask.answered = true
-    for (const [cid, p] of [...this.pendingApprovalsTG]) {
-      if (p.ask !== pending.ask) continue
-      this.pendingApprovalsTG.delete(cid)
-      if (cid !== String(chatId)) this.clearApprovalKeyboard(Number(cid), p)
-    }
-    this.clearApprovalKeyboard(chatId, pending)
-    if (allow) {
-      pending.ask.resolve('allowed-once')
-      await this.client.answerCallbackQuery(callbackId, '✅ 已允许')
-      await this.enqueueNotice(chatId, MSG.APPROVAL_ALLOWED(pending.toolName))
-    } else {
-      pending.ask.resolve('rejected')
-      await this.client.answerCallbackQuery(callbackId, '⛔ 已拒绝')
-      await this.enqueueNotice(chatId, MSG.APPROVAL_REJECTED)
-    }
-  }
+  // approval 镜像（onApprovalRequest/handleTgApproval/clearApprovalKeyboard/
+  // handleApprovalCallback 与 pendingApprovalsTG Map）已迁至 approvals.ts 的
+  // ApprovalsBoard（Track R 阶段 3）；bridge 经 this.approvals 调用，行为不变。
 
   // ── /stop /mission /new commands ──
 
