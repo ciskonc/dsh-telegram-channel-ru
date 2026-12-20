@@ -75,6 +75,11 @@ export interface TelegramBridgeOptions {
   completionNoticeDelayMs?: number
   /** `getUpdates` offset carried over from the previous bridge instance. */
   offset?: number
+  /**
+   * Upper bound (ms) on how long stop() waits for the polling loop before
+   * giving up and continuing the shutdown. A test seam — not a Config field.
+   */
+  stopTimeoutMs?: number
 }
 
 /** One person the bot has seen in an update (kept for the Web settings page). */
@@ -222,6 +227,9 @@ const TEXT_FILE_MIME_EXACT: readonly string[] = [
 ]
 /** Cap on a document we inline into a prompt (a phone should not paste a book). */
 export const MAX_TEXT_FILE_BYTES = 128 * 1024
+
+/** Cap on image media (photos / image documents) — mirrors the client download cap. */
+export const MAX_MEDIA_BYTES = 20 * 1024 * 1024
 
 /** Album debounce window: TG emits each photo of an album as its own update. */
 const MEDIA_GROUP_WINDOW_MS = 1200
@@ -490,6 +498,12 @@ export class TelegramBridge {
   /** chatId → model awaiting reasoning-effort pick (kept outside picker so list refreshes won't drop it). */
   private readonly pendingModels = new Map<string, ModelOption>()
   private polling = false
+  /** M1: flipped by stop(); entries guarded by this stop side effects and disk writes. */
+  private stopped = false
+  /** Memoized stop sequence — repeated or concurrent stop() calls share it. */
+  private stopPromise: Promise<void> | undefined
+  /** Bounded wait for the poll loop in stop(); a test seam, not a Config field. */
+  private readonly stopTimeoutMs: number
   private offset: number | undefined
   private pollPromise: Promise<void> | undefined
   private pollAbort: AbortController | undefined
@@ -541,6 +555,8 @@ export class TelegramBridge {
     this.renderingMode = options.rendering === 'rich' ? 'rich' : 'html'
     this.completionNoticeDelayMs = options.completionNoticeDelayMs ?? COMPLETION_NOTICE_DELAY_MS
     this.pushMode = options.pushMode ?? DEFAULT_PUSH_MODE
+    // Bounded stop wait (M1/M2); a test seam, not a Config field.
+    this.stopTimeoutMs = options.stopTimeoutMs ?? 5000
   }
 
   /** Effective rendering mode for a chat: per-chat override, else the global mode. */
@@ -549,6 +565,9 @@ export class TelegramBridge {
   }
 
   start(): void {
+    // A (re)start is a fresh lifecycle: clear the stopped flag and the memoized stop.
+    this.stopped = false
+    this.stopPromise = undefined
     this.disposeSessionListener?.()
     this.disposeSessionListener = this.ctx.on('session/event', (session, event) => {
       void this.onSessionEvent(session, event).catch((err) => {
@@ -634,14 +653,53 @@ export class TelegramBridge {
     }
   }
 
+  /**
+   * Idempotent and concurrency-safe: repeated or parallel calls share one stop
+   * sequence. See runStop() for the M1/M2 ordering.
+   */
   async stop(): Promise<void> {
+    this.stopPromise ??= this.runStop()
+    return this.stopPromise
+  }
+
+  /**
+   * M1 ordering — first flip the stopped flag and abort the poll, then wait for
+   * the poll loop with a bound, and only then clear in-memory state. That way an
+   * in-flight processUpdate resuming after stop() is blocked at its saveBindings()
+   * entry guard instead of writing a half-cleared state over the persisted file.
+   * M2 — the wait is bounded, so a wedged getUpdates can never pin shutdown.
+   */
+  private async runStop(): Promise<void> {
+    // ① Stop polling and mark stopped: later saveBindings() calls and event
+    //    callbacks are blocked at their entry guards.
     this.polling = false
+    this.stopped = true
     this.pollAbort?.abort()
     this.pollAbort = undefined
+    // ② Bounded wait for the poll loop; warn and continue if it stays wedged.
+    if (this.pollPromise !== undefined) {
+      const pending = this.pollPromise
+      this.pollPromise = undefined
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+      const outcome = await Promise.race([
+        pending.catch(() => {}),
+        new Promise<'timeout'>((resolve) => {
+          timeoutHandle = setTimeout(() => resolve('timeout'), this.stopTimeoutMs)
+        }),
+      ])
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
+      if (outcome === 'timeout') {
+        this.ctx.logger.warn(
+          'dsh-telegram-channel: stop() timed out waiting for the polling loop; continuing shutdown',
+        )
+      }
+    }
+    // ③ Now clear in-memory state. The offset field is intentionally kept so
+    //    currentOffset stays readable for the successor bridge.
     this.disposeSessionListener?.()
     this.disposeSessionListener = undefined
-    for (const pending of this.completionNotices.values()) {
-      for (const timer of pending) clearTimeout(timer)
+    for (const pendingNotices of this.completionNotices.values()) {
+      for (const timer of pendingNotices) clearTimeout(timer)
     }
     this.completionNotices.clear()
     this.disposeQuestionHook?.()
@@ -668,10 +726,6 @@ export class TelegramBridge {
     this.mediaGroups.clear()
     this.disposeApprovalHook?.()
     this.disposeApprovalHook = undefined
-    if (this.pollPromise) {
-      await this.pollPromise.catch(() => {})
-      this.pollPromise = undefined
-    }
   }
 
   /** Last confirmed `getUpdates` offset — carried into the next bridge instance. */
@@ -836,6 +890,7 @@ export class TelegramBridge {
   }
 
   async processUpdate(update: TelegramUpdate): Promise<void> {
+    if (this.stopped) return
     if (update.callback_query) {
       await this.handleCallback(update)
       return
@@ -1020,6 +1075,7 @@ export class TelegramBridge {
   }
 
   private async handleCallback(update: TelegramUpdate): Promise<void> {
+    if (this.stopped) return
     const cq = update.callback_query!
     const userId = cq.from.id
     const chatId = cq.message?.chat.id
@@ -2115,6 +2171,12 @@ export class TelegramBridge {
     try {
       const file = await this.client.getFile(doc.file_id)
       if (!file.file_path) throw new Error('Telegram 未返回文件路径')
+      // M2: pre-check the size getFile reports — do not even start the download
+      // for an oversized document (the message-level check above can be stale).
+      if (file.file_size !== undefined && file.file_size > MAX_TEXT_FILE_BYTES) {
+        await this.enqueueNotice(chatId, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
+        return
+      }
       const bytes = await this.client.downloadFile(file.file_path)
       if (bytes.length > MAX_TEXT_FILE_BYTES) {
         await this.enqueueNotice(chatId, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
@@ -2166,10 +2228,28 @@ export class TelegramBridge {
     try {
       const file = await this.client.getFile(fileId)
       if (!file.file_path) throw new Error('Telegram 未返回文件路径')
+      // M2: pre-check the size getFile reports — an oversized image is refused
+      // before the download even starts.
+      if (file.file_size !== undefined && file.file_size > MAX_MEDIA_BYTES) {
+        await this.enqueueNotice(
+          chatId,
+          MSG.IMAGE_FAILED(`图片超过 ${Math.floor(MAX_MEDIA_BYTES / 1024 / 1024)}MB 上限`),
+        )
+        return undefined
+      }
       const bytes = await this.client.downloadFile(file.file_path)
       // Buffer base64 is canonical (standard alphabet, no whitespace) — the host
       // attachment admission rejects non-canonical forms outright.
       const data = Buffer.from(bytes).toString('base64')
+      // M2 secondary cap: the base64 wire form must stay within the media budget
+      // (~27MB for a 20MB source) even when the declared file_size was lying.
+      if (data.length > Math.ceil(MAX_MEDIA_BYTES / 3) * 4 + 4) {
+        await this.enqueueNotice(
+          chatId,
+          MSG.IMAGE_FAILED(`图片编码后超过 ${Math.floor(MAX_MEDIA_BYTES / 1024 / 1024)}MB 上限`),
+        )
+        return undefined
+      }
       return { type: 'image', mediaType, data, ...(name === undefined ? {} : { name }) }
     } catch (err) {
       await this.enqueueNotice(chatId, MSG.IMAGE_FAILED(this.redact(err)))
@@ -2340,6 +2420,7 @@ export class TelegramBridge {
   }
 
   private async onSessionEvent(session: SessionLike, event: SessionEvent): Promise<void> {
+    if (this.stopped) return
     const id = String(session.id)
     // Count turns before anything can await: the events interleave across
     // awaits, so "did another turn start since this one ended" has to be
@@ -4218,6 +4299,7 @@ export class TelegramBridge {
   }
 
   private saveBindings(): void {
+    if (this.stopped) return
     try {
       const obj = {
         bindings: Object.fromEntries(this.bindings),

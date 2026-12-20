@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
@@ -2683,4 +2683,275 @@ test('H5: bindings and knownChats with a non-positive chat id are ignored on loa
     else process.env.DSH_TELEGRAM_BINDINGS_FILE = prev
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// ── M1 / M2 (Track B2)：stop 有界等待、stopped 守卫、下载预检与二次上限 ──
+
+const b2Settle = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+function b2Context(logs?: string[]) {
+  return {
+    logger: {
+      info() {},
+      warn: (message: string) => logs?.push(message),
+      error() {},
+    },
+    agents: { list: () => [], roots: () => [], get: () => undefined },
+    on() { return () => {} },
+  }
+}
+
+test('stop() resolves within stopTimeoutMs when the poll loop is wedged', { timeout: 5000 }, async () => {
+  const logs: string[] = []
+  const sent: SentMessage[] = []
+  const bridge = new TelegramBridge(b2Context(logs) as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent, {
+      // 永不 resolve 且忽略 abort：模拟被钉死的长轮询。修复前 stop() 会无限等待。
+      getUpdates: () => new Promise<TelegramUpdate[]>(() => {}),
+    }),
+    sleep: async () => {},
+    stopTimeoutMs: 60,
+  })
+  startTestBridge(bridge) // stub 掉 load/save，只验证 stop 的有界性
+  const started = Date.now()
+  await bridge.stop()
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 2000, `stop() should give up within the bounded window, took ${elapsed}ms`)
+  assert.ok(
+    logs.some((line) => /timed out/i.test(line)),
+    'expected a warn log when the bounded stop wait expires',
+  )
+})
+
+test('in-flight processUpdate does not truncate the bindings file when stop races it', { timeout: 8000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tg-b2-inflight-'))
+  const file = join(dir, 'bindings.json')
+  writeFileSync(file, JSON.stringify({
+    bindings: { 10: { chatId: 10, sessionId: 's-1', label: 'live' } },
+    renderPrefs: {}, reasoningPrefs: {}, historyTools: {},
+    notifyPrefs: {}, notifyScope: {}, knownChats: [], people: {}, offset: 100,
+  }))
+  const prev = process.env.DSH_TELEGRAM_BINDINGS_FILE
+  process.env.DSH_TELEGRAM_BINDINGS_FILE = file
+  try {
+    const sent: SentMessage[] = []
+    let releaseFile: (() => void) | undefined
+    const fileGate = new Promise<void>((resolve) => { releaseFile = resolve })
+    let getFileCalls = 0
+    let pollCalls = 0
+    const bridge = new TelegramBridge(b2Context() as any, {
+      token: 't',
+      allowedUserIds: [1],
+      allowAllUsers: false,
+      client: fakeClient(sent, {
+        getUpdates: async () => {
+          pollCalls += 1
+          if (pollCalls > 1) return new Promise<TelegramUpdate[]>(() => {}) // 防御：不再投递更新
+          return [{
+            update_id: 1,
+            message: {
+              message_id: 1,
+              date: 0,
+              chat: { id: 10, type: 'private' },
+              from: { id: 1 },
+              photo: [{ file_id: 'ph1', file_unique_id: 'u1', width: 100, height: 100 }],
+            },
+          }]
+        },
+        getFile: async (fileId: string) => {
+          getFileCalls += 1
+          await fileGate // 让 processUpdate 停在下载中途，形成 in-flight
+          return { file_id: fileId, file_unique_id: fileId, file_path: `photos/${fileId}` }
+        },
+      }),
+      sleep: async () => {},
+      stopTimeoutMs: 80,
+    })
+    bridge.start() // 真实 load/save：loadBindings 读入上面的文件，pollLoop 启动
+    // 等 processUpdate 进入 in-flight（getFile 被调用、停在 fileGate）
+    const deadline = Date.now() + 3000
+    while (getFileCalls === 0 && Date.now() < deadline) await b2Settle(10)
+    assert.ok(getFileCalls > 0, 'processUpdate should be in-flight at getFile')
+    // stop 与 in-flight processUpdate 并发：有界等待后继续；saveBindings 被 stopped 拦截
+    await bridge.stop()
+    const afterStop = JSON.parse(readFileSync(file, 'utf8')) as { bindings?: Record<string, unknown> }
+    assert.ok(afterStop.bindings?.['10'], 'the binding must survive the stop race (file not truncated)')
+    // 释放 in-flight 下载：processUpdate 恢复，但其后续 saveBindings 不得再写盘
+    releaseFile?.()
+    await b2Settle(150)
+    const afterResume = JSON.parse(readFileSync(file, 'utf8')) as { bindings?: Record<string, unknown> }
+    assert.ok(afterResume.bindings?.['10'], 'the binding must survive even after the in-flight update resumes')
+  } finally {
+    if (prev === undefined) delete process.env.DSH_TELEGRAM_BINDINGS_FILE
+    else process.env.DSH_TELEGRAM_BINDINGS_FILE = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('saveBindings is a no-op after stop()', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tg-b2-nosave-'))
+  const file = join(dir, 'bindings.json')
+  const v1 = JSON.stringify({ bindings: {}, knownChats: [], people: {} })
+  writeFileSync(file, v1)
+  const prev = process.env.DSH_TELEGRAM_BINDINGS_FILE
+  process.env.DSH_TELEGRAM_BINDINGS_FILE = file
+  try {
+    const bridge = new TelegramBridge(b2Context() as any, {
+      token: 't',
+      allowedUserIds: [1],
+      allowAllUsers: false,
+      client: fakeClient([]),
+      sleep: async () => {},
+    })
+    const state = bridge as unknown as {
+      loadBindings: () => void
+      saveBindings: () => void
+      people: Map<number, { id: number; name?: string; at: number }>
+    }
+    state.loadBindings()
+    await bridge.stop()
+    // stop 之后修改内存再尝试写盘：守卫必须拦截，文件保持原样
+    state.people.set(7, { id: 7, name: 'ghost', at: Date.now() })
+    state.saveBindings()
+    assert.equal(readFileSync(file, 'utf8'), v1, 'saveBindings must not write after stop()')
+  } finally {
+    if (prev === undefined) delete process.env.DSH_TELEGRAM_BINDINGS_FILE
+    else process.env.DSH_TELEGRAM_BINDINGS_FILE = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('currentOffset survives stop()', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tg-b2-offset-'))
+  const file = join(dir, 'bindings.json')
+  writeFileSync(file, JSON.stringify({ bindings: {}, offset: 100 }))
+  const prev = process.env.DSH_TELEGRAM_BINDINGS_FILE
+  process.env.DSH_TELEGRAM_BINDINGS_FILE = file
+  try {
+    const bridge = new TelegramBridge(b2Context() as any, {
+      token: 't',
+      allowedUserIds: [1],
+      allowAllUsers: false,
+      client: fakeClient([]),
+      sleep: async () => {},
+    })
+    const state = bridge as unknown as { loadBindings: () => void }
+    state.loadBindings()
+    assert.equal(bridge.currentOffset, 100)
+    await bridge.stop()
+    // M1：stop 清内存状态但必须保留 offset 字段，currentOffset 仍可读
+    assert.equal(bridge.currentOffset, 100, 'currentOffset must remain readable after stop()')
+  } finally {
+    if (prev === undefined) delete process.env.DSH_TELEGRAM_BINDINGS_FILE
+    else process.env.DSH_TELEGRAM_BINDINGS_FILE = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('an oversized image is refused before downloadFile', async () => {
+  const sent: SentMessage[] = []
+  let downloadCalled = false
+  const bridge = new TelegramBridge(b2Context() as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent, {
+      getFile: async (fileId: string) => ({
+        file_id: fileId,
+        file_unique_id: fileId,
+        file_path: `photos/${fileId}`,
+        file_size: 21 * 1024 * 1024, // 21MB > MAX_MEDIA_BYTES (20MB)
+      }),
+      downloadFile: async () => {
+        downloadCalled = true
+        return new Uint8Array([1])
+      },
+    }),
+    sleep: async () => {},
+  })
+  await bridge.processUpdate({
+    update_id: 1,
+    message: {
+      message_id: 1,
+      date: 0,
+      chat: { id: 10, type: 'private' },
+      from: { id: 1 },
+      photo: [{ file_id: 'ph1', file_unique_id: 'u1', width: 100, height: 100 }],
+    },
+  })
+  assert.equal(downloadCalled, false, 'an oversized image must not be downloaded')
+  assert.ok(sent.some((m) => /发送图片失败/.test(m.text)), 'expected an image failure notice')
+})
+
+test('an oversized text document is refused before downloadFile', async () => {
+  const sent: SentMessage[] = []
+  let downloadCalled = false
+  const bridge = new TelegramBridge(b2Context() as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent, {
+      getFile: async (fileId: string) => ({
+        file_id: fileId,
+        file_unique_id: fileId,
+        file_path: `documents/${fileId}`,
+        file_size: 200 * 1024, // 200KB > MAX_TEXT_FILE_BYTES (128KB)
+      }),
+      downloadFile: async () => {
+        downloadCalled = true
+        return new Uint8Array([1])
+      },
+    }),
+    sleep: async () => {},
+  })
+  const state = bridge as unknown as { bindings: Map<string, { sessionId: string }> }
+  state.bindings.set('10', { chatId: 10, sessionId: 's-1', label: 'live' } as never)
+  await bridge.processUpdate({
+    update_id: 2,
+    message: {
+      message_id: 2,
+      date: 0,
+      chat: { id: 10, type: 'private' },
+      from: { id: 1 },
+      document: { file_id: 'doc1', file_unique_id: 'u2', mime_type: 'text/plain', file_name: 'big.txt' },
+    },
+  })
+  assert.equal(downloadCalled, false, 'an oversized text document must not be downloaded')
+  assert.ok(sent.some((m) => /文件过大/.test(m.text)), 'expected a too-large notice')
+})
+
+test('an image whose base64 exceeds the secondary cap is refused', { timeout: 10000 }, async () => {
+  const sent: SentMessage[] = []
+  // getFile 报一个限内的大小（预检放行），但实际下载返回超限字节：
+  // 验证 base64 之后的二次上限这道独立防线，不依赖 client 层拦截。
+  const oversized = new Uint8Array(21 * 1024 * 1024) // 21MB → base64 约 28MB，超过二次上限
+  const bridge = new TelegramBridge(b2Context() as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent, {
+      getFile: async (fileId: string) => ({
+        file_id: fileId,
+        file_unique_id: fileId,
+        file_path: `photos/${fileId}`,
+        file_size: 1024, // 限内，预检放行
+      }),
+      downloadFile: async () => oversized,
+    }),
+    sleep: async () => {},
+  })
+  await bridge.processUpdate({
+    update_id: 3,
+    message: {
+      message_id: 3,
+      date: 0,
+      chat: { id: 10, type: 'private' },
+      from: { id: 1 },
+      photo: [{ file_id: 'ph-big', file_unique_id: 'u3', width: 100, height: 100 }],
+    },
+  })
+  assert.ok(sent.some((m) => /发送图片失败/.test(m.text)), 'expected an image failure notice for the oversized base64')
 })

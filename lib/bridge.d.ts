@@ -24,6 +24,11 @@ export interface TelegramBridgeOptions {
     completionNoticeDelayMs?: number;
     /** `getUpdates` offset carried over from the previous bridge instance. */
     offset?: number;
+    /**
+     * Upper bound (ms) on how long stop() waits for the polling loop before
+     * giving up and continuing the shutdown. A test seam — not a Config field.
+     */
+    stopTimeoutMs?: number;
 }
 /** One person the bot has seen in an update (kept for the Web settings page). */
 export interface KnownPerson {
@@ -41,6 +46,8 @@ export interface BotIdentity {
 }
 /** Cap on a document we inline into a prompt (a phone should not paste a book). */
 export declare const MAX_TEXT_FILE_BYTES: number;
+/** Cap on image media (photos / image documents) — mirrors the client download cap. */
+export declare const MAX_MEDIA_BYTES: number;
 /** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
 export declare const ASK_REMINDER_MS: number;
 export declare class TelegramBridge {
@@ -118,6 +125,12 @@ export declare class TelegramBridge {
     /** chatId → model awaiting reasoning-effort pick (kept outside picker so list refreshes won't drop it). */
     private readonly pendingModels;
     private polling;
+    /** M1: flipped by stop(); entries guarded by this stop side effects and disk writes. */
+    private stopped;
+    /** Memoized stop sequence — repeated or concurrent stop() calls share it. */
+    private stopPromise;
+    /** Bounded wait for the poll loop in stop(); a test seam, not a Config field. */
+    private readonly stopTimeoutMs;
     private offset;
     private pollPromise;
     private pollAbort;
@@ -150,7 +163,19 @@ export declare class TelegramBridge {
     /** Effective rendering mode for a chat: per-chat override, else the global mode. */
     private modeFor;
     start(): void;
+    /**
+     * Idempotent and concurrency-safe: repeated or parallel calls share one stop
+     * sequence. See runStop() for the M1/M2 ordering.
+     */
     stop(): Promise<void>;
+    /**
+     * M1 ordering — first flip the stopped flag and abort the poll, then wait for
+     * the poll loop with a bound, and only then clear in-memory state. That way an
+     * in-flight processUpdate resuming after stop() is blocked at its saveBindings()
+     * entry guard instead of writing a half-cleared state over the persisted file.
+     * M2 — the wait is bounded, so a wedged getUpdates can never pin shutdown.
+     */
+    private runStop;
     /** Last confirmed `getUpdates` offset — carried into the next bridge instance. */
     get currentOffset(): number | undefined;
     /** Whether the long-poll loop is running (the Web settings page shows this). */

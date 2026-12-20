@@ -92,6 +92,14 @@ export interface TelegramClientOptions {
   fetch?: typeof fetch
   baseUrl?: string
   pollingTimeoutSec?: number
+  /** Per-attempt deadline for regular Bot API calls (default 30s). */
+  requestTimeoutMs?: number
+  /** Deadline for a single file download attempt (default 120s). */
+  fileTimeoutMs?: number
+  /** Hard cap on bytes a single downloadFile may accumulate (default 20 MiB). */
+  maxDownloadBytes?: number
+  /** How many downloadFile calls may run at once (default 2). */
+  maxDownloadConcurrency?: number
 }
 
 /**
@@ -173,6 +181,13 @@ export class TelegramClient implements TelegramClientLike {
   private readonly fetchImpl: typeof fetch
   private readonly baseUrl: string
   private readonly pollingTimeoutSec: number
+  private readonly requestTimeoutMs: number
+  private readonly fileTimeoutMs: number
+  private readonly maxDownloadBytes: number
+  private readonly maxDownloadConcurrency: number
+  /** downloadFile semaphore: currently running downloads + FIFO waiter queue. */
+  private downloadActive = 0
+  private readonly downloadWaiters: Array<() => void> = []
 
   constructor(token: string, options: TelegramClientOptions = {}) {
     if (!token) {
@@ -182,6 +197,10 @@ export class TelegramClient implements TelegramClientLike {
     this.fetchImpl = options.fetch ?? createDefaultFetch()
     this.baseUrl = options.baseUrl ?? 'https://api.telegram.org'
     this.pollingTimeoutSec = options.pollingTimeoutSec ?? 30
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000
+    this.fileTimeoutMs = options.fileTimeoutMs ?? 120_000
+    this.maxDownloadBytes = options.maxDownloadBytes ?? 20 * 1024 * 1024
+    this.maxDownloadConcurrency = Math.max(1, options.maxDownloadConcurrency ?? 2)
   }
 
   private redact(message: string): string {
@@ -190,8 +209,19 @@ export class TelegramClient implements TelegramClientLike {
 
   private async call<T>(method: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     const url = `${this.baseUrl}/bot${this.token}/${method}`
+    // A long poll holds the request open for `pollingTimeoutSec`; give it a grace
+    // margin so a healthy poll is never cut short, while a wedged connection
+    // still times out instead of pinning the bridge forever. Every other method
+    // gets the plain per-request deadline.
+    const deadlineMs = method === 'getUpdates'
+      ? (this.pollingTimeoutSec + 15) * 1000
+      : this.requestTimeoutMs
     let lastError: unknown
     for (let attempt = 1; attempt <= 2; attempt += 1) {
+      // Each attempt gets a FRESH deadline: a retry must not inherit the
+      // previous attempt's (already spent) timeout.
+      const attemptController = new AbortController()
+      const timer = setTimeout(() => attemptController.abort(), deadlineMs)
       try {
         const init: RequestInit = {
           method: 'POST',
@@ -200,9 +230,12 @@ export class TelegramClient implements TelegramClientLike {
         if (body !== undefined) {
           init.body = JSON.stringify(body)
         }
-        // A long poll holds the request open for `pollingTimeoutSec`; without the
-        // signal a config reload (or shutdown) would wait for it to return.
-        if (signal !== undefined) init.signal = signal
+        // Merge the per-attempt deadline with the caller's signal: a shutdown or
+        // config reload aborts the request immediately; only the deadline fires
+        // on its own when Telegram goes quiet.
+        init.signal = signal === undefined
+          ? attemptController.signal
+          : AbortSignal.any([attemptController.signal, signal])
         const response = await this.fetchImpl(url, init)
         const json = (await response.json()) as { ok: boolean; result: T; description?: string }
         if (!json.ok) {
@@ -215,10 +248,13 @@ export class TelegramClient implements TelegramClientLike {
         if (err instanceof TelegramApiError) break
         // Shutting down or reloading the bridge must not be retried.
         if (signal?.aborted) break
-        // A transport failure is worth one more try: a reverse proxy that
-        // closes an idle keep-alive connection makes the next request on that
-        // socket fail with ECONNRESET, and undici dials a fresh one on retry.
+        // An internal deadline expiry or a transport failure is worth one more
+        // try: a reverse proxy that closes an idle keep-alive connection makes
+        // the next request on that socket fail with ECONNRESET, and undici dials
+        // a fresh one on retry.
         if (attempt < 2) continue
+      } finally {
+        clearTimeout(timer)
       }
     }
     const message = lastError instanceof Error ? lastError.message : String(lastError)
@@ -330,17 +366,105 @@ export class TelegramClient implements TelegramClientLike {
     return this.call<TelegramFile>('getFile', { file_id: fileId })
   }
 
-  async downloadFile(filePath: string): Promise<Uint8Array> {
-    const url = `${this.baseUrl}/file/bot${this.token}/${filePath}`
-    try {
-      const response = await this.fetchImpl(url)
-      if (!response.ok) {
-        throw new Error(`Telegram file download failed: HTTP ${String(response.status)}`)
+  /**
+   * Reject anything that is not a plain relative TG file path: traversal (`..`),
+   * absolute paths, drive letters, scheme-bearing URLs (http:/https:/file:) and
+   * control characters all leave the `file/bot<token>/` prefix we control and
+   * could redirect the request or escape the intended directory.
+   */
+  private validateDownloadPath(filePath: string): void {
+    const invalid = 'Telegram file path must be a plain relative path'
+    if (typeof filePath !== 'string' || filePath.length === 0) throw new Error(invalid)
+    if (/[\u0000-\u001f\u007f?#]/.test(filePath)) throw new Error(invalid)
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(filePath)) throw new Error(invalid)
+    if (filePath.startsWith('/') || filePath.startsWith('\\')) throw new Error(invalid)
+    for (const segment of filePath.split(/[/\\]/)) {
+      if (segment === '..' || segment === '.') throw new Error(invalid)
+    }
+  }
+
+  private async acquireDownloadSlot(): Promise<void> {
+    if (this.downloadActive < this.maxDownloadConcurrency) {
+      this.downloadActive += 1
+      return
+    }
+    await new Promise<void>((resolve) => {
+      this.downloadWaiters.push(resolve)
+    })
+    // The slot is handed over directly by the releaser; no counter bump here.
+  }
+
+  private releaseDownloadSlot(): void {
+    const next = this.downloadWaiters.shift()
+    if (next !== undefined) {
+      // Hand the slot straight to the next waiter; the counter stays put.
+      next()
+    } else {
+      this.downloadActive -= 1
+    }
+  }
+
+  /** Read a response body without ever buffering more than maxDownloadBytes. */
+  private async readBoundedBody(response: Response): Promise<Uint8Array> {
+    const tooBig = `Telegram file exceeds the ${String(this.maxDownloadBytes)}-byte download limit`
+    const body = response.body
+    if (body === null || typeof body.getReader !== 'function') {
+      const buf = new Uint8Array(await response.arrayBuffer())
+      if (buf.byteLength > this.maxDownloadBytes) throw new Error(tooBig)
+      return buf
+    }
+    const reader = body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined) continue
+      total += value.byteLength
+      if (total > this.maxDownloadBytes) {
+        // Cancel instead of waiting for arrayBuffer(): a hostile or misconfigured
+        // server must not be able to drive unbounded memory growth.
+        await reader.cancel().catch(() => {})
+        throw new Error(tooBig)
       }
-      return new Uint8Array(await response.arrayBuffer())
+      chunks.push(value)
+    }
+    const out = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      out.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return out
+  }
+
+  async downloadFile(filePath: string): Promise<Uint8Array> {
+    let slotAcquired = false
+    try {
+      this.validateDownloadPath(filePath)
+      await this.acquireDownloadSlot()
+      slotAcquired = true
+      const url = `${this.baseUrl}/file/bot${this.token}/${filePath}`
+      const attemptController = new AbortController()
+      const timer = setTimeout(() => attemptController.abort(), this.fileTimeoutMs)
+      try {
+        const response = await this.fetchImpl(url, { signal: attemptController.signal })
+        if (!response.ok) {
+          throw new Error(`Telegram file download failed: HTTP ${String(response.status)}`)
+        }
+        const declared = Number(response.headers.get('content-length'))
+        if (Number.isFinite(declared) && declared > this.maxDownloadBytes) {
+          throw new Error(`Telegram file exceeds the ${String(this.maxDownloadBytes)}-byte download limit`)
+        }
+        return await this.readBoundedBody(response)
+      } finally {
+        clearTimeout(timer)
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       throw new Error(this.redact(message))
+    } finally {
+      if (slotAcquired) this.releaseDownloadSlot()
     }
   }
 }

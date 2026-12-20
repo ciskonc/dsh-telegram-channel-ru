@@ -78,6 +78,14 @@ export interface TelegramClientOptions {
     fetch?: typeof fetch;
     baseUrl?: string;
     pollingTimeoutSec?: number;
+    /** Per-attempt deadline for regular Bot API calls (default 30s). */
+    requestTimeoutMs?: number;
+    /** Deadline for a single file download attempt (default 120s). */
+    fileTimeoutMs?: number;
+    /** Hard cap on bytes a single downloadFile may accumulate (default 20 MiB). */
+    maxDownloadBytes?: number;
+    /** How many downloadFile calls may run at once (default 2). */
+    maxDownloadConcurrency?: number;
 }
 export interface TelegramClientLike {
     getMe(): Promise<TelegramUser>;
@@ -111,6 +119,13 @@ export declare class TelegramClient implements TelegramClientLike {
     private readonly fetchImpl;
     private readonly baseUrl;
     private readonly pollingTimeoutSec;
+    private readonly requestTimeoutMs;
+    private readonly fileTimeoutMs;
+    private readonly maxDownloadBytes;
+    private readonly maxDownloadConcurrency;
+    /** downloadFile semaphore: currently running downloads + FIFO waiter queue. */
+    private downloadActive;
+    private readonly downloadWaiters;
     constructor(token: string, options?: TelegramClientOptions);
     private redact;
     private call;
@@ -128,5 +143,16 @@ export declare class TelegramClient implements TelegramClientLike {
     setMyDescription(description: string): Promise<boolean>;
     setMyShortDescription(shortDescription: string): Promise<boolean>;
     getFile(fileId: string): Promise<TelegramFile>;
+    /**
+     * Reject anything that is not a plain relative TG file path: traversal (`..`),
+     * absolute paths, drive letters, scheme-bearing URLs (http:/https:/file:) and
+     * control characters all leave the `file/bot<token>/` prefix we control and
+     * could redirect the request or escape the intended directory.
+     */
+    private validateDownloadPath;
+    private acquireDownloadSlot;
+    private releaseDownloadSlot;
+    /** Read a response body without ever buffering more than maxDownloadBytes. */
+    private readBoundedBody;
     downloadFile(filePath: string): Promise<Uint8Array>;
 }

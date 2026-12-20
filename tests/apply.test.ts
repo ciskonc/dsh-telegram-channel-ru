@@ -204,3 +204,46 @@ test('apply works through the plain plugin entry too', () => {
     else delete process.env.DSH_TELEGRAM_TOKEN
   }
 })
+
+test('a hot reload rebuilds the bridge while the old poll is wedged', { timeout: 9000 }, async () => {
+  const { ctx, emit, dispose } = fakeContext()
+  const created: string[] = []
+  const token = box('111:aaa')
+  // 旧 token 的 getUpdates 永不 resolve 且忽略 abort（被钉死的轮询）；新 token 的快速返回。
+  // 修复前 stop() 无界等待 pollPromise，热重载会永久卡住、新 bridge 永不创建。
+  const clientFor = (tok: string): TelegramClientLike => {
+    created.push(tok)
+    return {
+      getMe: async () => ({ id: 42, username: 'test_bot', first_name: 'Test' }),
+      getUpdates: tok === '111:aaa'
+        ? () => new Promise<never>(() => {})
+        : async () => [],
+      sendMessage: async (chatId, text) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text }),
+      sendChatAction: async () => true,
+      answerCallbackQuery: async () => true,
+      setMyCommands: async () => true,
+      setMyDescription: async () => true,
+      setMyShortDescription: async () => true,
+      getFile: async (fileId: string) => ({ file_id: fileId, file_unique_id: fileId }),
+      downloadFile: async () => new Uint8Array(),
+    }
+  }
+  try {
+    applyWith(ctx, { token }, { clientFor, restartDelayMs: 0 })
+    assert.deepEqual(created, ['111:aaa'])
+    token.get = () => '222:bbb'
+    emit('loader/volatile-update')
+    // 有界等待：stopTimeoutMs 默认 5000，热重载应在「有界停止窗口 + 余量」内创建新 bridge。
+    const deadline = Date.now() + 7500
+    while (!created.includes('222:bbb') && Date.now() < deadline) {
+      await settle(100)
+    }
+    assert.ok(
+      created.includes('222:bbb'),
+      `expected a new bridge within the bounded stop window, created=${JSON.stringify(created)}`,
+    )
+  } finally {
+    dispose()
+    await settle()
+  }
+})
