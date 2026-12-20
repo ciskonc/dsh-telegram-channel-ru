@@ -6,8 +6,10 @@ import {
   SETTINGS_INFO_PATH,
   SETTINGS_RESOLVE_PATH,
   createSettingsApi,
+  createResolveRateLimiter,
   type SettingsInfo,
 } from '../src/settings-api.ts'
+import { CACHE_LIMIT } from '../src/bounded.ts'
 
 /** Minimal response double: records status, headers and body. */
 function makeRes(): ServerResponse & { bodyText: string; headers: Record<string, string>; json: () => any } {
@@ -444,6 +446,37 @@ test('resolve rate-limits the 11th request per remote address', async () => {
   const noSocket = makeRes()
   await handlers.resolve(makeReq('POST', DEFAULT_HEADERS, JSON.stringify({ query: '@y' }), undefined), noSocket)
   assert.equal(noSocket.statusCode, 200)
+})
+
+// F-1（审查 P2）：限速桶表有界 + 限速语义不变。直接实例化 limiter 断言，
+// 不经 HTTP；HTTP 级的「第 11 次 429」由上面的既有用例守护。
+
+test('F-1: resolve 限速桶有界——超过 CACHE_LIMIT 个来源后淘汰最久未用者', () => {
+  const limiter = createResolveRateLimiter()
+  // 501 个不同来源各请求一次：全部放行，但桶数封顶在 CACHE_LIMIT。
+  for (let i = 0; i <= CACHE_LIMIT; i += 1) {
+    assert.ok(limiter.allow(`10.0.${(i >> 8) & 0xff}.${i & 0xff}`), `source ${i} 应放行`)
+  }
+  assert.ok(limiter.size <= CACHE_LIMIT, `桶数应 ≤ CACHE_LIMIT(${CACHE_LIMIT})，实际 ${limiter.size}`)
+  // 被淘汰的最久未用来源重现时获得全新满额桶（与原「闲置满 window 后回满」等价）。
+  assert.ok(limiter.allow('10.0.0.0'), '淘汰后重建的桶应放行')
+})
+
+test('F-1: resolve 限速语义不变——耗尽拒绝，且持续访问的桶不被误淘汰回填', () => {
+  // 同来源连打 10 次后第 11 次拒绝。
+  const hot = createResolveRateLimiter()
+  for (let i = 0; i < 10; i += 1) assert.ok(hot.allow('hot'), `第 ${i + 1} 次应放行`)
+  assert.ok(!hot.allow('hot'), '同来源第 11 次应拒绝')
+
+  // hot 持续被访问（每次刷新队尾），灌入 500 个新来源后仍在表中且保持耗尽——
+  // 淘汰只命中最久未访问的新来源，不会把活跃耗尽桶重置回满额。
+  const crowded = createResolveRateLimiter()
+  for (let i = 0; i < 10; i += 1) crowded.allow('hot')
+  for (let i = 0; i < CACHE_LIMIT; i += 1) {
+    crowded.allow(`192.168.${(i >> 8) & 0xff}.${i & 0xff}`)
+    crowded.allow('hot')
+  }
+  assert.ok(!crowded.allow('hot'), '持续访问的耗尽桶不应被淘汰回填')
 })
 
 // ── resolve：M11 脱敏（先 redact → 正则兜底 → 截断 ≤200）──

@@ -28,6 +28,20 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export declare const SETTINGS_INFO_PATH = "/plugins/dsh-telegram-channel-zh/settings/info";
 /** Where the settings page resolves `@username` → numeric id when adding a person. */
 export declare const SETTINGS_RESOLVE_PATH = "/plugins/dsh-telegram-channel-zh/settings/resolve";
+/**
+ * F-1（审查 P2）：resolve 限速的按来源令牌桶。令牌语义与原闭包实现逐字一致
+ * （burst/窗口回填、耗尽 false），但桶表改经 boundedSet 按 CACHE_LIMIT 裁剪——
+ * 原实现只增不删，海量不同 remoteAddress 的请求可让 Map 无界增长。
+ *
+ * 每次 allow（含拒绝）都经 boundedSet 把桶刷新到队尾，因此淘汰只命中「最久未
+ * 访问」的桶：这种桶闲置超过 windowMs 后本就回满，重建不改变限速行为；持续被
+ * 访问的桶始终留在队尾，不会被误淘汰后重置突发额度。导出供直测断言有界性与
+ * 回填语义（不经 HTTP）。
+ */
+export declare function createResolveRateLimiter(burst?: number, windowMs?: number, limit?: number): {
+    allow(key: string): boolean;
+    readonly size: number;
+};
 /** Custom request header the settings page sends; the gate accepts it when
  *  neither `Origin` nor `Referer` is present (non-browser same-host clients). */
 export declare const SETTINGS_CUSTOM_HEADER = "x-dsh-telegram-settings";

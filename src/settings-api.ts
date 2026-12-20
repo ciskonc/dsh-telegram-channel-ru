@@ -26,6 +26,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
+import { boundedSet, CACHE_LIMIT } from './bounded.js'
 
 /** Where the settings page asks for bot identity, allowlist and known people. */
 export const SETTINGS_INFO_PATH = '/plugins/dsh-telegram-channel-zh/settings/info'
@@ -38,6 +39,40 @@ const MAX_BODY_BYTES = 4096
 /** Resolve rate limit: burst of 10 requests, refilled at 10 per minute. */
 const RESOLVE_RATE_BURST = 10
 const RESOLVE_RATE_WINDOW_MS = 60_000
+
+/**
+ * F-1（审查 P2）：resolve 限速的按来源令牌桶。令牌语义与原闭包实现逐字一致
+ * （burst/窗口回填、耗尽 false），但桶表改经 boundedSet 按 CACHE_LIMIT 裁剪——
+ * 原实现只增不删，海量不同 remoteAddress 的请求可让 Map 无界增长。
+ *
+ * 每次 allow（含拒绝）都经 boundedSet 把桶刷新到队尾，因此淘汰只命中「最久未
+ * 访问」的桶：这种桶闲置超过 windowMs 后本就回满，重建不改变限速行为；持续被
+ * 访问的桶始终留在队尾，不会被误淘汰后重置突发额度。导出供直测断言有界性与
+ * 回填语义（不经 HTTP）。
+ */
+export function createResolveRateLimiter(
+  burst: number = RESOLVE_RATE_BURST,
+  windowMs: number = RESOLVE_RATE_WINDOW_MS,
+  limit: number = CACHE_LIMIT,
+): { allow(key: string): boolean; readonly size: number } {
+  const buckets = new Map<string, { tokens: number; last: number }>()
+  return {
+    allow(key: string): boolean {
+      const now = Date.now()
+      let bucket = buckets.get(key)
+      if (bucket === undefined) bucket = { tokens: burst, last: now }
+      const elapsed = Math.max(0, now - bucket.last)
+      bucket.last = now
+      bucket.tokens = Math.min(burst, bucket.tokens + (elapsed * burst) / windowMs)
+      // 访问即刷新队尾位置（含拒绝分支），保证淘汰只命中最久未访问的桶。
+      boundedSet(buckets, key, bucket, limit)
+      if (bucket.tokens < 1) return false
+      bucket.tokens -= 1
+      return true
+    },
+    get size(): number { return buckets.size },
+  }
+}
 
 /** Custom request header the settings page sends; the gate accepts it when
  *  neither `Origin` nor `Referer` is present (non-browser same-host clients). */
@@ -296,24 +331,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
  */
 export function createSettingsApi(deps: SettingsApiDeps): SettingsApiHandlers {
   const allowedHostNames = deps.allowedHostNames ?? []
-  /** Per-remote-address token buckets for the resolve rate limit. */
-  const buckets = new Map<string, { tokens: number; last: number }>()
-
-  /** Consume one token from the bucket; false when the burst is exhausted. */
-  const allowResolve = (key: string): boolean => {
-    const now = Date.now()
-    let bucket = buckets.get(key)
-    if (bucket === undefined) {
-      bucket = { tokens: RESOLVE_RATE_BURST, last: now }
-      buckets.set(key, bucket)
-    }
-    const elapsed = Math.max(0, now - bucket.last)
-    bucket.last = now
-    bucket.tokens = Math.min(RESOLVE_RATE_BURST, bucket.tokens + (elapsed * RESOLVE_RATE_BURST) / RESOLVE_RATE_WINDOW_MS)
-    if (bucket.tokens < 1) return false
-    bucket.tokens -= 1
-    return true
-  }
+  // F-1：按来源令牌桶（有界，见 createResolveRateLimiter）；限速语义不变。
+  const limiter = createResolveRateLimiter()
 
   const info = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -361,7 +380,7 @@ export function createSettingsApi(deps: SettingsApiDeps): SettingsApiHandlers {
       return
     }
     const remoteKey = req.socket?.remoteAddress ?? 'unknown'
-    if (!allowResolve(remoteKey)) {
+    if (!limiter.allow(remoteKey)) {
       sendJson(res, 429, { ok: false, error: '请求过于频繁' })
       return
     }
