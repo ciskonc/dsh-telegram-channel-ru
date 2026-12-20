@@ -14,8 +14,6 @@ import { DEFAULT_PUSH_MODE, type PushMode } from './config.js'
 import { resolveApiProxy } from './apiproxy.js'
 import {
   catalogFromLiveAgents,
-  debugLog,
-  hostService,
   isArchived,
   resolveSessionTitle,
   sessionLogInfo,
@@ -27,6 +25,21 @@ import {
   type SessionRow,
   type WorkspaceRow,
 } from './catalog.js'
+import {
+  debugLog,
+  hostService,
+  serviceOf,
+  type ApprovalRequest,
+  type CommandsRuntimeHost,
+  type HistoryAddress,
+  type ProjectionRegistryHost,
+  type QuestionItem,
+  type SessionControllerHost,
+  type SessionQueryHost,
+  type UserQuestionRequest,
+  type WireContentPart,
+  type WorkspaceRegistryHost,
+} from './host-api.js'
 import {
   TelegramClient,
   type InlineKeyboardButton,
@@ -123,12 +136,7 @@ interface SessionLike {
 
 /** ── Stability & interactivity additions: local types (host seam shapes mirrored structurally) ── */
 
-interface TgQuestionItem {
-  id?: string
-  question?: string
-  options?: Array<{ label: string; description?: string }>
-  multiSelect?: boolean
-}
+// QuestionItem 已迁至 host-api.ts（QuestionItem）；TgAnswerHandle 等仍为 bridge 本地类型。
 
 interface TgAnswerHandle {
   resolve: (answer: unknown) => void
@@ -140,7 +148,7 @@ interface TgAnswerHandle {
 interface TgPendingAsk {
   req: unknown
   sessionId: string
-  questions: TgQuestionItem[]
+  questions: QuestionItem[]
   ask: TgAnswerHandle
   at: number
   /** Telegram message id per question (inline keyboards are edited in place). */
@@ -164,53 +172,13 @@ interface TgPendingApproval {
   messageId?: number
 }
 
-/** Structural view of the user-questions seam (types live in the host's dsh-user-questions package). */
-interface UserQuestionRequestLike {
-  agent?: Agent
-  questions?: TgQuestionItem[]
-  signal?: AbortSignal
-}
-
-/** Loose view of the approval request passed through the `approval/request` waterfall hook. */
-interface ApprovalRequestLike {
-  agent?: Agent
-  toolName?: string
-  reason?: string
-  signal?: AbortSignal
-}
-
-/** ── /status 与 /compact 需要的宿主缝隙（结构镜像，避免引入额外依赖）── */
-
-/** 会话投影注册表（只读使用 snapshot）：对齐 Web 底部统计条的数据源。 */
-interface ProjectionRegistryLike {
-  snapshot?: (session: unknown) => { asOfSeq: number; values: Record<string, unknown> } | undefined
-}
-
-/**
- * 命令运行时（结构镜像 ctx.commands.execute）。
- *
- * /compact 不在插件可见作用域内直接提供 compaction 服务（compaction-basic 挂载在
- * 隔离作用域，ctx.get 取不到），但宿主命令运行时可见，且 command-compact 已把
- * /compact 注册进该运行时的按 agent 作用层 —— Web 端正是用 execute() 派发它的。
- * TG 端复用同一条通道：语义、busy/错误映射、命令生命周期日志与 Web 完全一致。
- */
-interface CommandsRuntimeLike {
-  find?: (agent: unknown, name: string) => unknown
-  execute?: (
-    agent: unknown,
-    line: string,
-    images: readonly unknown[],
-    signal: AbortSignal,
-  ) => Promise<{ commandId: string; result: { kind: string; text?: string } } | undefined>
-}
+// UserQuestionRequest / ApprovalRequest / ProjectionRegistryHost / CommandsRuntimeHost
+// 已迁至 host-api.ts（Track R 阶段 1：宿主缝隙类型集中），bridge 改为 import 使用。
 
 /** command-compact 的 CommandResult.kind 值。 */
 type CompactCommandKind = 'success' | 'error'
 
-/** Wire prompt content part (mirrors host PromptContentPart): text or base64 image. */
-type WireContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'image'; mediaType: string; data: string; name?: string }
+// WireContentPart 已迁至 host-api.ts（Track R 阶段 1：宿主线格式集中）。
 
 /** Host-admitted raster media types (@deepseek-ai/dsh-attachment). */
 const IMAGE_MEDIA_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
@@ -684,12 +652,12 @@ export class TelegramBridge {
     this.disposeQuestionHook = (this.ctx as unknown as {
       on: (
         event: string,
-        handler: (request: UserQuestionRequestLike, next: () => Promise<unknown>) => Promise<unknown>,
+        handler: (request: UserQuestionRequest, next: () => Promise<unknown>) => Promise<unknown>,
       ) => () => void
     }).on('user-questions/request', (request, next) => this.onUserQuestionRequest(request, next))
     this.disposeApprovalHook?.()
     this.disposeApprovalHook = (this.ctx as unknown as {
-      on: (event: string, handler: (req: ApprovalRequestLike, next: () => Promise<string>) => Promise<string>) => () => void
+      on: (event: string, handler: (req: ApprovalRequest, next: () => Promise<string>) => Promise<string>) => () => void
     }).on('approval/request', (req, next) => this.onApprovalRequest(req, next))
     void this.client.setMyCommands([
       { command: 'start', description: '欢迎与使用说明' },
@@ -2158,7 +2126,7 @@ export class TelegramBridge {
 
   /** 从 sessionProjections 快照读 Web 底部同款统计（sessionStats/tokenUsage/contextPressure）。 */
   private readRuntimeValues(agent: Agent): StatusRuntime | undefined {
-    const registry = this.serviceOf<ProjectionRegistryLike>('sessionProjections')
+    const registry = serviceOf<ProjectionRegistryHost>(this.ctx, 'sessionProjections')
     let values: Record<string, unknown> | undefined
     if (registry?.snapshot) {
       try {
@@ -2196,26 +2164,7 @@ export class TelegramBridge {
     return hasAny ? runtime : undefined
   }
 
-  /** 按名称解析宿主服务（Cordis 需 ctx.get；mock/plain ctx 走自有属性兜底）。 */
-  private serviceOf<T>(name: string): T | undefined {
-    const c = this.ctx as { get?: (name: string, strict?: boolean) => unknown }
-    if (typeof c.get === 'function') {
-      try {
-        const via = c.get(name, false)
-        if (via) return via as T
-      } catch {
-        // 服务未装配或当前 ctx 不可解析
-      }
-    }
-    try {
-      if (Object.prototype.hasOwnProperty.call(this.ctx, name)) {
-        return (this.ctx as unknown as Record<string, unknown>)[name] as T
-      }
-    } catch {
-      // proxy ctx：无 inject 直接读属性会抛错，忽略
-    }
-    return undefined
-  }
+  // serviceOf 已迁至 host-api.ts（Track R 阶段 1：统一宿主服务解析）；调用点改为导入的模块函数。
 
   // ── /compact：手动压缩当前绑定会话（需会话空闲）──
   //
@@ -2240,7 +2189,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.GONE)
       return
     }
-    const commands = this.serviceOf<CommandsRuntimeLike>('commands')
+    const commands = serviceOf<CommandsRuntimeHost>(this.ctx, 'commands')
     if (!commands?.execute || typeof commands.find !== 'function' || !commands.find(agent, 'compact')) {
       await this.client.sendMessage(chatId, MSG.COMPACT_UNAVAILABLE)
       return
@@ -2544,14 +2493,7 @@ export class TelegramBridge {
       return
     }
     const proxy = resolveApiProxy(this.ctx)
-    const controller = hostService<{
-      prompt?: (request: {
-        requestId: string
-        sessionId: string
-        mode: 'queue' | 'steer'
-        content: WireContentPart[]
-      }, signal?: AbortSignal) => Promise<{ accepted?: boolean }>
-    }>(this.ctx, 'sessionController')
+    const controller = hostService<SessionControllerHost>(this.ctx, 'sessionController')
     const hostPrompt = controller?.prompt
     if (!proxy?.sessions?.prompt && typeof hostPrompt !== 'function') {
       await this.enqueueNotice(chatId, '宿主不支持发送图片（既没有 apiProxy.sessions.prompt，也没有 sessionController.prompt）。')
@@ -3063,7 +3005,7 @@ export class TelegramBridge {
    * available, so keep waiting for Telegram instead of failing the request.
    */
   private async onUserQuestionRequest(
-    request: UserQuestionRequestLike,
+    request: UserQuestionRequest,
     next: () => Promise<unknown>,
   ): Promise<unknown> {
     const sessionId = request?.agent?.id !== undefined ? String(request.agent.id) : undefined
@@ -3123,7 +3065,7 @@ export class TelegramBridge {
       rejectFn = reject
     })
     const ask: TgAnswerHandle = { resolve: resolveFn, reject: rejectFn, answered: false }
-    const req = request as { agent?: Agent; questions?: TgQuestionItem[]; signal?: AbortSignal }
+    const req = request as { agent?: Agent; questions?: QuestionItem[]; signal?: AbortSignal }
     const sessionId = req.agent?.id !== undefined ? String(req.agent.id) : undefined
     const questions = Array.isArray(req.questions) ? req.questions : []
     const onAbort = (): void => {
@@ -3204,7 +3146,7 @@ export class TelegramBridge {
     return { inline_keyboard: rows }
   }
 
-  private formatAskQuestion(questions: TgQuestionItem[], index: number, label: string): string {
+  private formatAskQuestion(questions: QuestionItem[], index: number, label: string): string {
     const q = questions[index]!
     const multi = questions.length > 1
     const lines: string[] = []
@@ -3478,7 +3420,7 @@ export class TelegramBridge {
   // ── approval: TG answering via dual-path race on the request waterfall ──
 
   private async onApprovalRequest(
-    req: ApprovalRequestLike,
+    req: ApprovalRequest,
     next: () => Promise<string>,
   ): Promise<string> {
     const sessionId = req?.agent?.id !== undefined ? String(req.agent.id) : undefined
@@ -3767,9 +3709,7 @@ export class TelegramBridge {
     let newId: string | undefined
     if (!proxy?.sessions?.create) {
       // dsh 0.2: no apiProxy — `sessionController.create` is the host's own route.
-      const controller = hostService<{
-        create?: (request: typeof payload) => Promise<{ sessionId?: string }>
-      }>(this.ctx, 'sessionController')
+      const controller = hostService<SessionControllerHost>(this.ctx, 'sessionController')
       if (typeof controller?.create !== 'function') {
         await this.client.sendMessage(chatId, '宿主不支持创建会话')
         return
@@ -3839,9 +3779,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.NEWPROJECT_INVALID(dir.detail))
       return
     }
-    const registry = hostService<{
-      create?: (path: string, title?: string) => Promise<{ id?: string; path?: string; title?: string }>
-    }>(this.ctx, 'workspaceRegistry')
+    const registry = hostService<WorkspaceRegistryHost>(this.ctx, 'workspaceRegistry')
     if (typeof registry?.create !== 'function') {
       await this.client.sendMessage(
         chatId,
@@ -3881,9 +3819,7 @@ export class TelegramBridge {
     sessionId: string,
     label?: string,
   ): Promise<boolean> {
-    const registry = hostService<{
-      archiveSession?: (id: string, options?: { stopActivity?: boolean }) => Promise<void>
-    }>(this.ctx, 'workspaceRegistry')
+    const registry = hostService<WorkspaceRegistryHost>(this.ctx, 'workspaceRegistry')
     const call = registry?.archiveSession
     if (typeof call !== 'function') {
       await this.client.sendMessage(
@@ -4293,9 +4229,7 @@ export class TelegramBridge {
 
   /** Restore one session from the archive (host registry, DSH 0.2). */
   private async unarchiveSessionById(chatId: number, sessionId: string, label?: string): Promise<boolean> {
-    const registry = hostService<{
-      unarchiveSession?: (id: string) => Promise<void>
-    }>(this.ctx, 'workspaceRegistry')
+    const registry = hostService<WorkspaceRegistryHost>(this.ctx, 'workspaceRegistry')
     const call = registry?.unarchiveSession
     if (typeof call !== 'function') {
       await this.client.sendMessage(chatId, '宿主无法从归档中恢复会话（没有 workspaceRegistry）。')
@@ -4332,18 +4266,8 @@ export class TelegramBridge {
     opts: { tools: boolean; reasoning: boolean } = { tools: true, reasoning: true },
     cursor?: number,
   ): Promise<{ blocks: string[]; earliestSeq?: number; hasMore: boolean; cursor?: number } | undefined> {
-    type Records = Array<{ event?: { type?: string; seq?: number; data?: Record<string, unknown> } }>
-    type Address = { kind: 'session'; sessionId: string }
-    const controller = hostService<{
-      page?: (
-        request: { address: Address; throughSeq: number; maxMessages?: number; beforeSeq?: number },
-        signal?: AbortSignal,
-      ) => Promise<{ records?: Records; hasMore?: boolean }>
-      follow?: (
-        request: { address: Address; maxMessages?: number },
-        signal?: AbortSignal,
-      ) => AsyncIterable<{ type?: string; cursor?: number; records?: Records; hasMore?: boolean }>
-    }>(this.ctx, 'sessionController')
+    // Records / Address 局部别名已迁至 host-api.ts（HistoryRecord / HistoryAddress）。
+    const controller = hostService<SessionControllerHost>(this.ctx, 'sessionController')
     if (!controller) {
       debugLog('fetchHistoryPage: no sessionController on this host')
       return undefined
@@ -4353,7 +4277,7 @@ export class TelegramBridge {
       debugLog('fetchHistoryPage: sessionController has neither page() nor follow()')
       return undefined
     }
-    const address: Address = { kind: 'session', sessionId }
+    const address: HistoryAddress = { kind: 'session', sessionId }
     const logCursor = typeof cursor === 'number' ? cursor : await this.sessionLogCursor(sessionId)
 
     // The cheap, non-activating read — newest page or an older one via beforeSeq.
@@ -4418,12 +4342,7 @@ export class TelegramBridge {
    * own `page()` performs, so it has no side effects on the session.
    */
   private async sessionLogCursor(sessionId: string): Promise<number | undefined> {
-    const query = hostService<{
-      observeSession?: (
-        id: string,
-        options?: { signal?: AbortSignal; projectionMode?: 'none' | 'all' },
-      ) => Promise<Record<symbol, unknown> & { cursor?: number }>
-    }>(this.ctx, 'sessionQuery')
+    const query = hostService<SessionQueryHost>(this.ctx, 'sessionQuery')
     const observe = query?.observeSession
     if (typeof observe !== 'function') return undefined
     let observation: (Record<symbol, unknown> & { cursor?: number }) | undefined
