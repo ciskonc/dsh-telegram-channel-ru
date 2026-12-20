@@ -4,7 +4,7 @@
 
 ## 未发布
 
-> 基线：`main` @ `0704c6c`（v0.14.0 之后的全部提交，尚未发版）。版本号
+> 基线：`main` @ `edbf436`（v0.14.0 之后的全部提交，尚未发版）。版本号
 > 待用户决策（0.14.1 或 0.15.0）；本节即发版时的 CHANGELOG 草稿。
 > 本轮主线：对抗审查发现的安全缺陷修复（H3–H5、M1–M11）、发布/部署前
 > 加固、单元测试补齐、`bridge.ts` 三阶段拆分，以及配套文档。
@@ -114,6 +114,29 @@
 - **abort 监听器泄漏**（Track R 阶段 3）：提问/审批的 abort 监听器随
   settle 与清理移除，修复 signal 复用时监听器累积。
 
+### 终审小修（P2，merge `edbf436`）
+
+- **限速桶有界（安全席 F-1）**：`settings/resolve` 的来源令牌桶表改经
+  `boundedSet` 按 `CACHE_LIMIT` 裁剪（淘汰最久未用的桶），消除只增不删的
+  内存增长；限速语义不变。桶构造抽为公开纯函数 `createResolveRateLimiter`
+  （`settings-api.ts`）。
+- **群聊丢弃日志（安全席 F-2）**：H5 的群聊更新仍静默丢弃（不暴露机器人、
+  不写持久化），但改为按 chatId 记一次性去重 warn 日志（去重集合按
+  `CACHE_LIMIT` 封顶；只记 chatId 与类型，不记群标题），便于排查
+  「机器人怎么不回群消息」。
+- **approvals 清理对齐（设计席 P2-2）**：工具审批的 GUI 失败分支补 abort
+  监听器 detach，与 questions 的清理路径对齐。
+- **tests 纳入 strict typecheck（设计席 P2-1）**：新增 `tsconfig.test.json`，
+  `npm run typecheck` 串接 `tsconfig.json` 与 `tsconfig.test.json`，测试
+  夹具的类型债务一并清偿。
+- **H4 测试固定 sleep 改轮询（设计席 P2-4）**：`h4Scenario.emit` 的固定
+  30ms sleep 改为 sink 静默轮询，消除「H4 nonce replayed from another
+  chat」flaky 的根因。
+- **README `/notify` 措辞（设计席 P2-3）**：命令表行与问答/审批的实际
+  过滤行为对齐（问答对 off 聊天不送达，审批不受 off 影响）。
+- **CHANGELOG 基线随 main tip 更新（设计席 P2-6 及后续）**：本节基线 SHA
+  始终指向当前 `main` tip。
+
 ### 架构（Track R：bridge.ts 三阶段拆分）
 
 `bridge.ts` 由 4319 行拆至 **1100 行**（其中非空行 980；只保留公开 API 与装配），行为
@@ -130,17 +153,21 @@
 
 每阶段独立提交、可单独回滚；新模块不得反向 import bridge。
 
+公共导出键：Track R 拆分本身不改变键集；P2 新增公开纯函数
+`createResolveRateLimiter`（`settings-api.ts`）后，入口导出共 **50 键**
+（`tests/lib/consistency.test.ts` 守护 `lib/` 与 `src/` 键集一致）。
+
 ### 测试
 
-- **327 个测试：326 通过 + 1 跳过**（zstd 原生模块不可用时的回退用例）；
+- **330 个测试：329 通过 + 1 跳过**（zstd 原生模块不可用时的回退用例）；
   `npm run check`（typecheck → build → test → test:lib）全绿；
   `npm run test:browser` 38/38（Windows 需设 `CHROME_PATH`）。
 - 新增测试文件：`bindings-store.test.ts`、`callbacks.test.ts`、
   `status.test.ts`、`models.test.ts`、`catalog.disk.test.ts`、
   `version-sync.test.ts`、`track-r-modules.test.ts`、
   `track-r3-abort.test.ts`。
-- 已知 flaky：「H4 nonce replayed from another chat」用例偶发失败，
-  重跑即过（时序敏感，非产品缺陷）。
+- 原已知 flaky「H4 nonce replayed from another chat」已由 P2-4 消除根因
+  （固定 sleep 改为 sink 静默轮询）；如仍偶发时序失败，先重跑再判断。
 
 ## 0.14.0 — 2026-12-12
 

@@ -1,10 +1,10 @@
 # 交接文档 — DSH-telegram 插件改造
 
-**撰写时间**：2026-12-21 02:00 +08:00（取代 2026-12-20 16:49 版）
+**撰写时间**：2026-12-21 03:05 +08:00（取代 02:00 版；同步 P2 终审小修与 main `edbf436` 口径）
 
 > **时效声明**：文中每一条断言在撰写时为真，此后可能已变化。接手后**任何状态（分支、提交、运行中的实例、npm 包、GitHub 仓库）都应先核查再行动**，不要把本文当作事实来源直接照做。
 >
-> 本文随仓库分发（`ciskonc/dsh-telegram-channel-ru`，`main`）：`git clone` 后路径为 `docs/HANDOFF.md`（AOS 本机为 `01_PROJECTS/DSH-telegram/src/docs/HANDOFF.md`）。**实际基线以 `git log -1 origin/main` 为准**（撰写时为 `5e3de38`）。成果细节以 `STATUS.md`、`CHANGELOG.md` 与提交历史为准，本文不重复。
+> 本文随仓库分发（`ciskonc/dsh-telegram-channel-ru`，`main`）：`git clone` 后路径为 `docs/HANDOFF.md`（AOS 本机为 `01_PROJECTS/DSH-telegram/src/docs/HANDOFF.md`）。**实际基线以 `git log -1 origin/main` 为准**（撰写时为 `edbf436`）。成果细节以 `STATUS.md`、`CHANGELOG.md` 与提交历史为准，本文不重复。
 
 ---
 
@@ -15,11 +15,11 @@
 | 项 | 值（撰写时） |
 |----|-----|
 | 代码副本（AOS） | `01_PROJECTS/DSH-telegram/src/`（git 工作副本） |
-| 分支 / HEAD | `main` @ `5e3de38`（Track R 阶段 3 拆分合并），工作区干净 |
+| 分支 / HEAD | `main` @ `edbf436`（Track R 拆分 + P2 终审小修合入），工作区干净 |
 | npm 包 / 插件 id | `dsh-telegram-channel-zh` v0.14.0（**版本号未随 0.14.0 后提交递增，待用户决策**） |
 | GitHub 仓库 | `ciskonc/dsh-telegram-channel-ru`（仓库名 `-ru`、包名 `-zh`，**不可混用**） |
 | 当前部署 | 101（Manjaro）web profile，`github:` 安装，bot `@gamerwechat_bot`，`pushMode: edit`，DSH **0.2.2-rc.5** |
-| 门禁 | typecheck / build / **327** 测试（326 通过 + 1 跳过）/ test:lib 3 项 / test:browser **38** 项 全绿 |
+| 门禁 | typecheck（src + tests 双 tsconfig）/ build / **330** 测试（329 通过 + 1 跳过）/ test:lib 3 项 / test:browser **38** 项 全绿 |
 
 部署与 hosts 绑定的完整事实见 `01_PROJECTS/DSH-telegram/STATUS.md`「当前部署（101）」。
 
@@ -27,7 +27,7 @@
 
 ## 二、本轮（2026-12-20 ~ 12-21）做完的事
 
-对抗审查（方案 v2）驱动的一轮集中改造，按 Track 组织，全部已合入 `main` @ `5e3de38`：
+对抗审查（方案 v2）驱动的一轮集中改造，按 Track 组织，全部已合入 `main`（当前 tip `edbf436`）：
 
 | Track | 内容 | 关键提交 |
 |------|------|------|
@@ -43,7 +43,8 @@
 | E | package-lock 版本同步至 0.14.0 + 版本一致性测试 | `c8673c0` |
 | F | 发布前必改（PUBLISH.sh 令牌变量、CI action SHA）+ 部署前加固（凭据落盘、/tmp PID、Invoke-Stop 限定 profile） | `5ac0e3c` |
 | R | `bridge.ts` 三阶段拆分：4319 → **1100 行**（其中非空行 980），拆出 18 个职责模块（行为不变） | 阶段 1–3 系列 + 合并 `5e3de38` |
-| 文档 | README/CHANGELOG/AGENTS/BUILD/UPSTREAM/HANDOFF/PROJECT-NOTES 同步（本轨道） | 见 impl/tg-docs 分支 |
+| P2 | 终审小修：resolve 限速桶有界、群聊丢弃一次性 warn、approvals GUI 失败分支 detach、tests 纳入 strict typecheck、H4 测试固定 sleep 改轮询、README `/notify` 措辞 | `ea6c85a`…`8537f9f`，合并 `edbf436` |
+| 文档 | README/CHANGELOG/AGENTS/BUILD/UPSTREAM/HANDOFF/PROJECT-NOTES 同步（本轨道） | 已合入 main（`0704c6c`） |
 
 **行为变化（发版时需重点告知用户）**：`/notify` 默认范围改为 `bound`（`/notify every` 显式开启）；旧版按钮（无 token 的 `ws:`/`sid:`/`bind:` 等）一次性失效；`settings/resolve` 上游错误从 200 改为 502；群聊一律静默丢弃；绑定聊天即使在 `/notify off` 下仍收审批（有意取舍）。完整清单见 `CHANGELOG.md`「未发布」。
 
@@ -89,7 +90,7 @@
 7. **101 插件配置**：`~/.dsh/profiles/web/cordis.patch.yml` 的 `dsh-telegram-channel-zh` 条目（token / baseUrl `https://tg.tan0.me` / users `575885664` / `pushMode: edit`）；备份 `.bak-pre-telegram-20261219`、`.bak-pre-token-20261219`、`.bak-pre-pushmode-20261220`。
 8. **DSH 0.2.2-rc.5 两个实测事实**：`assistant/chunk` 运行时存在但不在 `@deepseek-ai/dsh-session` 类型联合里；实时 session 视图只有 `delegationDepth`、没有 `origin`（子代理判断用双判）。
 9. **`pushMode` 语义**：`stream` 模式回复立刻发送（不经卡片）；`result` / `edit` 在 `turn/end` 才发结果。测试断言「assistant 消息立即出现」时必须显式传 `pushMode: 'stream'`（示例见 `tests/bridge.test.ts`、`tests/reasoning.test.ts`）。
-10. **已知 flaky 测试**：「H4 nonce replayed from another chat」（`tests/multiuser.test.ts`）偶发失败，重跑即过——时序敏感，非产品缺陷。遇到先重跑再判断。
+10. **历史 flaky（已消除根因）**：「H4 nonce replayed from another chat」曾偶发失败；P2-4 已将 `h4Scenario.emit` 夹具的固定 30ms sleep 改为 sink 静默轮询，消除根因。如仍偶发时序失败，先重跑再判断。
 11. **设置路由门禁**：`settings/{info,resolve}` 现有 Host 白名单 + origin 比较 + 自定义头 `x-dsh-telegram-settings: 1`；调试时直接 curl 不带这些头会 403，属预期而非故障。
 
 ---
