@@ -5,7 +5,6 @@ import { posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
-import type { ContentBlock, TextBlock } from '@deepseek-ai/dsh-llm/types'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session/types'
 import { isAuthorized } from './auth.js'
 import type { TelegramUserEntry } from './config.js'
@@ -25,6 +24,7 @@ import {
   type WorkspaceRow,
 } from './catalog.js'
 import {
+  HOST_CALL_TIMEOUT_MS,
   debugLog,
   hostService,
   serviceOf,
@@ -39,6 +39,8 @@ import {
   type WireContentPart,
   type WorkspaceRegistryHost,
 } from './host-api.js'
+import { boundedSet, CACHE_LIMIT } from './bounded.js'
+import { contentToText, reasoningToText } from './content.js'
 import {
   isPersonFresh,
   loadBindingsFile,
@@ -56,6 +58,9 @@ import { PollLoopRunner } from './polling.js'
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
 export type { KnownPerson } from './bindings-store.js'
+// CACHE_LIMIT / boundedSet 已迁至 bounded.ts（Track R 阶段 2）；此处 re-export
+// 保持公共导出键集合不变（index.ts `export * from './bridge.js'`）。
+export { CACHE_LIMIT } from './bounded.js'
 import {
   TelegramClient,
   type InlineKeyboardButton,
@@ -237,13 +242,7 @@ function translateCompactResult(result: { kind: string; text?: string } | undefi
   return undefined
 }
 
-/**
- * Deadline for one host `sessionController` call that requires an AbortSignal.
- * The host starts such methods with `signal.throwIfAborted()`, so a signal is
- * mandatory; the bound only stops a wedged persistence read from hanging the
- * call forever.
- */
-const HOST_CALL_TIMEOUT_MS = 20_000
+// HOST_CALL_TIMEOUT_MS 已迁至 host-api.ts（Track R 阶段 2：宿主调用超时，media/history-page 共用）。
 
 const WS_CB = 'ws:'
 const SID_CB = 'sid:'
@@ -340,32 +339,11 @@ const COMPLETION_NOTICE_DELAY_MS = 60_000
 const NOTICE_ACTIONS_TTL_MS = 24 * 60 * 60 * 1000
 const NOTICE_ACTIONS_MAX = 500
 
-/**
- * B6：会话/聊天级内存缓存的统一上限（titleCache、chatLookupFailed、
- * historyCursors、pendingModels、thinkingSessions、callNames、lastTodos、
- * lastPromptBySession 等）。正常负载远小于此值；超限按插入序淘汰最旧。
- * 淘汰只影响未被正常清理的陈旧条目（重读即恢复），不改变正常语义。
- * 导出供测试直接引用，避免测试硬编码阈值。
- */
-export const CACHE_LIMIT = 500
+// CACHE_LIMIT / boundedSet 已迁至 bounded.ts（Track R 阶段 2）；CACHE_LIMIT 经
+// 文件顶部 re-export 保持公共导出键集合不变。
 
 /** B6：相册累积（mediaGroups）兜底上限；正常流程 timer 触发即清。 */
 export const MEDIA_GROUP_LIMIT = 100
-
-/**
- * B6：有界缓存写入。超过上限时按插入序淘汰最旧条目（Map 迭代序即插入序）；
- * 重新写入已有键会先删后写，使其回到队尾（最近使用优先保留）。淘汰只影响
- * 未被正常清理的陈旧条目——磁盘/宿主才是真相源，淘汰后重读即可，正常语义不变。
- */
-function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
-  map.delete(key)
-  map.set(key, value)
-  while (map.size > max) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) break
-    map.delete(oldest)
-  }
-}
 
 // PEOPLE_TTL_MS / PEOPLE_MAX / bindingsSaveSeq 已迁至 bindings-store.ts（文件顶部 re-export）。
 
@@ -377,28 +355,8 @@ function lastContextKeyboard(): InlineKeyboardMarkup {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-function contentToText(content: unknown): string {
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter((block): block is TextBlock => (block as { type?: string })?.type === 'text')
-    .map((block) => (block as TextBlock).text)
-    .join('')
-}
-
-/**
- * Reasoning text of one durable assistant message. DSH 0.2 records the model's
- * thinking as `reasoning` content blocks of the finalized `assistant/message`;
- * the streaming `assistant/chunk` events the bridge also understands never reach
- * a `session/event` listener on this host, so this is the reliable source.
- */
-function reasoningToText(content: unknown): string {
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter((block): block is { type?: string; text?: string } => (block as { type?: string })?.type === 'reasoning')
-    .map((block) => (typeof block.text === 'string' ? block.text : ''))
-    .filter((text) => text.length > 0)
-    .join('\n\n')
-}
+// contentToText / reasoningToText 已迁至 content.ts（Track R 阶段 2：宿主消息
+// 内容解析纯函数，event-mirror / history-page 共用）。
 
 function isRichUnsupportedError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err)
