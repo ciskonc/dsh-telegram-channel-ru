@@ -22,6 +22,7 @@
  * `allowedUserIds` in the same atomic mutation, so the two never disagree.
  */
 
+import { createHash } from 'node:crypto'
 import type { Volatile } from '@deepseek-ai/cordis'
 
 /** One person allowed to talk to the bot. */
@@ -272,15 +273,24 @@ export function resolveConfig(
 }
 
 /**
+ * B6：token 是 secret，不得以明文进入任何派生串。configSignature 以 token
+ * 的 SHA-256 指纹参与签名：同配置同签名、不同 token 不同签名（行为契约不变），
+ * 但签名串本身不含明文。
+ */
+function tokenFingerprint(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+/**
  * Stable identity of the values a running bridge depends on. Two resolutions
  * with the same signature need no restart; anything else (token, allowlist,
- * limits, rendering) rebuilds the bridge. The token is part of the signature
- * but is never logged.
+ * limits, rendering) rebuilds the bridge. The token participates only as a
+ * SHA-256 fingerprint (B6), never as plaintext.
  * @param resolved - a resolved configuration.
  */
 export function configSignature(resolved: ResolvedConfig): string {
   return JSON.stringify([
-    resolved.token,
+    tokenFingerprint(resolved.token),
     resolved.allowAllUsers,
     resolved.maxMessageLength,
     resolved.pollingTimeoutSec,

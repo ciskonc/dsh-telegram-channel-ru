@@ -203,3 +203,17 @@ test('the push mode reaches the resolved config through a volatile box and chang
   assert.equal(resolved.pushMode, 'stream')
   assert.notEqual(configSignature(resolveConfig({ pushMode: 'result' }, env)), configSignature(resolved))
 })
+
+test('configSignature 绝不嵌入明文 token，token 以 SHA-256 指纹参与', () => {
+  const secret = '123456:AAH-secret-token-xyz'
+  const env = {} as NodeJS.ProcessEnv
+  const signature = configSignature(resolveConfig({ token: secret }, env))
+  // 明文 token 及其片段不得进入签名串（签名可能进日志/调试输出）。
+  assert.ok(!signature.includes(secret), '签名串不得含 token 明文')
+  assert.ok(!signature.includes('AAH-secret-token-xyz'), '签名串不得含 token 片段')
+  // token 以 SHA-256 指纹（64 位十六进制）参与签名。
+  assert.match(signature, /"[0-9a-f]{64}"/, 'token 应以 SHA-256 指纹参与')
+  // 行为契约不变：同配置同签名、token 不同签名不同。
+  assert.equal(signature, configSignature(resolveConfig({ token: secret }, env)), '同配置应同签名')
+  assert.notEqual(signature, configSignature(resolveConfig({ token: `${secret}!` }, env)), 'token 不同应签名不同')
+})

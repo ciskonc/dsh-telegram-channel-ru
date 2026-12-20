@@ -105,7 +105,18 @@ function titleOf(summary: {
 
 /** Cache of names recovered from on-disk session logs (cold sessions have no projections). */
 const logInfoCache = new Map<string, LogInfo>()
-const logTitleCache = new Map<string, string | undefined>()
+
+/**
+ * B6：磁盘日志信息缓存上限。超限按插入序淘汰最旧条目——磁盘才是真相源，
+ * 被淘汰的会话下次访问会重新读盘，正常语义不变。导出供测试直接引用，
+ * 避免测试硬编码阈值。
+ */
+export const LOG_INFO_CACHE_LIMIT = 500
+
+/** B6 测试钩子：当前日志信息缓存条目数（上限守护用）。 */
+export function logInfoCacheSize(): number {
+  return logInfoCache.size
+}
 
 /** DSH stores sessions under `<home>/sessions/<escaped-cwd>/<dir>/session.v4.jsonl.zstd`. */
 function escapeCwdForStore(cwd: string): string {
@@ -202,6 +213,20 @@ function firstUserTextFromLog(file: string): LogInfo {
 }
 
 /**
+ * B6：有界写入——超过上限按插入序淘汰最旧条目；磁盘是真相源，被淘汰的
+ * 会话下次访问重新读盘，正常语义不变。
+ */
+function cacheLogInfo(bare: string, info: LogInfo): void {
+  logInfoCache.delete(bare)
+  logInfoCache.set(bare, info)
+  while (logInfoCache.size > LOG_INFO_CACHE_LIMIT) {
+    const oldest = logInfoCache.keys().next().value
+    if (oldest === undefined) break
+    logInfoCache.delete(oldest)
+  }
+}
+
+/**
  * Recover a session name from its log on disk. Cold sessions have no
  * projections, so this is what turns "Synthriders" (the project) into the real
  * first message of each session.
@@ -212,7 +237,7 @@ export function sessionLogInfo(sessionId: string, cwd?: string): LogInfo {
   if (cached) return cached
   const file = sessionLogFile(sessionId, cwd)
   const info: LogInfo = file ? firstUserTextFromLog(file) : { hasUserMessage: false }
-  logInfoCache.set(bare, info)
+  cacheLogInfo(bare, info)
   return info
 }
 

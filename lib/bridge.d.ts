@@ -51,6 +51,16 @@ export declare const MAX_MEDIA_BYTES: number;
 /** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
 export declare const ASK_REMINDER_MS: number;
 /**
+ * B6：会话/聊天级内存缓存的统一上限（titleCache、chatLookupFailed、
+ * historyCursors、pendingModels、thinkingSessions、callNames、lastTodos、
+ * lastPromptBySession 等）。正常负载远小于此值；超限按插入序淘汰最旧。
+ * 淘汰只影响未被正常清理的陈旧条目（重读即恢复），不改变正常语义。
+ * 导出供测试直接引用，避免测试硬编码阈值。
+ */
+export declare const CACHE_LIMIT = 500;
+/** B6：相册累积（mediaGroups）兜底上限；正常流程 timer 触发即清。 */
+export declare const MEDIA_GROUP_LIMIT = 100;
+/**
  * M5：联系人（people）保留策略。超过 30 天没再出现的联系人视为过期，加载、
  * 写入、响应与序列化都不再保留；总量超过上限时按 at 最旧淘汰。导出供
  * tests/bindings-store.test.ts 直接引用，避免测试硬编码阈值。

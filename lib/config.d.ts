@@ -145,8 +145,8 @@ export declare function resolveConfig(config?: RawTelegramChannelConfig, env?: N
 /**
  * Stable identity of the values a running bridge depends on. Two resolutions
  * with the same signature need no restart; anything else (token, allowlist,
- * limits, rendering) rebuilds the bridge. The token is part of the signature
- * but is never logged.
+ * limits, rendering) rebuilds the bridge. The token participates only as a
+ * SHA-256 fingerprint (B6), never as plaintext.
  * @param resolved - a resolved configuration.
  */
 export declare function configSignature(resolved: ResolvedConfig): string;

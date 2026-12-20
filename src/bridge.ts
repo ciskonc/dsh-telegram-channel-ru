@@ -369,6 +369,33 @@ const NOTICE_ACTIONS_TTL_MS = 24 * 60 * 60 * 1000
 const NOTICE_ACTIONS_MAX = 500
 
 /**
+ * B6：会话/聊天级内存缓存的统一上限（titleCache、chatLookupFailed、
+ * historyCursors、pendingModels、thinkingSessions、callNames、lastTodos、
+ * lastPromptBySession 等）。正常负载远小于此值；超限按插入序淘汰最旧。
+ * 淘汰只影响未被正常清理的陈旧条目（重读即恢复），不改变正常语义。
+ * 导出供测试直接引用，避免测试硬编码阈值。
+ */
+export const CACHE_LIMIT = 500
+
+/** B6：相册累积（mediaGroups）兜底上限；正常流程 timer 触发即清。 */
+export const MEDIA_GROUP_LIMIT = 100
+
+/**
+ * B6：有界缓存写入。超过上限时按插入序淘汰最旧条目（Map 迭代序即插入序）；
+ * 重新写入已有键会先删后写，使其回到队尾（最近使用优先保留）。淘汰只影响
+ * 未被正常清理的陈旧条目——磁盘/宿主才是真相源，淘汰后重读即可，正常语义不变。
+ */
+function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+/**
  * M5：联系人（people）保留策略。超过 30 天没再出现的联系人视为过期，加载、
  * 写入、响应与序列化都不再保留；总量超过上限时按 at 最旧淘汰。导出供
  * tests/bindings-store.test.ts 直接引用，避免测试硬编码阈值。
@@ -885,7 +912,13 @@ export class TelegramBridge {
       } catch {
         // Unknown to Telegram until they start the bot: keep just the number,
         // and do not ask again for a while.
-        this.chatLookupFailed.set(user.id, Date.now())
+        const failedAt = Date.now()
+        // B6：懒清理过期条目（读侧以 300s 窗口判定可否重试；清理后 get 返回
+        // undefined 同样可重试，语义一致），再按上限裁剪。
+        for (const [id, at] of this.chatLookupFailed) {
+          if (failedAt - at > 300_000) this.chatLookupFailed.delete(id)
+        }
+        boundedSet(this.chatLookupFailed, user.id, failedAt, CACHE_LIMIT)
       }
     }
     return {
@@ -1405,7 +1438,7 @@ export class TelegramBridge {
       }
       if (efforts.length > 1) {
         const pending = { ...option, efforts }
-        this.pendingModels.set(String(chatId), pending)
+        boundedSet(this.pendingModels, String(chatId), pending, CACHE_LIMIT)
         if (picker) picker.pendingModel = pending
         await this.client.answerCallbackQuery(cq.id)
         await this.sendEffortPicker(chatId, pending)
@@ -1759,7 +1792,7 @@ export class TelegramBridge {
         if (!row.named && !row.running && !sessionLogInfo(row.sessionId, row.cwd).hasUserMessage) row.blank = true
         return
       }
-      this.titleCache.set(row.sessionId, { at: row.updatedAt, title })
+      boundedSet(this.titleCache, row.sessionId, { at: row.updatedAt, title }, CACHE_LIMIT)
       row.title = title
       row.named = true
     }))
@@ -2307,7 +2340,7 @@ export class TelegramBridge {
       || Boolean((agent as { phase?: { kind?: string } }).phase?.kind
         && (agent as { phase?: { kind?: string } }).phase?.kind !== 'idle')
     agent.followup(message)
-    if (text.trim().length > 0) this.lastPromptBySession.set(sessionId, text)
+    if (text.trim().length > 0) boundedSet(this.lastPromptBySession, sessionId, text, CACHE_LIMIT)
     if (busy) {
       void this.enqueueNotice(chatId, '排队中：消息将在当前任务结束后处理')
     }
@@ -2479,7 +2512,16 @@ export class TelegramBridge {
         this.ctx.logger.error(this.redact(err))
       })
     }, MEDIA_GROUP_WINDOW_MS)
+    // B6：有界写入 + 兜底淘汰；被淘汰条目须清掉未触发的 timer，防迟到重复发送。
+    this.mediaGroups.delete(key)
     this.mediaGroups.set(key, entry)
+    while (this.mediaGroups.size > MEDIA_GROUP_LIMIT) {
+      const oldest = this.mediaGroups.keys().next().value
+      if (oldest === undefined) break
+      const stale = this.mediaGroups.get(oldest)
+      if (stale?.timer !== undefined) clearTimeout(stale.timer)
+      this.mediaGroups.delete(oldest)
+    }
   }
 
   /**
@@ -2709,13 +2751,9 @@ export class TelegramBridge {
       // Progress summary; ask_user is owned by the provider hook (avoids duplicates).
       const name = event.data?.name ?? 'tool'
       if (name === 'ask_user_question') return
-      this.thinkingSessions.set(id, false)
+      boundedSet(this.thinkingSessions, id, false, CACHE_LIMIT)
       if (event.data?.callId !== undefined) {
-        if (this.callNames.size > 400) {
-          const first = this.callNames.keys().next().value
-          if (first !== undefined) this.callNames.delete(first)
-        }
-        this.callNames.set(String(event.data.callId), String(name))
+        boundedSet(this.callNames, String(event.data.callId), String(name), CACHE_LIMIT)
       }
       // Subagent bookkeeping (spawn / steer / list / stop) stays off the phone:
       // the owner asked not to be told about subagent status, and the spoiler
@@ -2730,10 +2768,10 @@ export class TelegramBridge {
       for (const b of targets) {
         if (this.pushMode === 'stream') {
           // Per-process mode: every tool call is its own message.
-          await this.sendHtml(b.chatId, this.spoilerBlock(`🛠 ${escapeHtml(String(name))}`, detail))
+          await this.sendHtml(b.chatId, this.spoilerBlock(`🛠 ${String(name)}`, detail))
         } else if (this.pushMode === 'edit') {
           // One line first; the result fills in the summary when it arrives.
-          await this.addActivityBlock(b.chatId, this.spoilerBlock(`🛠 ${escapeHtml(String(name))}`, detail), callId, detail)
+          await this.addActivityBlock(b.chatId, this.spoilerBlock(`🛠 ${String(name)}`, detail), callId, detail)
           this.activityFor(b.chatId).toolCount += 1
         } else {
           // result mode: the card stays a single silent status line.
@@ -2747,7 +2785,7 @@ export class TelegramBridge {
     if (event.type === 'assistant/message') {
       const content = event.data.message.content
       const text = contentToText(content)
-      this.thinkingSessions.set(id, false)
+      boundedSet(this.thinkingSessions, id, false, CACHE_LIMIT)
       // Reasoning rides on the finalized message (see `reasoningToText`); a
       // streamed prefix in the buffer is the fallback, never both at once.
       const streamed = this.reasoningBuffers.get(id)
@@ -2809,7 +2847,7 @@ export class TelegramBridge {
           this.reasoningBuffers.set(id, (this.reasoningBuffers.get(id) ?? '') + delta)
         }
         if (this.thinkingSessions.get(id) !== true) {
-          this.thinkingSessions.set(id, true)
+          boundedSet(this.thinkingSessions, id, true, CACHE_LIMIT)
           for (const b of targets) this.setActivityStatus(b.chatId, '⏳ 思考中…')
         }
         return
@@ -2848,7 +2886,7 @@ export class TelegramBridge {
         data?: { todos?: Array<{ content?: string; status?: string }> }
       }).data
       const todos: Array<{ content?: string; status?: string }> = Array.isArray(todoData?.todos) ? todoData.todos : []
-      this.lastTodos.set(id, todos)
+      boundedSet(this.lastTodos, id, todos, CACHE_LIMIT)
       if (todos.length === 0) return
       const done = todos.filter((t) => t?.status === 'completed').length
       const current = todos.find((t) => t?.status === 'in_progress') ?? todos.find((t) => t?.status === 'pending')
@@ -4118,7 +4156,7 @@ export class TelegramBridge {
     const entry = card.toolBlocks.get(callId)
     if (entry === undefined) return
     const detail = [entry.args, outcome].filter((part) => part.length > 0).join('\n\n')
-    card.blocks[entry.index] = this.spoilerBlock(`🛠 ${escapeHtml(summary)}`, detail)
+    card.blocks[entry.index] = this.spoilerBlock(`🛠 ${summary}`, detail)
     this.scheduleActivity(chatId)
   }
 
@@ -4154,7 +4192,8 @@ export class TelegramBridge {
   /** Collapsible block: Telegram shows it as "expandable quote", hidden by default. */
   private spoilerBlock(title: string, body: string, limit = 3000): string {
     const text = body.length > limit ? `${body.slice(0, limit)}\n…（已截断）` : body
-    return `<blockquote expandable>${title}\n<pre>${escapeHtml(text)}</pre></blockquote>`
+    // B6：title 在此统一转义——调用方传原始文本，既防漏转义也防双重转义。
+    return `<blockquote expandable>${escapeHtml(title)}\n<pre>${escapeHtml(text)}</pre></blockquote>`
   }
 
   /** Whether this chat wants the model's reasoning as a spoiler (default: yes). */
@@ -4438,7 +4477,7 @@ export class TelegramBridge {
       } else if (event.type === 'tool/call') {
         if (!opts.tools) continue
         const args = typeof data.arguments === 'string' ? data.arguments : JSON.stringify(data.arguments ?? {})
-        blocks.push(this.spoilerBlock(`🛠 ${escapeHtml(String(data.name ?? 'tool'))}`, args))
+        blocks.push(this.spoilerBlock(`🛠 ${String(data.name ?? 'tool')}`, args))
       }
     }
     return { blocks, earliestSeq: earliest, hasMore, ...(cursor === undefined ? {} : { cursor }) }
@@ -4456,13 +4495,13 @@ export class TelegramBridge {
     // M6：每页一个新 token，开头就建条目——空页/无更多页也带可校验的 token。
     const token = newPickerToken()
     const known = this.historyCursors.get(String(chatId))
-    this.historyCursors.set(String(chatId), {
+    boundedSet(this.historyCursors, String(chatId), {
       sessionId,
       token,
       ...(known?.sessionId === sessionId
         ? { beforeSeq: known.beforeSeq, prevBeforeSeq: known.prevBeforeSeq, cursor: known.cursor }
         : {}),
-    })
+    }, CACHE_LIMIT)
     // The host's page() reader needs the session log cursor, and only the
     // snapshot frame hands it out: keep it per session for "earlier" pages.
     const cursor = known?.sessionId === sessionId ? known.cursor : undefined
@@ -4493,13 +4532,13 @@ export class TelegramBridge {
       buffer = buffer ? `${buffer}\n\n${block}` : block
     }
     await flush()
-    this.historyCursors.set(String(chatId), {
+    boundedSet(this.historyCursors, String(chatId), {
       sessionId,
       token,
       beforeSeq: page.earliestSeq,
       prevBeforeSeq: beforeSeq,
       ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
-    })
+    }, CACHE_LIMIT)
     await this.client.sendMessage(
       chatId,
       page.hasMore ? '已显示最新消息。更早的：' : '已显示全部会话历史。',

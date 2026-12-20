@@ -8,6 +8,9 @@ import {
   loadCatalogFromDisk,
   visibleSessionsForWorkspace,
   workspacesWithVisibleSessions,
+  sessionLogInfo,
+  LOG_INFO_CACHE_LIMIT,
+  logInfoCacheSize,
   type CatalogSnapshot,
 } from '../src/catalog.ts'
 
@@ -95,6 +98,28 @@ test('the disk catalog stops probing agents once a lookup turns out slow', () =>
     // One slow probe is enough to give up on the cosmetic ▶/▷ marker.
     assert.equal(probes, 1, '判定单次查询过慢后不应继续探测')
     assert.ok(elapsed < 2000, `不应长时间阻塞事件循环，实际 ${elapsed}ms`)
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('磁盘日志信息缓存有上限，淘汰后重读仍一致', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-tg-logcache-'))
+  const previousHome = process.env.DSH_HOME
+  try {
+    process.env.DSH_HOME = home
+    // 同一会话重复读取命中缓存（同一对象）。
+    const first = sessionLogInfo('cache-hit', '/proj/x')
+    const second = sessionLogInfo('cache-hit', '/proj/x')
+    assert.equal(first, second, '重复读取应命中缓存')
+    // 超过上限后裁剪：写入超过上限个数的不同会话。
+    for (let i = 0; i <= LOG_INFO_CACHE_LIMIT; i++) sessionLogInfo(`cache-sess-${i}`, '/proj/x')
+    assert.ok(logInfoCacheSize() <= LOG_INFO_CACHE_LIMIT, 'logInfoCache 应有上限')
+    // 关键流程正常：被淘汰的会话重新读取仍得到一致结果（磁盘是真相源）。
+    const refetched = sessionLogInfo('cache-hit', '/proj/x')
+    assert.equal(refetched.hasUserMessage, false, '淘汰后重读结果应一致')
   } finally {
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome

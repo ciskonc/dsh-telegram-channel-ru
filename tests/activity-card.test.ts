@@ -240,3 +240,27 @@ test('edit mode: a failed edit falls back to a fresh card', async (t) => {
   assert.ok(edits.length >= 1, 'the card was edited first')
   assert.equal(sent.length, 2, 'the failed edit started a new card')
 })
+
+test('edit mode: tool 调用 title 只转义一次（含 < & "）', async (t) => {
+  const sent: SentMessage[] = []
+  const edits: Edit[] = []
+  const { emit } = await boundBridge(t, sent, edits, 'spoiler-escape-edit')
+  await emit({ type: 'turn/start', data: {} })
+  await emit({ type: 'tool/call', data: { name: 'we<ird>&"tool', callId: 'c1', arguments: {} } })
+  await wait(EDIT_WINDOW_MS)
+  const html = edits.at(-1)?.text ?? ''
+  assert.ok(html.length > 0, '卡片应被编辑')
+  assert.ok(html.includes('we&lt;ird&gt;&amp;&quot;tool'), `title 应只转义一次：${html}`)
+  assert.ok(!html.includes('&amp;lt;'), '不得双重转义')
+  assert.ok(!html.includes('we<ird'), '原始 title 不得泄漏')
+})
+
+test('stream mode: tool 调用 title 只转义一次（含 < & "）', async (t) => {
+  const sent: SentMessage[] = []
+  const edits: Edit[] = []
+  const { emit } = await boundBridge(t, sent, edits, 'spoiler-escape-stream', 'stream')
+  await emit({ type: 'tool/call', data: { name: 'a<b>&"c', callId: 'c1', arguments: {} } })
+  const html = sent.at(-1)?.text ?? ''
+  assert.ok(html.includes('a&lt;b&gt;&amp;&quot;c'), `title 应只转义一次：${html}`)
+  assert.ok(!html.includes('&amp;lt;'), '不得双重转义')
+})

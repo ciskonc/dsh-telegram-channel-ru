@@ -33,6 +33,14 @@ export declare function isArchived(archivedIds: Set<string>, sessionId: string):
 /** `21.10 14:05` in local time — keeps untitled sessions distinguishable. */
 export declare function shortWhen(ms: number): string | undefined;
 /**
+ * B6：磁盘日志信息缓存上限。超限按插入序淘汰最旧条目——磁盘才是真相源，
+ * 被淘汰的会话下次访问会重新读盘，正常语义不变。导出供测试直接引用，
+ * 避免测试硬编码阈值。
+ */
+export declare const LOG_INFO_CACHE_LIMIT = 500;
+/** B6 测试钩子：当前日志信息缓存条目数（上限守护用）。 */
+export declare function logInfoCacheSize(): number;
+/**
  * Locate a session log file. Some stores name the directory `<uuid>`, others
  * `session-<uuid>`, so both spellings are probed — this was why half the
  * Synthriders rows had no recoverable name.

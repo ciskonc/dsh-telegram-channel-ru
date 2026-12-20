@@ -3426,3 +3426,83 @@ test('H4: an approval reaches only bound chats, even with /notify off (no off fi
     await s.bridge.stop()
   }
 })
+
+test('spoilerBlock 内部统一转义 title，且只转义一次', () => {
+  const sent: SentMessage[] = []
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: { list: () => [], roots: () => [], get: () => undefined },
+    on() { return () => {} },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+  })
+  const spoiler = (bridge as unknown as {
+    spoilerBlock: (title: string, body: string) => string
+  }).spoilerBlock('we<ird>&"tool', 'body text')
+  // title 应被转义一次：< > & " → 实体；不得出现双重转义（&amp;lt; 等）。
+  assert.ok(spoiler.includes('we&lt;ird&gt;&amp;&quot;tool'), `title 应转义一次：${spoiler}`)
+  assert.ok(!spoiler.includes('&amp;lt;'), '不得双重转义 <')
+  assert.ok(!spoiler.includes('&amp;quot;'), '不得双重转义 "')
+  assert.ok(!spoiler.includes('we<ird'), '原始 title 不得泄漏进 HTML')
+  // body 仍正常转义，结构不变。
+  assert.match(spoiler, /^<blockquote expandable>/)
+  assert.ok(spoiler.includes('<pre>body text</pre>'))
+})
+
+test('无界缓存有上限：超限淘汰最旧，最新条目与关键流程正常', async () => {
+  const sent: SentMessage[] = []
+  const followups: UserMessage[] = []
+  const sessionId = 'live-bounded'
+  const agent = makeAgent(sessionId, followups)
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: {
+      list: () => [agent],
+      roots: () => [agent],
+      get: (id: ReturnType<typeof SessionId>) => (String(id) === sessionId ? agent : undefined),
+    },
+    on() { return () => {} },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+  })
+  startTestBridge(bridge)
+  try {
+    await bindViaPicker(bridge, sent, 10, 1)
+    // 正常路径：绑定会话的 prompt 写入 lastPromptBySession。
+    await bridge.processUpdate(messageUpdate(10, 1, 'hello', 2))
+    const state = bridge as unknown as {
+      lastPromptBySession: Map<string, string>
+      mediaGroups: Map<string, unknown>
+      deliverPrompt: (chatId: number, sid: string, agent: unknown, text: string) => void
+      accumulateMediaGroup: (chatId: number, groupId: string, parts: unknown[]) => void
+    }
+    // lastPromptBySession：写入 501 个不同会话（超过上限 500）→ 有界。
+    const dummy = { followup() {} }
+    for (let i = 0; i < 501; i++) state.deliverPrompt(10, `s-${i}`, dummy, `p-${i}`)
+    assert.ok(state.lastPromptBySession.size <= 500, 'lastPromptBySession 应有上限')
+    assert.ok(!state.lastPromptBySession.has('s-0'), '最旧条目应被淘汰')
+    assert.ok(state.lastPromptBySession.has('s-500'), '最新条目应保留')
+    // 关键流程正常：绑定会话重新写入 prompt 后 /retry 仍重发最新内容。
+    await bridge.processUpdate(messageUpdate(10, 1, 'world', 3))
+    await bridge.processUpdate(messageUpdate(10, 1, '/retry', 4))
+    assert.ok(
+      followups.some((m) => JSON.stringify(m).includes('world')),
+      '/retry 应重发最新 prompt（关键流程正常）',
+    )
+    // mediaGroups：写入 101 个相册（超过上限 100）→ 有界。
+    for (let i = 0; i < 101; i++) state.accumulateMediaGroup(10, `g-${i}`, [{ type: 'text', text: 'x' }])
+    assert.ok(state.mediaGroups.size <= 100, 'mediaGroups 应有上限')
+  } finally {
+    await bridge.stop()
+  }
+})
