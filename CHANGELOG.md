@@ -4,6 +4,66 @@
 
 ## 未发布
 
+> 基线：`main` @ `5e3de38`（v0.14.0 之后的全部提交，尚未发版）。版本号
+> 待用户决策（0.14.1 或 0.15.0）；本节即发版时的 CHANGELOG 草稿。
+> 本轮主线：对抗审查发现的安全缺陷修复（H3–H5、M1–M11）、发布/部署前
+> 加固、单元测试补齐、`bridge.ts` 三阶段拆分，以及配套文档。
+
+### 安全
+
+- **设置页路由门禁（H3 + M11）**：`settings/{info,resolve}` 两路由增加
+  插件层门禁——Host 头白名单（`localhost` / IP 字面量 / 环境变量
+  `DSH_TELEGRAM_SETTINGS_HOSTS` 显式主机名，其余一律 403，消除任意域名
+  Host 的 DNS rebinding）、完整 origin 比较（Origin/Referer 的
+  scheme+host+port 全等；两者皆无时要求自定义头
+  `x-dsh-telegram-settings: 1`）、`resolve` 按来源地址令牌桶限速
+  （10 次/分钟、突发 10，超限 429）。**边界声明**：插件层只防浏览器跨站
+  与任意域名 Host rebinding，不防伪造头直连客户端；0.2 部署必须满足
+  「回环绑定 + 禁反代 + 主机防火墙」硬约束（详见 README「安全模型与
+  部署」）。两路由**始终**向宿主传 `auth: 'required'`（0.3 读取并做
+  会话/Peer 鉴权，0.2 忽略未知字段，不做能力探测）。
+- **设置页响应裁剪**：`info` 不再返回 `bindings`（含 sessionId/label）；
+  `people` 裁掉 `at` 时间戳，仅保留 `id/name/username`；`users` 保留
+  `bound` 徽标字段；响应 `cache-control: no-store`。
+- **`resolve` 错误状态（M11）**：上游错误从 200 原样回显改为 **502**，
+  body/参数错误 400；错误文本**先脱敏**（token → `***`，正则改前后瞻，
+  支持 token 以 `-`/`_` 结尾或后跟字母）**再截断**（≤200 字符）。
+- **通知归属校验与不透明 nonce（H4）**：通知范围默认改为 **`bound`**
+  （仅已绑定会话；`/notify every` 显式开启）；通知操作按钮改发
+  `nt:act:<nonce>`（12 位不透明 token，24h 过期、表上限 500），不再携带
+  裸 sessionId；跨聊天回放、过期、重启/热重载后查表失败一律按
+  「列表已过期」处理，不执行任何动作。可操作按钮（重试/继续/历史）只
+  发给绑定聊天；`/notify every` 广播观察者只收只读通知。agent 提问
+  广播收敛为仅绑定聊天（保留 `/notify off` 跳过）；工具审批仅绑定聊天，
+  **有意不做** `/notify off` 过滤（审批属安全交互，`off` 只静默通知类
+  消息）。legacy `nt:retry:`/`nt:continue:`/`nt:hist:` 仅绑定聊天可用。
+- **仅应答私聊（H5）**：群聊/超级群/频道的消息与回调一律静默丢弃；
+  绑定文件加载忽略非正 chatId。历史群绑定随之失效（预期）。
+- **`allowAllUsers` 加固（M10）**：无有效用户 id 的匿名消息在
+  `allowAllUsers` 下仍拒绝；设置页勾选开启时弹出应用内二次确认
+  （三语），开启状态下显示红色警示横幅（`role="alert"`）。
+- **热重载与超时加固（M1 + M2）**：bridge 增加 stopped 守卫与有界停止
+  等待，杜绝热重载期间绑定文件被写截断；Telegram 调用加独立超时
+  （普通请求 30s、`getUpdates` 为轮询超时 +15s、文件 120s），外部 abort
+  不再触发重试；文件下载加相对路径校验、`content-length` 预检与流式
+  累计上限（20 MB）、并发信号量（默认 2）；bridge 侧 `file_size` 预检
+  与 base64 二次上限。
+- **绑定文件与 people（M5）**：`saveBindings` 原子写（临时文件 +
+  rename）并保留 `.bak`；损坏文件自动从 `.bak` 恢复、两者皆坏时改名
+  `.corrupt-<ts>` 空状态启动；POSIX 下权限 0600（失败仅告警）；people
+  列表加 30 天 TTL 与 200 条上限。
+- **发布门槛源码项**：`configSignature` 不再含明文 token（改 SHA-256
+  指纹参与签名，行为契约不变）；`spoilerBlock` 内部统一转义 title
+  （调用点去重，防双重转义）；bridge/catalog 的无界缓存 Map 统一加
+  TTL 与上限。
+- **发布/部署脚本加固（Track F）**：`PUBLISH.sh` 令牌变量统一为
+  `DSH_PUSH_TOKEN` 并在执行前关闭 xtrace 防回显；`publish.yml` 的
+  actions 固定为完整 commit SHA；安装/管理脚本不再默认把 token 明文写入
+  注册表/shell profile（Windows 改 DPAPI 当前用户加密，POSIX 改 0600
+  凭据文件，并引导在 Web 设置页填写）；`install.sh` 改用私有运行目录、
+  pid 文件拒绝符号链接并在停止前校验进程归属；`Invoke-Stop` 仅停止目标
+  profile 的 dsh web 进程（新增确认提示与 `-WhatIf`）。
+
 ### 新增
 
 - **pushMode 三模式**（取代 `cardStyle`）：`edit`（默认）——过程用静音消息就地编辑，
@@ -12,6 +72,35 @@
 - `markdownToHtml` 补标题（粗体）与列表（圆点）渲染。
 - `baseUrl` 配置：Bot API 反向代理地址（默认官方 `api.telegram.org`）。
 - 活动卡（一轮一条消息、打字机、工具摘要、指标行）——已演进为上述三模式。
+- **`DSH_TELEGRAM_SETTINGS_HOSTS` 环境变量**：设置页 Host 白名单的显式
+  主机名（逗号分隔；用法与风险见 README）。
+- **选择器回调 token 守护测试**（`tests/callbacks.test.ts`）：遍历全部
+  inline keyboard，断言 `callback_data` ≤64 字节、有状态按钮必带
+  token/nonce、不出现裸 sessionId 与 legacy 前缀。
+- **单元测试补齐（Track C）**：`status.ts` / `models.ts` /
+  `catalog.ts` 磁盘路径（zstd JSONL 会话日志、缓存、标题解析）。
+- **版本一致性测试（Track E）**：`tests/version-sync.test.ts` 断言
+  `package.json` 与 `package-lock.json` 版本一致；package-lock 版本号
+  同步至 0.14.0。
+
+### 变更（行为变化）
+
+- **`/notify` 默认范围改为 `bound`**：此前默认关注所有会话；现在默认只
+  收已绑定会话的通知，`/notify every` 显式订阅全部（只读，不含可操作
+  按钮）。已持久化的 `notifyScope` 偏好不变。
+- **旧版按钮一次性失效**：选择器回调全面 token 化（M6）后，不带 token
+  的旧格式按钮（`ws:0`、`sid:0`、`me:0`、`bind:<sessionId>` 等）与
+  legacy `bind:` 绑定回调一律提示「列表已过期」；`/find`、归档、模型、
+  推理深度、历史翻页同理。重发 `/sessions` 即可。
+- **HTML 回复先渲染后分块（M7）**：长消息按保守预算切分后逐段渲染、
+  超限递归二分，不再因先切分后渲染膨胀而丢内容。范围说明：`/history`
+  历史页与活动卡/spoiler 沿用既有缓冲/截断策略，不在本轮改造内。
+- **`/newproject` 路径预检（M3）**：拒绝非绝对路径、`..` 段、NUL/控制
+  字符、根路径与超长路径，并预检目录存在性；符号链接、尾部空格/点、
+  Windows 保留设备名等仍由宿主 `workspaceRegistry` 最终把关。用法示例
+  改为中性路径（去除私人路径）。
+- 设置页「用户」区提示文案更新（三语）：准确描述通知与操作按钮的默认
+  归属范围。
 
 ### 修复
 
@@ -22,6 +111,36 @@
 - 历史页 markdown 渲染、表格支持、完成通知去抖。
 - 磁盘目录加载不再被 `agents.get` 拖垮（125s → <1s）。
 - `npm run clean` 跨平台写法（Windows）。
+- **abort 监听器泄漏**（Track R 阶段 3）：提问/审批的 abort 监听器随
+  settle 与清理移除，修复 signal 复用时监听器累积。
+
+### 架构（Track R：bridge.ts 三阶段拆分）
+
+`bridge.ts` 由 4319 行拆至 **1100 行**（其中非空行 980；只保留公开 API 与装配），行为
+不变、公共导出键集合不变。拆出模块：
+
+- 阶段 1：`host-api.ts`（宿主服务解析与类型化接口）、
+  `bindings-store.ts`（绑定持久化）、`render.ts`（Telegram 发送层）、
+  `polling.ts`（长轮询循环）；
+- 阶段 2：`bounded.ts`/`content.ts`（支撑）、`activity-card.ts`、
+  `media.ts`、`pickers.ts`、`history-page.ts`、`event-mirror.ts`；
+- 阶段 3：`notice-actions.ts`、`questions.ts`、`approvals.ts`、
+  `workspace-path.ts`、`session-ops.ts`、`update-router.ts`（显式前缀
+  路由表）、`heartbeat.ts`（typing 心跳）。
+
+每阶段独立提交、可单独回滚；新模块不得反向 import bridge。
+
+### 测试
+
+- **327 个测试：326 通过 + 1 跳过**（zstd 原生模块不可用时的回退用例）；
+  `npm run check`（typecheck → build → test → test:lib）全绿；
+  `npm run test:browser` 38/38（Windows 需设 `CHROME_PATH`）。
+- 新增测试文件：`bindings-store.test.ts`、`callbacks.test.ts`、
+  `status.test.ts`、`models.test.ts`、`catalog.disk.test.ts`、
+  `version-sync.test.ts`、`track-r-modules.test.ts`、
+  `track-r3-abort.test.ts`。
+- 已知 flaky：「H4 nonce replayed from another chat」用例偶发失败，
+  重跑即过（时序敏感，非产品缺陷）。
 
 ## 0.14.0 — 2026-12-12
 

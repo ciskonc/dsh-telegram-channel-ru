@@ -26,9 +26,10 @@
 
 - **`src/` 是唯一事实来源，`lib/` 是构建产物。** DSH 执行 `lib/index.js`，因此改完 `src/` 必须执行 `npm run build`（或完整执行 `npm run check`）。
 - `lib/` **要提交** —— 克隆后不做构建也能运行。构建产物可复现（已实测：删库重建 30/30 文件 hash 与入库版本字节级一致）。
-- `npm test` —— 针对 `src/` 的测试；`npm run test:lib` 检查 `lib/` 是否由当前 `src/` 构建；`npm run check` = typecheck → build → 测试 → test:lib。
+- `npm test` —— 针对 `src/` 的测试；`npm run test:lib` 检查 `lib/` 是否由当前 `src/` 构建；`npm run check` = typecheck → build → 测试 → test:lib。当前基线（main @ `5e3de38`）：**327 个测试 = 326 通过 + 1 跳过**（zstd 回退用例）；`npm run test:browser` 38 项（需 `CHROME_PATH`）。
 - **`client/client.js` —— 浏览器端一半（设置页面），不经构建。** 它是面向 `window.__ModuleLoader__` 的传统脚本，`tsc` 不处理它；直接修改、按原样提交。`npm run test:browser` 用真实 React 在 headless Chrome 中渲染它（**不在** `npm run check` 之内）。
   - **Windows 上必须设 `CHROME_PATH`** 才会真正执行，否则会静默跳过：上游的探测逻辑用 `sh -c 'command -v …'`，Windows 没有 `sh`。
+- **模块结构（Track R 拆分后）**：`bridge.ts`（1100 行，其中非空行 980）只保留公开 API 与装配；命令分发在 `update-router.ts`、选择器在 `pickers.ts`、通知动作在 `notice-actions.ts`、提问/审批镜像在 `questions.ts`/`approvals.ts`、发送层在 `render.ts`、长轮询在 `polling.ts`、绑定持久化在 `bindings-store.ts`、路径校验在 `workspace-path.ts` 等。各模块职责见 README「代码结构」一节。**新模块不得反向 import `bridge`**；公共导出键集合保持稳定（`tests/lib/consistency.test.ts` 守护）。
 - 详见 [BUILD.md](BUILD.md)。
 
 ---
@@ -40,6 +41,7 @@
 - 表单以**包名**为键注册到 `plugins.bundle.config` 槽位。
 - 保存 = `scope.mutate(ops)`（原子操作，只含变化字段）。插件监听 `loader/volatile-update`，停掉桥接（`getUpdates` 里的 `AbortSignal`！）并拉起新桥接；`getUpdates` 偏移随之迁移，更换令牌时重置。
 - 非密钥信息（令牌属主、来自 `getChat` 的名称、谁联系过机器人）经两条路由 `/plugins/dsh-telegram-channel-zh/settings/{info,resolve}` 提供（`src/settings-api.ts`）；令牌不会经过它们。
+- **这两条路由有插件层门禁**（Host 白名单 + 完整 origin 比较 + 自定义头 `x-dsh-telegram-settings: 1` + resolve 限速），且**始终**向宿主传 `auth: 'required'`（0.3 读取做会话/Peer 鉴权，0.2 忽略）。门禁只防浏览器跨站与任意域名 Host rebinding，**不防伪造头直连客户端**——0.2 部署必须满足回环绑定 + 禁反代 + 主机防火墙（见 README「安全模型与部署」）。`info` 响应做了白名单投影（无 `bindings`、`people` 无 `at`）。改动这两条路由时不得绕过该门禁。
 - 不要在客户端引入 Harness 的包：只能 `require('react')`（否则需要 `dsh.client.external` 并构建 bundle）。
 
 ---
@@ -47,23 +49,29 @@
 ## 多语言与文案
 
 - 客户端 `client/client.js` 内置 **ru / en / zh 三套字典**，键集合由 `tests/client-bundle.test.ts` 强制要求相等。`zh` 是本项目的主语言；`ru` / `en` 作为回退保留，**不要**随手删除。
-- Telegram 侧文案主入口是 `src/commands.ts` 的 `MSG` 对象（97 个键）；`src/bridge.ts` 中还有约 158 处**内联**文案。新增文案**优先加到 `MSG`**，避免同一语义出现多份措辞。
+- Telegram 侧文案主入口是 `src/commands.ts` 的 `MSG` 对象（98 个键）；Track R 拆分后仍有部分**内联**文案分散在各模块（`bridge.ts`、`update-router.ts`、`pickers.ts`、`questions.ts`、`media.ts` 等）。新增文案**优先加到 `MSG`**，避免同一语义出现多份措辞。
 - 改动任何文案都要对照术语表（`solution/术语表.md`，或导出目录中的《术语对照表.md》）：会话 / 工作区 / 绑定 / 归档 / 推理过程 / 折叠块 / 工具调用 / 压缩 / 令牌数。
 - **命令名、配置键、环境变量、API 名、回调前缀一律不译**（`/sessions`、`token`、`DSH_TELEGRAM_TOKEN`、`getMe`、`nt:hist:` 等）。
 
 ---
 
-## 已知缺陷（改动时注意，勿扩大）
+## 已知缺陷与安全边界（改动时注意，勿扩大）
 
-完整清单见项目审查报告。**未修复**的高危项（H1 安装源、H2 长轮询毒丸已修）：
+审查报告中的高危项**均已修复**（main @ `5e3de38`，详见 CHANGELOG「未发布」）：
 
-1. **`settings/info` 无鉴权** —— 宿主路由分发对插件路由不经过会话门禁，任何能连到 DSH 端口的人可读到白名单与绑定会话。
-2. **通知回调无归属校验** —— 按钮携带裸 `sessionId` 广播给所有聊天，多用户可跨用户读历史、重放 prompt、注入消息。
-3. **不拒绝群聊** —— 从不检查 `chat.type`，白名单用户在群里交互会让会话内容发进整个群。
+- ~~H1 安装源、H2 长轮询毒丸~~（早前已修）；
+- **H3 设置路由无门禁 + DNS rebinding** → 已修：Host 白名单 + 完整 origin 比较 + 自定义头 + 限速 + 响应投影（`settings-api.ts`）；
+- **H4 通知回调无归属校验** → 已修：`notifyScope` 默认 `bound`、不透明 nonce 按钮、广播收敛（`notice-actions.ts` 等）；
+- **H5 不拒绝群聊** → 已修：仅应答私聊（`update-router.ts` 入口）；
+- M1–M7、M10、M11 亦已修复（热重载/超时/绑定文件/选择器 token/分块/路径预检/allowAllUsers/resolve 状态码）。
 
-> 因此本插件**只建议按「单用户 + 仅绑定回环 + 不进群」的方式使用**，多用户或对外暴露前必须先修上面 3 条。
+**仍然有效的安全边界**（不是缺陷，是设计约束）：
 
-其他已知问题：仓库无 `.gitattributes`，Windows 上 `core.autocrlf=true` 会造成行尾噪音。
+1. **插件层门禁只防浏览器跨站与任意域名 Host rebinding**，不防伪造 Host/Origin/自定义头直连端口的客户端。DSH 0.2 部署必须满足：回环绑定（127.0.0.1/::1）+ 禁反代/隧道 + 主机防火墙；端口可达或配置 `DSH_TELEGRAM_SETTINGS_HOSTS` 显式主机名时的残余风险**在插件层无解**。0.3 由宿主 `auth:'required'`/Peer 鉴权解决。
+2. **多用户不区分会话访问权**：白名单内每人可见并绑定所有会话——这是既有设计，未在本轮改变。
+3. 仓库无 `.gitattributes`，Windows 上 `core.autocrlf=true` 会造成 `lib/` 行尾噪音；判断内容一致性用 `git hash-object` / `git diff --ignore-cr-at-eol`。
+
+> 部署与上线检查单见 README「安全模型与部署」与 `docs/HANDOFF.md`。
 
 ---
 
