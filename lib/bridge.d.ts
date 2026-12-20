@@ -221,10 +221,6 @@ export declare class TelegramBridge {
      */
     private ownsSession;
     private pollLoop;
-    private deliver;
-    private deliverHtml;
-    /** Retry an outbound call with capped linear backoff（实现已迁至 render.ts）。 */
-    private withRetry;
     /**
      * Send a notice; a leading `> ` keeps the quote look via a plain-text `> `
      * prefix. NB: NOT `<blockquote>` HTML — older Telegram clients cannot render

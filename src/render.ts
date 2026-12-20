@@ -8,6 +8,7 @@
  * 约束：本模块不依赖 bridge（避免循环依赖）；只依赖 format/client 的类型与纯函数。
  */
 import { escapeHtml, renderHtmlChunks } from './format.js'
+import { splitRichMarkdown } from './rich-format.js'
 import type { InlineKeyboardMarkup, TelegramClientLike } from './client.js'
 
 /**
@@ -28,14 +29,32 @@ export function spoilerBlock(title: string, body: string, limit = 3000): string 
   return `<blockquote expandable>${escapeHtml(title)}\n<pre>${escapeHtml(text)}</pre></blockquote>`
 }
 
+/**
+ * Rich Message API（Bot API sendRichMessage）不可用的错误识别。迁自 bridge.ts
+ * （Track R 阶段 3）：deliverRich 依赖它决定是否整体降级到 HTML。
+ */
+export function isRichUnsupportedError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /method not found|unknown method|not found|404|bad request|can't parse|rich message/i.test(message)
+}
+
 /** 发送层所需的宿主能力缝隙：bridge 注入自己的 client/sleep/长度上限/脱敏/logger。 */
 export interface DeliveryContext {
-  /** 仅用到 sendMessage；其余 client 能力仍归 bridge。 */
-  client: Pick<TelegramClientLike, 'sendMessage'>
+  /** sendMessage 用于 HTML/notice；sendRichMessage 用于 rich 降级（Track R 阶段 3）。 */
+  client: Pick<TelegramClientLike, 'sendMessage' | 'sendRichMessage'>
   sleep: (ms: number) => Promise<void>
   maxMessageLength: number
   redact(value: unknown): string
   logger: { warn(message: unknown): void; error(message: unknown): void }
+  /**
+   * Track R 阶段 3（自 bridge.deliver 迁入）：rich 降级所需的渲染模式缝隙。
+   * modeFor 决定该聊天用 rich 还是 html；renderPrefs 为降级时清掉的 per-chat
+   * 覆盖；saveBindings 持久化降级；setRenderingMode 设置全局回退。
+   */
+  modeFor: (chatId: number) => 'rich' | 'html'
+  renderPrefs: Map<string, 'rich' | 'html'>
+  saveBindings: () => void
+  setRenderingMode: (mode: 'rich' | 'html') => void
 }
 
 /**
@@ -83,6 +102,51 @@ export class DeliveryLayer {
         }
       }
     }
+  }
+
+  /**
+   * 渲染 markdown 并以 rich 优先投递；Rich Message API 不可用或持久失败时整体
+   * 降级 HTML。迁自 bridge.deliver（Track R 阶段 3），行为逐字不变：
+   * - 非 html 模式先试 rich（splitRichMarkdown 分块 + withRetry）；
+   * - 首块即报「rich 不支持」→ 全局降级（renderingMode=html、清 per-chat rich
+   *   覆盖、saveBindings），改走 deliverHtml；
+   * - rich 持久失败 → 记日志后降级 HTML，不丢消息。
+   */
+  async deliverRich(chatId: number, markdown: string): Promise<void> {
+    if (this.ctx.modeFor(chatId) !== 'html') {
+      let sentAny = false
+      try {
+        const chunks = splitRichMarkdown(markdown)
+        for (const chunk of chunks) {
+          try {
+            // Per-chunk retry: transient network blips must not drop a reply.
+            await this.withRetry(() => this.ctx.client.sendRichMessage(chatId, chunk))
+            sentAny = true
+          } catch (err) {
+            if (!sentAny && isRichUnsupportedError(err)) {
+              this.ctx.logger.warn(
+                'dsh-telegram-channel: Rich Message API unavailable, falling back to HTML rendering',
+              )
+              this.ctx.setRenderingMode('html')
+              // Rich API being gone is a server-wide fact: per-chat rich overrides
+              // must not bypass the global downgrade (modeFor prefers the override).
+              for (const [key, mode] of this.ctx.renderPrefs) {
+                if (mode === 'rich') this.ctx.renderPrefs.delete(key)
+              }
+              this.ctx.saveBindings()
+              await this.deliverHtml(chatId, markdown)
+              return
+            }
+            throw err
+          }
+        }
+        return
+      } catch (err) {
+        // Persistent rich failure → HTML fallback instead of dropping the message.
+        this.ctx.logger.warn(`dsh-telegram-channel: rich deliver failed (${this.ctx.redact(err)}), falling back to HTML`)
+      }
+    }
+    await this.deliverHtml(chatId, markdown)
   }
 
   /** HTML 发送；失败去标签降级为纯文本（与 deliverHtml 的 fallback 一致）。 */

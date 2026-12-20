@@ -54,7 +54,7 @@ import {
 // MSG / 回调前缀常量 / parseCommand / formatLastTurn / loadLastTurn / describeAgent /
 // displayLabel / loadSessionModels / formatStatusText / StatusInfo 已随命令处理迁至
 // update-router.ts（Track R 阶段 3）；bridge 不再使用。
-import { splitRichMarkdown } from './rich-format.js'
+// splitRichMarkdown 已随 deliver 迁至 render.ts（Track R 阶段 3：DeliveryLayer.deliverRich）。
 
 export interface TelegramBridgeOptions {
   token: string
@@ -159,10 +159,7 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
 // contentToText / reasoningToText 已迁至 content.ts（Track R 阶段 2：宿主消息
 // 内容解析纯函数，event-mirror / history-page 共用）。
 
-function isRichUnsupportedError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err)
-  return /method not found|unknown method|not found|404|bad request|can't parse|rich message/i.test(message)
-}
+// isRichUnsupportedError 已迁至 render.ts（Track R 阶段 3：随 deliver 迁入 DeliveryLayer.deliverRich）。
 
 // isNoQuestionAnswererError 已迁至 questions.ts（Track R 阶段 3：仅提问镜像使用）。
 
@@ -306,12 +303,18 @@ export class TelegramBridge {
       redact: (value) => this.redact(value),
     })
     // 发送层收敛（Track R 阶段 1）：client / sleep / 长度上限 / 脱敏 / logger 注入 DeliveryLayer。
+    // Track R 阶段 3：bridge.deliver 迁入 DeliveryLayer.deliverRich，渲染模式缝隙
+    // （modeFor/renderPrefs/saveBindings/setRenderingMode）随迁注入。
     this.delivery = new DeliveryLayer({
       client: this.client,
       sleep: this.sleep,
       maxMessageLength: this.maxMessageLength,
       redact: (value) => this.redact(value),
       logger: this.ctx.logger,
+      modeFor: (chatId) => this.modeFor(chatId),
+      renderPrefs: this.renderPrefs,
+      saveBindings: () => this.saveBindings(),
+      setRenderingMode: (mode) => { this.renderingMode = mode },
     })
     // 活动卡收敛（Track R 阶段 2）：activityCards Map 与 pushMode 三模式发送编排
     // （去抖/消息顺序/去重）迁入 ActivityCardBoard；client / pushMode / logger /
@@ -409,7 +412,7 @@ export class TelegramBridge {
       catalogHasSession: (sessionId) => this.sessionOps.catalogHasSession(sessionId),
       prefetchCatalog: () => this.sessionOps.prefetchCatalog(),
       enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
-      deliver: (chatId, markdown) => this.deliver(chatId, markdown),
+      deliver: (chatId, markdown) => this.delivery.deliverRich(chatId, markdown),
       sendHtml: (chatId, html) => this.sendHtml(chatId, html),
     })
     // 提问镜像收敛（Track R 阶段 3）：ask_user_question 镜像、双路径竞速、
@@ -468,7 +471,7 @@ export class TelegramBridge {
       rememberPerson: (from) => this.rememberPerson(from),
       saveBindings: () => this.saveBindings(),
       enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
-      deliver: (chatId, markdown) => this.deliver(chatId, markdown),
+      deliver: (chatId, markdown) => this.delivery.deliverRich(chatId, markdown),
       redact: (value) => this.redact(value),
       notificationMode: (chatId) => this.notificationMode(chatId),
       showReasoning: (chatId) => this.showReasoning(chatId),
@@ -927,55 +930,14 @@ export class TelegramBridge {
   // detect the recipient's client version, so the choice is per-chat and manual,
   // remembered forever. HTML mode is the compat default and works everywhere.
 
-
-  private async deliver(chatId: number, markdown: string): Promise<void> {
-    if (this.modeFor(chatId) !== 'html') {
-      let sentAny = false
-      try {
-        const chunks = splitRichMarkdown(markdown)
-        for (const chunk of chunks) {
-          try {
-            // Per-chunk retry: transient network blips must not drop a reply.
-            await this.withRetry(() => this.client.sendRichMessage(chatId, chunk))
-            sentAny = true
-          } catch (err) {
-            if (!sentAny && isRichUnsupportedError(err)) {
-              this.ctx.logger.warn(
-                'dsh-telegram-channel: Rich Message API unavailable, falling back to HTML rendering',
-              )
-              this.renderingMode = 'html'
-              // Rich API being gone is a server-wide fact: per-chat rich overrides
-              // must not bypass the global downgrade (modeFor prefers the override).
-              for (const [key, mode] of this.renderPrefs) {
-                if (mode === 'rich') this.renderPrefs.delete(key)
-              }
-              this.saveBindings()
-              await this.deliverHtml(chatId, markdown)
-              return
-            }
-            throw err
-          }
-        }
-        return
-      } catch (err) {
-        // Persistent rich failure → HTML fallback instead of dropping the message.
-        this.ctx.logger.warn(`dsh-telegram-channel: rich deliver failed (${this.redact(err)}), falling back to HTML`)
-      }
-    }
-    await this.deliverHtml(chatId, markdown)
-  }
-
-  private async deliverHtml(chatId: number, markdown: string): Promise<void> {
-    // M7：先渲染后切分——实现已迁至 render.ts（DeliveryLayer.deliverHtml）。
-    await this.delivery.deliverHtml(chatId, markdown)
-  }
+  // deliver（rich 优先 + 整体降级）已迁至 render.ts 的 DeliveryLayer.deliverRich
+  // （Track R 阶段 3）；bridge 的注入回调与 update-router/event-mirror 均经
+  // this.delivery.deliverRich 走同一条降级路径，行为不变。
 
   // ── Stability & interactivity helpers ──
 
-  /** Retry an outbound call with capped linear backoff（实现已迁至 render.ts）。 */
-  private async withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
-    return this.delivery.withRetry(fn, tries)
-  }
+  // deliverHtml / withRetry 薄代理已删除（Track R 阶段 3）：实现一直在 render.ts
+  // DeliveryLayer，bridge.deliver 迁出后 bridge 内再无调用点。
 
   /**
    * Send a notice; a leading `> ` keeps the quote look via a plain-text `> `
