@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import * as nodeZlib from 'node:zlib'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +7,18 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { resolveApiProxy } from './apiproxy.js'
 import { describeAgent, isSubagentSession, workspaceName } from './label.js'
+import {
+  debugLog,
+  hostService,
+  type ProjectionBlock,
+  type SessionControllerHost,
+  type SessionListItem,
+  type WorkspaceRegistryHost,
+} from './host-api.js'
+
+// hostService / debugLog 已迁至 host-api.ts（Track R 阶段 1：统一宿主服务解析）。
+// 此处 re-export 保持既有导入方（bridge.ts 等）的引用路径不变。
+export { debugLog, hostService }
 
 export interface WorkspaceRow {
   id: string
@@ -265,93 +277,9 @@ function projectionTitle(summary: {
   return undefined
 }
 
-/** Host services that DSH >= 0.2 exposes instead of the old `apiProxy`. */
-interface HostServices {
-  sessionController?: {
-    list?: (signal?: AbortSignal) => Promise<SessionListItem[]>
-    projections?: (request: { sessionId: string }, signal?: AbortSignal) => Promise<ProjectionBlock | null>
-  }
-  workspaceRegistry?: {
-    list?: () => Array<{ id: string; path: string; title: string; sessionIds: string[] }>
-    archivedSessionIds?: string[]
-  }
-}
-
-interface ProjectionBlock {
-  kind?: string
-  values?: {
-    title?: string | null
-    titleInput?: { first?: { text?: string } | null } | null
-  }
-}
-
-interface SessionListItem {
-  sessionId: string
-  updatedAt?: number
-  running?: boolean
-  blank?: boolean
-  origin?: string
-  cwd?: string
-  projections?: ProjectionBlock
-}
-
-/**
- * Diagnostics land in a file: the cordis logger does not reach the journal, so
- * a silent fallback would otherwise be invisible.
- */
-export function debugLog(line: string): void {
-  try {
-    const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
-    const file = join(home, 'telegram-channel-debug.log')
-    try {
-      if (statSync(file).size > 256_000) return
-    } catch {
-      mkdirSync(join(file, '..'), { recursive: true })
-    }
-    appendFileSync(file, `${new Date().toISOString()} ${line}\n`)
-  } catch {
-    // diagnostics must never break the bot
-  }
-}
-
-type ServiceReader = Context & {
-  get?: (service: string, strict?: boolean) => unknown
-  root?: { get?: (service: string, strict?: boolean) => unknown }
-}
-
-/**
- * Read a host service through every route cordis offers: strict `get`, loose
- * `get(name, false)` (returns services whose providing fiber is not ACTIVE),
- * the plain property, and the root context. Each attempt is logged, so a
- * fallback is explainable after the fact instead of silent.
- */
-export function hostService<T>(ctx: Context, name: string): T | undefined {
-  const reader = ctx as ServiceReader
-  const attempts: Array<[string, () => unknown]> = [
-    ['get', () => (typeof reader.get === 'function' ? reader.get.call(ctx, name) : undefined)],
-    ['get-loose', () => (typeof reader.get === 'function' ? reader.get.call(ctx, name, false) : undefined)],
-    ['property', () => (reader as unknown as Record<string, unknown>)[name]],
-    ['root-get-loose', () => {
-      const root = reader.root
-      return typeof root?.get === 'function' ? root.get.call(root, name, false) : undefined
-    }],
-  ]
-  for (const [label, read] of attempts) {
-    let value: unknown
-    try {
-      value = read()
-    } catch (err) {
-      debugLog(`hostService ${name} [${label}]: threw ${String(err)}`)
-      continue
-    }
-    if (value !== undefined && value !== null) {
-      debugLog(`hostService ${name} [${label}]: ok`)
-      return value as T
-    }
-    debugLog(`hostService ${name} [${label}]: undefined`)
-  }
-  return undefined
-}
+// HostServices / ProjectionBlock / SessionListItem 类型与 hostService / debugLog 解析函数
+// 已迁至 host-api.ts（Track R 阶段 1：统一宿主服务解析）。SessionListItem / ProjectionBlock
+// 由顶部 import 引入；hostService / debugLog 在顶部 re-export 以保持既有引用路径。
 
 /** Host services answer either an array or an envelope; unwrap both. */
 function asRows<T>(value: unknown): T[] | undefined {
@@ -376,10 +304,13 @@ function describeShape(value: unknown): string {
   return typeof value
 }
 
-function hostServices(ctx: Context): HostServices {
+function hostServices(ctx: Context): {
+  sessionController?: SessionControllerHost
+  workspaceRegistry?: WorkspaceRegistryHost
+} {
   return {
-    sessionController: hostService<HostServices['sessionController']>(ctx, 'sessionController'),
-    workspaceRegistry: hostService<HostServices['workspaceRegistry']>(ctx, 'workspaceRegistry'),
+    sessionController: hostService<SessionControllerHost>(ctx, 'sessionController'),
+    workspaceRegistry: hostService<WorkspaceRegistryHost>(ctx, 'workspaceRegistry'),
   }
 }
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveApiProxy } from './apiproxy.js'
-import { hostService } from './catalog.js'
+import { hostService, type ModelCatalogShape, type SessionControllerHost } from './host-api.js'
 
 export interface ModelOption {
   provider: string
@@ -39,43 +39,14 @@ async function call(fn: ApiFn | undefined, payload: unknown): Promise<unknown> {
   return fn({ rpcId: randomUUID(), payload })
 }
 
-/** `sessionController.modelCatalog()` on DSH >= 0.2 (the old apiProxy route is gone). */
-interface HostModelCatalog {
-  default?: { provider: string; model: string; reasoningEffort?: string }
-  routableProviders?: string[]
-  groups?: Array<{
-    id: string
-    name: string
-    models: Array<{
-      id: string
-      name: string
-      reasoning?: { efforts?: Array<{ id: string; name: string }> }
-    }>
-  }>
-}
-
-interface HostSessionController {
-  modelCatalog?: () => Promise<HostModelCatalog>
-  selectModel?: (request: {
-    sessionId: string
-    provider: string
-    model: string
-    reasoningEffort?: string
-  }) => Promise<{ selected: { provider: string; model: string; reasoningEffort?: string } }>
-  create?: (request: {
-    workspaceId?: string
-    cwd?: string
-    sessionId?: string
-    agentPreset?: string
-  }) => Promise<{ sessionId: string; agentPreset?: string }>
-}
-
-function hostController(ctx: Context): HostSessionController | undefined {
-  return hostService<HostSessionController>(ctx, 'sessionController')
+// HostModelCatalog / HostSessionController 已迁至 host-api.ts（Track R 阶段 1：
+// ModelCatalogShape / SessionControllerHost），消除内联平行定义。
+function hostController(ctx: Context): SessionControllerHost | undefined {
+  return hostService<SessionControllerHost>(ctx, 'sessionController')
 }
 
 function optionsFromGroups(
-  groups: HostModelCatalog['groups'],
+  groups: ModelCatalogShape['groups'],
 ): ModelOption[] {
   const options: ModelOption[] = []
   for (const group of groups ?? []) {
