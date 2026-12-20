@@ -1,0 +1,141 @@
+/**
+ * update-router.ts —— Telegram 更新路由与命令处理（Track R 阶段 3，迁自 bridge.ts）。
+ *
+ * 职责：
+ * - route(update)：processUpdate 的入口分发——callback_query 走 routeCallback，
+ *   消息走 routeMessage；
+ * - routeMessage：H5 私聊检查与 M10 鉴权保留在入口（群聊静默丢弃、未授权拒绝），
+ *   随后文本/媒体/pendingProject/命令分发；命令分发用显式 switch（parseCommand）；
+ * - routeCallback：H5 私聊检查与 M10 鉴权保留在入口，随后是显式前缀路由表
+ *   （ASK/APPROVAL/nonce/legacy/picker/history/model/effort 等 20+ 前缀），
+ *   消除原 handleCallback 的长 if-else 链；
+ * - 命令处理函数（sendLastTurn/sendStatus/requestCompact/.../unarchiveSessionById）
+ *   原样自 bridge 迁出，行为不变。
+ *
+ * 约束：本模块不得 import bridge（避免循环依赖）；与 session-ops 等模块之间用
+ * 注入的实例/回调，不互相 import。状态（bindings/pendingProject/各 prefs Map）以
+ * bridge 拥有的引用注入，方法（saveBindings/enqueueNotice/deliver/redact/...）经回调注入。
+ */
+import type { Context } from '@deepseek-ai/cordis';
+import type { Binding } from './bindings-store.js';
+import { type PickersBoard } from './pickers.js';
+import { type HistoryPages } from './history-page.js';
+import { type QuestionsBoard } from './questions.js';
+import { type ApprovalsBoard } from './approvals.js';
+import { type MediaHandler } from './media.js';
+import { type NoticeActions } from './notice-actions.js';
+import { type SessionOps } from './session-ops.js';
+import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from './client.js';
+export interface UpdateRouterDeps {
+    client: TelegramClientLike;
+    ctx: Context;
+    allowAllUsers: boolean;
+    allowedUserIds: number[];
+    bindings: Map<string, Binding>;
+    pendingProject: Set<number>;
+    busySessions: Set<string>;
+    lastPromptBySession: Map<string, string>;
+    compacting: Set<string>;
+    compactAborts: Map<string, AbortController>;
+    lastTodos: Map<string, Array<{
+        content?: string;
+        status?: string;
+    }>>;
+    notifyPrefs: Map<string, 'all' | 'errors' | 'off'>;
+    notifyScope: Map<string, 'bound' | 'every'>;
+    renderPrefs: Map<string, 'rich' | 'html'>;
+    reasoningPrefs: Map<string, boolean>;
+    historyToolPrefs: Map<string, boolean>;
+    pickers: PickersBoard;
+    questions: QuestionsBoard;
+    approvals: ApprovalsBoard;
+    history: HistoryPages;
+    media: MediaHandler;
+    notice: NoticeActions;
+    sessionOps: SessionOps;
+    isStopped: () => boolean;
+    rememberChat: (chatId: number) => void;
+    rememberPerson: (from: {
+        id?: number;
+        first_name?: string;
+        last_name?: string;
+        username?: string;
+    } | undefined) => void;
+    saveBindings: () => void;
+    enqueueNotice: (chatId: number, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>;
+    deliver: (chatId: number, markdown: string) => Promise<void>;
+    redact: (value: unknown) => string;
+    notificationMode: (chatId: number) => 'all' | 'errors' | 'off';
+    showReasoning: (chatId: number) => boolean;
+    showHistoryTools: (chatId: number) => boolean;
+    modeFor: (chatId: number) => 'rich' | 'html';
+    getRenderingMode: () => 'rich' | 'html';
+    setRenderingMode: (mode: 'rich' | 'html') => void;
+    ownsSession: (chatId: number, sessionId: string) => boolean;
+}
+/**
+ * 更新路由器：processUpdate/handleCallback 的分发与命令处理。路由入口保留
+ * H5 私聊检查与 M10 鉴权；命令处理函数原样自 bridge 迁出，行为不变。
+ */
+export declare class UpdateRouter {
+    private readonly deps;
+    constructor(deps: UpdateRouterDeps);
+    /** processUpdate 的入口：callback_query 走 routeCallback，消息走 routeMessage。 */
+    route(update: TelegramUpdate): Promise<void>;
+    /** 消息分发：H5 私聊检查与 M10 鉴权保留在入口。 */
+    private routeMessage;
+    /** 回调分发：H5 私聊检查与 M10 鉴权保留在入口，随后是显式前缀路由表。 */
+    private routeCallback;
+    /**
+     * M6：所有旧格式 / token 不符 / 快照缺失回调的统一应答——不执行任何副作用
+     * （不绑定、不归档、不翻页、不写状态），只告诉用户列表已过期。
+     */
+    private answerStale;
+    private bindSession;
+    private sendLastTurn;
+    private sendStatus;
+    private requestCompact;
+    /** 等待压缩落定并汇报结果（不阻塞轮询循环）。 */
+    private runCompaction;
+    /**
+     * 投递文本到绑定会话。public：MediaHandler.handleTextDocument 经 bridge 注入的
+     * 延迟回调使用（Track R 阶段 3）；processUpdate 的 'plain' 分支亦调用。
+     */
+    followupBound(chatId: number, text: string): Promise<void>;
+    /** Send text to an explicit session (H4: only a session this chat owns). */
+    private followupSession;
+    private deliverPrompt;
+    /** /retry: re-send the last text prompt of this chat's session. */
+    private retryLastPrompt;
+    private handleRichCommand;
+    private stopBound;
+    private sendMission;
+    /** /history [beforeSeq] | /history tools on|off: история сессии и её настройки. */
+    private handleHistoryCommand;
+    /** `/history tools [on|off]` — помнить, показывать ли вызовы инструментов. */
+    private handleHistoryToolsCommand;
+    /** /new: create a session in the bound session's workspace and attach to it. */
+    private newSessionHere;
+    /**
+     * Create a session in a workspace (or a directory) and bind the chat to it.
+     * Works on both host generations: `sessionController.create` on DSH 0.2 and
+     * `apiProxy.sessions.create` on 0.1.x.
+     */
+    private createSessionInTarget;
+    /** /newproject: add a directory to the workspace registry (DSH 0.2). */
+    private createWorkspaceFromText;
+    /** /archive: move the bound session to the archive and unbind the chat. */
+    private archiveBound;
+    /**
+     * Archive one session through the host registry. `stopActivity` is requested
+     * so a running session is stopped instead of being refused: an archived
+     * session must not keep burning tokens.
+     */
+    private archiveSessionById;
+    /** /notify: what this chat receives, and about which sessions. */
+    private handleNotifyCommand;
+    /** `/reasoning [on|off]` — remember whether reasoning is mirrored into this chat. */
+    private handleReasoningCommand;
+    /** Restore one session from the archive (host registry, DSH 0.2). */
+    private unarchiveSessionById;
+}

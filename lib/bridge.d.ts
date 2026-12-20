@@ -43,6 +43,7 @@ export interface BotIdentity {
     username?: string;
     name?: string;
 }
+/** ── Stability & interactivity additions: local types (host seam shapes mirrored structurally) ── */
 export { ASK_REMINDER_MS } from './questions.js';
 export declare class TelegramBridge {
     private readonly ctx;
@@ -125,6 +126,8 @@ export declare class TelegramBridge {
     private readonly questions;
     /** 审批镜像（Track R 阶段 3）：pendingApprovalsTG 所有权与双路径竞速已迁至 ApprovalsBoard。 */
     private readonly approvals;
+    /** 更新路由（Track R 阶段 3）：processUpdate/handleCallback 分发与命令处理已迁至 UpdateRouter。 */
+    private readonly router;
     private disposeApprovalHook;
     /** sessionId → latest todo snapshot (/mission) */
     private readonly lastTodos;
@@ -209,12 +212,6 @@ export declare class TelegramBridge {
     /** Record the person behind an update (name and @username for the settings page). */
     private rememberPerson;
     processUpdate(update: TelegramUpdate): Promise<void>;
-    private handleCallback;
-    /**
-     * M6：所有旧格式 / token 不符 / 快照缺失回调的统一应答——不执行任何副作用
-     * （不绑定、不归档、不翻页、不写状态），只告诉用户列表已过期。
-     */
-    private answerStale;
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;
     /**
@@ -223,20 +220,7 @@ export declare class TelegramBridge {
      * callback buttons, entry-point guards and the nonce table alike.
      */
     private ownsSession;
-    private bindSession;
-    private sendLastTurn;
-    private sendStatus;
-    private requestCompact;
-    /** 等待压缩落定并汇报结果（不阻塞轮询循环）。 */
-    private runCompaction;
-    private followupBound;
-    /** Send text to an explicit session (H4: only a session this chat owns). */
-    private followupSession;
-    private deliverPrompt;
-    /** /retry: re-send the last text prompt of this chat's session. */
-    private retryLastPrompt;
     private pollLoop;
-    private handleRichCommand;
     private deliver;
     private deliverHtml;
     /** Retry an outbound call with capped linear backoff（实现已迁至 render.ts）。 */
@@ -254,41 +238,11 @@ export declare class TelegramBridge {
     private startTypingHeartbeat;
     private stopTypingHeartbeat;
     private stopAllHeartbeats;
-    private stopBound;
-    private sendMission;
-    /** /history [beforeSeq] | /history tools on|off: история сессии и её настройки. */
-    private handleHistoryCommand;
-    /** `/history tools [on|off]` — помнить, показывать ли вызовы инструментов. */
-    private handleHistoryToolsCommand;
-    /** /new: create a session in the bound session's workspace and attach to it. */
-    private newSessionHere;
-    /**
-     * Create a session in a workspace (or a directory) and bind the chat to it.
-     * Works on both host generations: `sessionController.create` on DSH 0.2 and
-     * `apiProxy.sessions.create` on 0.1.x.
-     */
-    private createSessionInTarget;
-    /** /newproject: add a directory to the workspace registry (DSH 0.2). */
-    private createWorkspaceFromText;
-    /** /archive: move the bound session to the archive and unbind the chat. */
-    private archiveBound;
-    /**
-     * Archive one session through the host registry. `stopActivity` is requested
-     * so a running session is stopped instead of being refused: an archived
-     * session must not keep burning tokens.
-     */
-    private archiveSessionById;
-    /** /notify: what this chat receives, and about which sessions. */
-    private handleNotifyCommand;
     private notificationMode;
     /** Send pre-built HTML; if Telegram rejects the markup, fall back to plain. */
     private sendHtml;
     /** Whether this chat wants the model's reasoning as a spoiler (default: yes). */
     private showReasoning;
-    /** `/reasoning [on|off]` — remember whether reasoning is mirrored into this chat. */
-    private handleReasoningCommand;
-    /** Restore one session from the archive (host registry, DSH 0.2). */
-    private unarchiveSessionById;
     /** Whether this chat wants tool calls in /history (default: yes). */
     private showHistoryTools;
     /** 持久化状态视图：把 bridge 各字段聚合为 bindings-store 的容器（offset 用回调显式交接）。 */

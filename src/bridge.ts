@@ -1,24 +1,11 @@
-import { Buffer } from 'node:buffer'
 // randomUUID 已随 issueNoticeNonce 迁至 notice-actions.ts（Track R 阶段 3）。
 // statSync / posix / win32 已随路径校验纯函数迁至 workspace-path.ts（Track R 阶段 3）。
+// Buffer / Agent / createUserMessage / SessionId / isAuthorized / resolveApiProxy /
+// SessionRow 已随命令处理迁至 update-router.ts（Track R 阶段 3）。
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
-import { SessionId } from '@deepseek-ai/dsh-session/types'
-import { isAuthorized } from './auth.js'
 import type { TelegramUserEntry } from './config.js'
 import { DEFAULT_PUSH_MODE, type PushMode } from './config.js'
-import { resolveApiProxy } from './apiproxy.js'
-import { type SessionRow } from './catalog.js'
-import {
-  hostService,
-  serviceOf,
-  type ApprovalRequest,
-  type CommandsRuntimeHost,
-  type SessionControllerHost,
-  type UserQuestionRequest,
-  type WorkspaceRegistryHost,
-} from './host-api.js'
+import { type ApprovalRequest, type UserQuestionRequest } from './host-api.js'
 import { boundedSet, CACHE_LIMIT } from './bounded.js'
 import {
   isPersonFresh,
@@ -34,30 +21,15 @@ import {
 import { DeliveryLayer, redactToken } from './render.js'
 import { PollLoopRunner } from './polling.js'
 import { ActivityCardBoard } from './activity-card.js'
-import { MediaHandler, isImageDocument } from './media.js'
-import {
-  PickersBoard,
-  parseTokenCallback,
-  parseIndexPayload,
-  WS_CB,
-  SID_CB,
-  BACK_WS_CB,
-  MODEL_CB,
-  EFFORT_CB,
-  BACK_MODEL_CB,
-  ARC_CB,
-  NEW_SID_CB,
-  NEW_WS_CB,
-  UNARC_CB,
-  ARCLIST_CB,
-  BACK_SESS_CB,
-} from './pickers.js'
-import { HistoryPages, HIST_CB, HIST_TOOLS_CB } from './history-page.js'
+import { MediaHandler } from './media.js'
+import { PickersBoard } from './pickers.js'
+import { HistoryPages } from './history-page.js'
 import { EventMirror } from './event-mirror.js'
 import { NoticeActions } from './notice-actions.js'
 import { QuestionsBoard } from './questions.js'
 import { ApprovalsBoard } from './approvals.js'
 import { SessionOps } from './session-ops.js'
+import { UpdateRouter } from './update-router.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -69,24 +41,20 @@ export { CACHE_LIMIT } from './bounded.js'
 // （Track R 阶段 2）；此处 re-export 保持公共导出键集合不变。
 export { MAX_TEXT_FILE_BYTES, MAX_MEDIA_BYTES, MEDIA_GROUP_LIMIT } from './media.js'
 // validateWorkspacePathSyntax / checkWorkspaceDir / WorkspacePathCheck 已迁至
-// workspace-path.ts（Track R 阶段 3）；bridge 内部 createWorkspaceFromText 使用，
-// 此处 import + re-export 保持公共导出键集合不变。
-import { validateWorkspacePathSyntax, checkWorkspaceDir } from './workspace-path.js'
+// workspace-path.ts（Track R 阶段 3）；createWorkspaceFromText 迁至 update-router 后
+// bridge 不再 import 使用，仅 re-export 保持公共导出键集合不变。
 export { validateWorkspacePathSyntax, checkWorkspaceDir } from './workspace-path.js'
 export type { WorkspacePathCheck } from './workspace-path.js'
 import {
   TelegramClient,
   type InlineKeyboardMarkup,
   type TelegramClientLike,
-  type TelegramMessage,
   type TelegramUpdate,
 } from './client.js'
-import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, BIND_CB_PREFIX, parseCommand } from './commands.js'
+// MSG / 回调前缀常量 / parseCommand / formatLastTurn / loadLastTurn / describeAgent /
+// displayLabel / loadSessionModels / formatStatusText / StatusInfo 已随命令处理迁至
+// update-router.ts（Track R 阶段 3）；bridge 不再使用。
 import { splitRichMarkdown } from './rich-format.js'
-import { formatLastTurn, loadLastTurn } from './history.js'
-import { describeAgent, displayLabel } from './label.js'
-import { loadSessionModels } from './models.js'
-import { formatStatusText, type StatusInfo } from './status.js'
 
 export interface TelegramBridgeOptions {
   token: string
@@ -143,8 +111,7 @@ export interface BotIdentity {
 // UserQuestionRequest / ApprovalRequest / ProjectionRegistryHost / CommandsRuntimeHost
 // 已迁至 host-api.ts（Track R 阶段 1：宿主缝隙类型集中），bridge 改为 import 使用。
 
-/** command-compact 的 CommandResult.kind 值。 */
-type CompactCommandKind = 'success' | 'error'
+// CompactCommandKind / translateCompactResult 已迁至 update-router.ts（Track R 阶段 3）。
 
 // WireContentPart 已迁至 host-api.ts（Track R 阶段 1：宿主线格式集中）。
 
@@ -156,32 +123,6 @@ type CompactCommandKind = 'success' | 'error'
 // ASK_REMINDER_MS 已迁至 questions.ts（Track R 阶段 3）；此处 re-export 保持
 // 公共导出键集合不变（index.ts `export * from './bridge.js'`）。
 export { ASK_REMINDER_MS } from './questions.js'
-
-/**
- * 把 command-compact 返回的英文结果翻译成 TG 中文回复。
- * 文案以宿主 @deepseek-ai/dsh-command-compact 的固定输出为准；无法识别时返回
- * undefined，由调用方回退为「压缩失败 + 原文详情」。
- */
-function translateCompactResult(result: { kind: string; text?: string } | undefined): string | undefined {
-  const kind = result?.kind as CompactCommandKind | undefined
-  const text = result?.text ?? ''
-  if (kind === 'success') {
-    const m = /Compacted (\d+) history items \(~(\d+) tokens\)/.exec(text)
-    if (m) return MSG.COMPACT_DONE(Number(m[1]), Number(m[2]))
-    if (/No compactable history yet/.test(text)) return MSG.COMPACT_NOTHING
-    return undefined
-  }
-  if (kind === 'error') {
-    if (/active compaction|not idle/.test(text)) return MSG.COMPACT_BUSY
-    if (/^Compaction cancelled/.test(text)) return MSG.COMPACT_CANCELLED
-    if (/history selected for compaction changed/.test(text)) return MSG.COMPACT_CHANGED
-    if (/could not produce a useful summary/.test(text)) return MSG.COMPACT_SUMMARY_FAILED
-    if (/did not finish cleanly/.test(text)) return MSG.COMPACT_COMMIT_FAILED
-    if (/could not be saved/.test(text)) return MSG.COMPACT_PERSIST_FAILED
-    return undefined
-  }
-  return undefined
-}
 
 // HOST_CALL_TIMEOUT_MS 已迁至 host-api.ts（Track R 阶段 2：宿主调用超时，media/history-page 共用）。
 
@@ -211,11 +152,7 @@ const COMPLETION_NOTICE_DELAY_MS = 60_000
 
 // PEOPLE_TTL_MS / PEOPLE_MAX / bindingsSaveSeq 已迁至 bindings-store.ts（文件顶部 re-export）。
 
-function lastContextKeyboard(): InlineKeyboardMarkup {
-  return {
-    inline_keyboard: [[{ text: '上次对话', callback_data: LAST_CB }]],
-  }
-}
+// lastContextKeyboard 已随 bindSession 迁至 update-router.ts（Track R 阶段 3）。
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -322,6 +259,8 @@ export class TelegramBridge {
   private readonly questions: QuestionsBoard
   /** 审批镜像（Track R 阶段 3）：pendingApprovalsTG 所有权与双路径竞速已迁至 ApprovalsBoard。 */
   private readonly approvals: ApprovalsBoard
+  /** 更新路由（Track R 阶段 3）：processUpdate/handleCallback 分发与命令处理已迁至 UpdateRouter。 */
+  private readonly router: UpdateRouter
   private disposeApprovalHook: (() => void) | undefined
   // thinkingSessions / callNames 已迁至 EventMirror（Track R 阶段 2：事件镜像内部状态）。
   /** sessionId → latest todo snapshot (/mission) */
@@ -366,15 +305,6 @@ export class TelegramBridge {
       bindings: this.bindings,
       redact: (value) => this.redact(value),
     })
-    // 会话操作收敛（Track R 阶段 3）：agent/目录辅助与 lastCatalog/subagentSessions/
-    // probedOrigins 状态迁入 SessionOps；bindings 以 bridge 拥有的引用注入，redact
-    // 经回调注入。pickers/media/questions/approvals/event-mirror/notice 的注入回调
-    // 与命令处理经此访问。行为不变。
-    this.sessionOps = new SessionOps({
-      ctx: this.ctx,
-      bindings: this.bindings,
-      redact: (value) => this.redact(value),
-    })
     // 发送层收敛（Track R 阶段 1）：client / sleep / 长度上限 / 脱敏 / logger 注入 DeliveryLayer。
     this.delivery = new DeliveryLayer({
       client: this.client,
@@ -405,7 +335,9 @@ export class TelegramBridge {
       isBusy: (sessionId, agent) => this.busySessions.has(sessionId)
         || Boolean((agent as { phase?: { kind?: string } })?.phase?.kind
           && (agent as { phase?: { kind?: string } })?.phase?.kind !== 'idle'),
-      deliverBoundText: (chatId, text) => this.followupBound(chatId, text),
+      // 延迟回调：handleTextDocument 调用时 router 已装配（pollRunner 的
+      // processUpdate 回调同此模式）。Track R 阶段 3：followupBound 迁至 UpdateRouter。
+      deliverBoundText: (chatId, text) => this.router.followupBound(chatId, text),
       enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
       redact: (value) => this.redact(value),
       logError: (message) => { this.ctx.logger.error(message) },
@@ -503,6 +435,48 @@ export class TelegramBridge {
       enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
+    })
+    // 更新路由收敛（Track R 阶段 3）：processUpdate/handleCallback 分发与命令处理
+    // 迁入 UpdateRouter；H5 私聊检查与 M10 鉴权保留在路由入口；状态以 bridge 拥有的
+    // 引用注入，方法经回调注入。行为不变。
+    this.router = new UpdateRouter({
+      client: this.client,
+      ctx: this.ctx,
+      allowAllUsers: this.allowAllUsers,
+      allowedUserIds: this.allowedUserIds,
+      bindings: this.bindings,
+      pendingProject: this.pendingProject,
+      busySessions: this.busySessions,
+      lastPromptBySession: this.lastPromptBySession,
+      compacting: this.compacting,
+      compactAborts: this.compactAborts,
+      lastTodos: this.lastTodos,
+      notifyPrefs: this.notifyPrefs,
+      notifyScope: this.notifyScope,
+      renderPrefs: this.renderPrefs,
+      reasoningPrefs: this.reasoningPrefs,
+      historyToolPrefs: this.historyToolPrefs,
+      pickers: this.pickers,
+      questions: this.questions,
+      approvals: this.approvals,
+      history: this.history,
+      media: this.media,
+      notice: this.notice,
+      sessionOps: this.sessionOps,
+      isStopped: () => this.stopped,
+      rememberChat: (chatId) => this.rememberChat(chatId),
+      rememberPerson: (from) => this.rememberPerson(from),
+      saveBindings: () => this.saveBindings(),
+      enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
+      deliver: (chatId, markdown) => this.deliver(chatId, markdown),
+      redact: (value) => this.redact(value),
+      notificationMode: (chatId) => this.notificationMode(chatId),
+      showReasoning: (chatId) => this.showReasoning(chatId),
+      showHistoryTools: (chatId) => this.showHistoryTools(chatId),
+      modeFor: (chatId) => this.modeFor(chatId),
+      getRenderingMode: () => this.renderingMode,
+      setRenderingMode: (mode) => { this.renderingMode = mode },
+      ownsSession: (chatId, sessionId) => this.ownsSession(chatId, sessionId),
     })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
@@ -864,462 +838,12 @@ export class TelegramBridge {
   }
 
   async processUpdate(update: TelegramUpdate): Promise<void> {
-    if (this.stopped) return
-    if (update.callback_query) {
-      await this.handleCallback(update)
-      return
-    }
-    const message = update.message
-    if (!message) return
-
-    // H5: the bot only serves private chats. A group / supergroup / channel
-    // update is dropped silently — before auth and before rememberChat /
-    // rememberPerson, so no group chat or person ever enters persisted state.
-    if (message.chat.type !== 'private') return
-
-    const chatId = message.chat.id
-    const userId = message.from?.id
-
-    // M10: isAuthorized validates the user id first, so an anonymous message
-    // (no usable `from.id`) is still denied even when allowAllUsers is on.
-    if (!isAuthorized({ allowAllUsers: this.allowAllUsers, allowedUserIds: this.allowedUserIds, userId })) {
-      await this.client.sendMessage(chatId, MSG.DENIED)
-      return
-    }
-    this.rememberChat(chatId)
-    this.rememberPerson(message.from)
-
-    // Text documents (md/json/code…) are inlined into the prompt instead of
-    // being rejected as "unsupported media"; photos keep the image path.
-    if (message.document && !isImageDocument(message.document)) {
-      await this.media.handleTextDocument(chatId, message)
-      return
-    }
-
-    // Media messages: photos / image documents (optionally with a caption) are
-    // admitted into the bound session; other media get an explicit notice.
-    // A caption is treated as accompanying text — never parsed as a command.
-    const mediaParts = await this.media.collectMediaParts(chatId, message)
-    if (mediaParts !== undefined) {
-      if (mediaParts.length > 0) {
-        if (message.media_group_id) this.media.accumulateMediaGroup(chatId, message.media_group_id, mediaParts)
-        else await this.media.sendImageFollowup(chatId, mediaParts)
-      }
-      return
-    }
-
-    // Non-text messages without recognized media: tell the (authorized) user
-    // instead of dropping silently.
-    if (!message.text) {
-      await this.enqueueNotice(chatId, MSG.MEDIA_UNSUPPORTED)
-      return
-    }
-
-    // «Новый проект» ждёт путь. Абсолютный путь начинается с «/», поэтому
-    // здесь текст не разбирается как команда — исключение только /cancel.
-    if (this.pendingProject.has(chatId)) {
-      this.pendingProject.delete(chatId)
-      const answer = message.text.trim()
-      if (answer === '/cancel') {
-        await this.client.sendMessage(chatId, MSG.NEWPROJECT_CANCELLED)
-        return
-      }
-      await this.createWorkspaceFromText(chatId, message.text)
-      return
-    }
-
-    const parsed = parseCommand(message.text)
-    switch (parsed.type) {
-      case 'start':
-        await this.client.sendMessage(chatId, MSG.WELCOME)
-        return
-      case 'help':
-        await this.client.sendMessage(chatId, MSG.HELP)
-        return
-      case 'sessions':
-        await this.pickers.sendWorkspacePicker(chatId)
-        return
-      case 'last':
-        await this.sendLastTurn(chatId)
-        return
-      case 'model':
-        await this.pickers.sendModelPicker(chatId)
-        return
-      case 'status':
-        await this.sendStatus(chatId)
-        return
-      case 'compact':
-        await this.requestCompact(chatId)
-        return
-      case 'rich':
-        await this.handleRichCommand(chatId, parsed.arg)
-        return
-      case 'reasoning':
-        await this.handleReasoningCommand(chatId, parsed.arg)
-        return
-      case 'unbind':
-        this.bindings.delete(String(chatId))
-        this.pickers.deletePicker(chatId)
-        this.questions.dropForChat(chatId)
-        this.saveBindings()
-        await this.client.sendMessage(chatId, MSG.UNBOUND)
-        return
-      case 'stop':
-        await this.stopBound(chatId)
-        return
-      case 'mission':
-        await this.sendMission(chatId)
-        return
-      case 'new':
-        await this.newSessionHere(chatId)
-        return
-      case 'archive':
-        await this.archiveBound(chatId)
-        return
-      case 'notify':
-        await this.handleNotifyCommand(chatId, parsed.arg)
-        return
-      case 'newproject':
-        if (!parsed.arg || !parsed.arg.trim()) {
-          await this.client.sendMessage(chatId, MSG.NEWPROJECT_PROMPT)
-          return
-        }
-        await this.createWorkspaceFromText(chatId, parsed.arg)
-        return
-      case 'projects':
-        await this.pickers.sendWorkspacePicker(chatId)
-        return
-      case 'archived':
-        await this.pickers.sendArchivedPicker(chatId)
-        return
-      case 'history':
-        await this.handleHistoryCommand(chatId, parsed.arg)
-        return
-      case 'retry':
-        await this.retryLastPrompt(chatId)
-        return
-      case 'find':
-        await this.pickers.sendFindResults(chatId, parsed.arg)
-        return
-      case 'cancel': {
-        // /cancel closes the TG-side answer/approval channel; the UI side stays open.
-        let cancelled = false
-        // 审批/提问通道关闭分别委托 ApprovalsBoard / QuestionsBoard（Track R 阶段 3）。
-        if (this.approvals.cancelForChat(chatId)) cancelled = true
-        if (this.questions.cancelForChat(chatId)) cancelled = true
-        if (cancelled)
-          await this.enqueueNotice(chatId, 'Telegram 上的提问/确认已关闭（Web 端的问题仍可查看）')
-        else
-          await this.client.sendMessage(chatId, '当前没有等待回答的提问或确认')
-        return
-      }
-      case 'unknown':
-        await this.client.sendMessage(chatId, MSG.unknown(parsed.command))
-        return
-      case 'plain': {
-        // A pending approval/ask on TG consumes the message as an answer.
-        // 审批/提问消费文本分别委托 ApprovalsBoard / QuestionsBoard（Track R 阶段 3）。
-        if (await this.approvals.consumeText(chatId, parsed.text)) return
-        if (await this.questions.consumeText(chatId, parsed.text)) return
-        await this.followupBound(chatId, parsed.text)
-        return
-      }
-    }
+    // 分发与命令处理已迁至 UpdateRouter（Track R 阶段 3）；H5 私聊检查与 M10
+    // 鉴权保留在路由入口。
+    await this.router.route(update)
   }
 
-  private async handleCallback(update: TelegramUpdate): Promise<void> {
-    if (this.stopped) return
-    const cq = update.callback_query!
-    const userId = cq.from.id
-    const chatId = cq.message?.chat.id
-    if (chatId === undefined) {
-      await this.client.answerCallbackQuery(cq.id)
-      return
-    }
-    // H5: callback buttons are only honoured in a private chat. In a group the
-    // query is dismissed (answerCallbackQuery) and nothing else runs — no auth
-    // side effects, no remembered chat / person, no picker action.
-    if (cq.message?.chat.type !== 'private') {
-      await this.client.answerCallbackQuery(cq.id)
-      return
-    }
-    // M10: isAuthorized validates the user id first, so an anonymous callback
-    // is still denied even when allowAllUsers is on.
-    if (!isAuthorized({ allowAllUsers: this.allowAllUsers, allowedUserIds: this.allowedUserIds, userId })) {
-      await this.client.answerCallbackQuery(cq.id, MSG.DENIED)
-      await this.client.sendMessage(chatId, MSG.DENIED)
-      return
-    }
-    this.rememberChat(chatId)
-    this.rememberPerson(cq.from)
-    const data = cq.data ?? ''
-    const picker = this.pickers.get(chatId)
 
-    if (data.startsWith(ASK_CB)) {
-      // 提问回调处理委托 QuestionsBoard（Track R 阶段 3）。
-      await this.questions.handleCallback(chatId, cq.id, data)
-      return
-    }
-    if (data.startsWith(APPROVAL_CB)) {
-      // 审批回调处理委托 ApprovalsBoard（Track R 阶段 3）。
-      await this.approvals.handleCallback(chatId, cq.id, data)
-      return
-    }
-    // H4: opaque nonce action buttons. Resolve the nonce through the table;
-    // unknown / expired / cross-chat entries are answered with the stale
-    // notice and never act. The table is cleared on restart/hot reload, so an
-    // old button from a previous bridge instance lands here and goes stale.
-    if (data.startsWith(NOTICE_ACT_CB)) {
-      const nonce = data.slice(NOTICE_ACT_CB.length)
-      // H4：查表（先清过期）委托 NoticeActions（Track R 阶段 3）。
-      const entry = this.notice.resolveNonce(nonce)
-      if (entry === undefined || entry.chatId !== chatId) {
-        await this.client.answerCallbackQuery(cq.id)
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-        return
-      }
-      // The kind is bound to the nonce at issue time (a button only ever
-      // carries its own nonce), so dispatching on entry.kind is safe.
-      if (entry.kind === 'retry') {
-        await this.client.answerCallbackQuery(cq.id, '正在重试…')
-        await this.retryLastPrompt(chatId, entry.sessionId)
-      } else if (entry.kind === 'continue') {
-        await this.client.answerCallbackQuery(cq.id, '继续中…')
-        await this.followupSession(chatId, entry.sessionId, MSG.CONTINUE_TEXT)
-      } else {
-        await this.client.answerCallbackQuery(cq.id)
-        await this.history.sendPage(chatId, entry.sessionId)
-      }
-      return
-    }
-    // Legacy `nt:retry:`/`nt:continue:`/`nt:hist:` buttons carry a raw
-    // sessionId (older messages). H4: only the chat actually bound to that
-    // session may act on them; everyone else gets the stale notice.
-    if (data.startsWith(RETRY_CB)) {
-      const sessionId = data.slice(RETRY_CB.length)
-      if (!this.ownsSession(chatId, sessionId)) {
-        await this.client.answerCallbackQuery(cq.id)
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id, '正在重试…')
-      await this.retryLastPrompt(chatId, sessionId)
-      return
-    }
-    if (data.startsWith(CONTINUE_CB)) {
-      const sessionId = data.slice(CONTINUE_CB.length)
-      if (!this.ownsSession(chatId, sessionId)) {
-        await this.client.answerCallbackQuery(cq.id)
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id, '继续中…')
-      await this.followupSession(chatId, sessionId, MSG.CONTINUE_TEXT)
-      return
-    }
-    if (data.startsWith(NTF_HIST_CB)) {
-      const sessionId = data.slice(NTF_HIST_CB.length)
-      if (!this.ownsSession(chatId, sessionId)) {
-        await this.client.answerCallbackQuery(cq.id)
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id)
-      await this.history.sendPage(chatId, sessionId)
-      return
-    }
-    if (data === LAST_CB) {
-      await this.client.answerCallbackQuery(cq.id)
-      await this.sendLastTurn(chatId)
-      return
-    }
-    if (data === BACK_WS_CB) {
-      await this.client.answerCallbackQuery(cq.id)
-      await this.pickers.sendWorkspacePicker(chatId, picker?.catalog)
-      return
-    }
-    if (data === BACK_MODEL_CB) {
-      await this.client.answerCallbackQuery(cq.id)
-      await this.pickers.sendModelPicker(chatId)
-      return
-    }
-    if (data.startsWith(WS_CB)) {
-      const parsed = parseTokenCallback(data, WS_CB)
-      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
-      if (!parsed || index === undefined || picker?.token !== parsed.token) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id)
-      await this.pickers.sendSessionPicker(chatId, index)
-      return
-    }
-    if (data.startsWith(SID_CB)) {
-      const parsed = parseTokenCallback(data, SID_CB)
-      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
-      const row = parsed !== undefined && index !== undefined ? picker?.sessions[index] : undefined
-      if (!parsed || index === undefined || picker?.token !== parsed.token || !row) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      await this.bindSession(chatId, cq.id, row)
-      return
-    }
-    if (data.startsWith(HIST_TOOLS_CB)) {
-      // M6：ht:<token>:<on|off>——token 必须命中 historyCursors 的当前页；
-      // 会话归属（H4）同时校验，不通过一律按过期处理。
-      const parsed = parseTokenCallback(data, HIST_TOOLS_CB)
-      const on = parsed?.payload === 'on' || parsed?.payload === 'off' ? parsed.payload === 'on' : undefined
-      const cursor = this.history.getCursor(chatId)
-      if (!parsed || on === undefined || cursor?.token !== parsed.token) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      if (!this.ownsSession(chatId, cursor.sessionId)) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      this.historyToolPrefs.set(String(chatId), on)
-      this.saveBindings()
-      await this.client.answerCallbackQuery(cq.id, on ? '已显示工具调用' : '已隐藏工具调用')
-      // Re-render the same page with the new setting.
-      await this.history.sendPage(chatId, cursor.sessionId, cursor.prevBeforeSeq)
-      return
-    }
-    if (data.startsWith(HIST_CB)) {
-      // M6：hist:<token>:<beforeSeq>——token 必须命中 historyCursors 的当前页。
-      const parsed = parseTokenCallback(data, HIST_CB)
-      const beforeSeq = parsed ? parseIndexPayload(parsed.payload) : undefined
-      const cursor = this.history.getCursor(chatId)
-      if (!parsed || beforeSeq === undefined || cursor?.token !== parsed.token) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id)
-      await this.history.sendPage(chatId, cursor.sessionId, beforeSeq)
-      return
-    }
-    if (data.startsWith(UNARC_CB)) {
-      const parsed = parseTokenCallback(data, UNARC_CB)
-      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
-      const row = parsed !== undefined && index !== undefined ? picker?.sessions[index] : undefined
-      if (!parsed || index === undefined || picker?.token !== parsed.token || !row) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id, '正在恢复…')
-      const restored = await this.unarchiveSessionById(chatId, row.sessionId, row.title)
-      if (restored) await this.pickers.sendArchivedPicker(chatId)
-      return
-    }
-    if (data.startsWith(ARCLIST_CB)) {
-      const parsed = parseTokenCallback(data, ARCLIST_CB)
-      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
-      if (!parsed || index === undefined || picker?.token !== parsed.token) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id)
-      await this.pickers.sendArchivedInWorkspace(chatId, index)
-      return
-    }
-    if (data === BACK_SESS_CB) {
-      const index = picker?.workspaceIndex ?? 0
-      await this.client.answerCallbackQuery(cq.id)
-      await this.pickers.sendSessionPicker(chatId, index)
-      return
-    }
-    if (data === NEW_WS_CB) {
-      await this.client.answerCallbackQuery(cq.id, '等待文件夹路径')
-      this.pendingProject.add(chatId)
-      await this.client.sendMessage(chatId, MSG.NEWPROJECT_PROMPT)
-      return
-    }
-    if (data.startsWith(NEW_SID_CB)) {
-      // M6：只认当前 picker 快照（resolveCatalog 回退已移除——目录刷新后旧索引不再可用）。
-      const parsed = parseTokenCallback(data, NEW_SID_CB)
-      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
-      const ws = parsed !== undefined && index !== undefined ? picker?.workspaces?.[index] : undefined
-      if (!parsed || index === undefined || picker?.token !== parsed.token || !ws) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id, '正在创建会话')
-      await this.createSessionInTarget(chatId, { workspaceId: ws.id })
-      return
-    }
-    if (data.startsWith(ARC_CB)) {
-      const parsed = parseTokenCallback(data, ARC_CB)
-      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
-      const row = parsed !== undefined && index !== undefined ? picker?.sessions[index] : undefined
-      if (!parsed || index === undefined || picker?.token !== parsed.token || !row) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      await this.client.answerCallbackQuery(cq.id, '移入归档')
-      const archived = await this.archiveSessionById(chatId, row.sessionId, row.title)
-      if (archived) {
-        const wsIndex = picker?.workspaceIndex
-        await this.pickers.sendSessionPicker(chatId, wsIndex ?? 0)
-      }
-      return
-    }
-    if (data.startsWith(MODEL_CB)) {
-      const parsed = parseTokenCallback(data, MODEL_CB)
-      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
-      const option = parsed !== undefined && index !== undefined ? picker?.models?.[index] : undefined
-      if (!parsed || index === undefined || picker?.token !== parsed.token || !option) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      const efforts = (option.efforts ?? []).filter((e) => e.id)
-      if (efforts.length === 1) {
-        // Single effort (often only "off") — apply immediately, no second tap.
-        await this.pickers.applyModel(chatId, cq.id, { ...option, efforts }, efforts[0]!.id)
-        return
-      }
-      if (efforts.length > 1) {
-        const pending = { ...option, efforts }
-        // M6：pendingModel 写入 PickersBoard（pendingModels Map + 当前 picker 快照）。
-        this.pickers.setPendingModel(chatId, pending)
-        await this.client.answerCallbackQuery(cq.id)
-        await this.pickers.sendEffortPicker(chatId, pending)
-        return
-      }
-      await this.pickers.applyModel(chatId, cq.id, option)
-      return
-    }
-    if (data.startsWith(EFFORT_CB)) {
-      // M6：eff:<token>:<i>——仅接受带 token 的新格式；token 必须命中当前 picker。
-      const parsed = parseTokenCallback(data, EFFORT_CB)
-      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
-      const pending = picker?.pendingModel
-      const effort = parsed !== undefined && index !== undefined ? pending?.efforts?.[index] : undefined
-      if (!parsed || index === undefined || picker?.token !== parsed.token || !pending || !effort?.id) {
-        await this.answerStale(chatId, cq.id)
-        return
-      }
-      await this.pickers.applyModel(chatId, cq.id, pending, effort.id)
-      return
-    }
-
-    // M6：legacy me:/bind: 回调一律按过期处理——不再绑定会话、不再切换 effort。
-    if (data.startsWith('me:') || data.startsWith(BIND_CB_PREFIX)) {
-      await this.answerStale(chatId, cq.id)
-      return
-    }
-
-    await this.client.answerCallbackQuery(cq.id)
-  }
-
-  /**
-   * M6：所有旧格式 / token 不符 / 快照缺失回调的统一应答——不执行任何副作用
-   * （不绑定、不归档、不翻页、不写状态），只告诉用户列表已过期。
-   */
-  private async answerStale(chatId: number, callbackId: string): Promise<void> {
-    await this.client.answerCallbackQuery(callbackId, '列表已过期')
-    await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-  }
 
   // setPicker / invalidatePicker（M6 token 语义）已迁至 PickersBoard
   // （Track R 阶段 2）；bridge 不再直接写 picker 快照。
@@ -1357,84 +881,13 @@ export class TelegramBridge {
   // sendSessionPicker/sendArchivedInWorkspace）已迁至 PickersBoard
   // （Track R 阶段 2）；bridge 经 this.pickers 调用，回调动作（bindSession 等）保留。
 
-  private async bindSession(chatId: number, callbackId: string, row: SessionRow): Promise<void> {
-    const agent = await this.sessionOps.ensureLiveAgent(row.sessionId)
-    if (!agent) {
-      await this.client.answerCallbackQuery(callbackId, '绑定失败')
-      await this.client.sendMessage(chatId, MSG.RESUME_FAILED)
-      return
-    }
-    const parts = describeAgent(agent, 0, this.ctx)
-    const label = row.title && row.title !== row.sessionId
-      ? displayLabel({ ...parts, title: row.title })
-      : displayLabel(parts)
-    this.bindings.set(String(chatId), { chatId, sessionId: String(agent.id), label })
-    // Drop stale pending asks when rebinding to another session; persist bindings.
-    this.questions.dropIfStaleForChat(chatId, String(agent.id))
-    this.saveBindings()
-    await this.client.answerCallbackQuery(callbackId, '已绑定')
-    await this.client.sendMessage(chatId, MSG.BOUND(label), undefined, lastContextKeyboard())
-    // Show where we left off: the last page of the conversation.
-    await this.history.sendPage(chatId, String(agent.id))
-  }
 
-  private async sendLastTurn(chatId: number): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    const agent = await this.sessionOps.ensureLiveAgent(binding.sessionId)
-    try {
-      const turn = await loadLastTurn(this.ctx, binding.sessionId, agent)
-      const text = formatLastTurn(turn)
-      await this.deliver(chatId, text)
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: /last failed: ${this.redact(err)}`)
-      await this.client.sendMessage(chatId, MSG.LAST_FAILED)
-    }
-  }
 
   // 模型/推理深度选择器（sendModelPicker/sendEffortPicker/applyModel）已迁至
   // PickersBoard（Track R 阶段 2）；bridge 的 handleCallback 经 this.pickers 调用。
 
   // liveAgents/findLiveAgent/ensureLiveAgent 已迁至 SessionOps（Track R 阶段 3）。
 
-  private async sendStatus(chatId: number): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.STATUS_NONE)
-      return
-    }
-    const info: StatusInfo = {
-      label: binding.label,
-      sessionId: binding.sessionId,
-    }
-    // 冷会话：不强制 resume（只读查询），给出可用的绑定/工作区信息即可。
-    const agent = this.sessionOps.findLiveAgent(binding.sessionId)
-    if (!agent) {
-      info.live = false
-      info.workspace = await this.sessionOps.workspaceOf(binding.sessionId, undefined)
-      await this.client.sendMessage(chatId, formatStatusText(info))
-      return
-    }
-    info.live = true
-    info.workspace = await this.sessionOps.workspaceOf(binding.sessionId, agent)
-    try {
-      const snap = await loadSessionModels(this.ctx, binding.sessionId)
-      if (snap.current) {
-        info.model = {
-          provider: snap.current.provider,
-          model: snap.current.model,
-          reasoningEffort: snap.current.reasoningEffort,
-        }
-      }
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: /status model read failed: ${this.redact(err)}`)
-    }
-    info.runtime = this.sessionOps.readRuntimeValues(agent)
-    await this.client.sendMessage(chatId, formatStatusText(info))
-  }
 
   // workspaceOf/readRuntimeValues 已迁至 SessionOps（Track R 阶段 3）。
 
@@ -1447,149 +900,11 @@ export class TelegramBridge {
   // 同款通道），因此这里复用它：语义、busy/错误映射、命令生命周期日志与 Web
   // 端 /compact 完全一致，且无需接触引擎内部。
 
-  private async requestCompact(chatId: number): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    if (this.compacting.has(binding.sessionId)) {
-      await this.client.sendMessage(chatId, MSG.COMPACT_INFLIGHT)
-      return
-    }
-    const agent = await this.sessionOps.ensureLiveAgent(binding.sessionId)
-    if (!agent) {
-      this.bindings.delete(String(chatId))
-      await this.client.sendMessage(chatId, MSG.GONE)
-      return
-    }
-    const commands = serviceOf<CommandsRuntimeHost>(this.ctx, 'commands')
-    if (!commands?.execute || typeof commands.find !== 'function' || !commands.find(agent, 'compact')) {
-      await this.client.sendMessage(chatId, MSG.COMPACT_UNAVAILABLE)
-      return
-    }
-    // 会话正在跑任务时压缩会被拒（runMaintenance 忙）；提前提示避免「已开始→失败」两步。
-    const busy = this.busySessions.has(binding.sessionId)
-      || Boolean((agent as { phase?: { kind?: string } }).phase?.kind
-        && (agent as { phase?: { kind?: string } }).phase?.kind !== 'idle')
-    if (busy) {
-      await this.client.sendMessage(chatId, MSG.COMPACT_BUSY)
-      return
-    }
-    const controller = new AbortController()
-    this.compacting.add(binding.sessionId)
-    this.compactAborts.set(binding.sessionId, controller)
-    await this.client.sendMessage(chatId, MSG.COMPACT_STARTED)
-    const operation = commands.execute(agent as never, '/compact', [], controller.signal)
-    void this.runCompaction(chatId, binding.sessionId, operation, controller).catch((err) => {
-      this.ctx.logger.error(`dsh-telegram-channel: /compact runner crashed: ${this.redact(err)}`)
-    })
-  }
 
-  /** 等待压缩落定并汇报结果（不阻塞轮询循环）。 */
-  private async runCompaction(
-    chatId: number,
-    sessionId: string,
-    operation: Promise<{ commandId: string; result: { kind: string; text?: string } } | undefined>,
-    controller: AbortController,
-  ): Promise<void> {
-    try {
-      const execution = await operation
-      if (execution === undefined) {
-        // find() 通过但 execute 未命中：按未注册处理。
-        await this.enqueueNotice(chatId, MSG.COMPACT_UNAVAILABLE)
-        return
-      }
-      const translated = translateCompactResult(execution.result)
-      if (translated !== undefined) {
-        await this.enqueueNotice(chatId, translated)
-        return
-      }
-      // 无法识别的结果：回退为通用失败 + 宿主原文。
-      const raw = execution.result?.text
-      await this.enqueueNotice(chatId, MSG.COMPACT_FAILED(raw))
-    } catch (err) {
-      if (controller.signal.aborted) {
-        // 桥停止/热重载导致的取消：静默，不打扰（本实例正在退出）。
-        this.ctx.logger.info('dsh-telegram-channel: compaction aborted by bridge stop')
-        return
-      }
-      this.ctx.logger.warn(`dsh-telegram-channel: /compact failed: ${this.redact(err)}`)
-      await this.enqueueNotice(chatId, MSG.COMPACT_FAILED(this.redact(err)))
-    } finally {
-      this.compacting.delete(sessionId)
-      this.compactAborts.delete(sessionId)
-    }
-  }
 
-  private async followupBound(chatId: number, text: string): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    const agent = await this.sessionOps.ensureLiveAgent(binding.sessionId)
-    if (!agent) {
-      this.bindings.delete(String(chatId))
-      await this.client.sendMessage(chatId, MSG.GONE)
-      return
-    }
-    this.deliverPrompt(chatId, binding.sessionId, agent, text)
-  }
 
-  /** Send text to an explicit session (H4: only a session this chat owns). */
-  private async followupSession(chatId: number, sessionId: string, text: string): Promise<void> {
-    // H4 defense-in-depth: an explicit session must belong to this chat, no
-    // matter which path got us here (callback, nonce table, /retry).
-    if (!this.ownsSession(chatId, sessionId)) {
-      await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-      return
-    }
-    const agent = await this.sessionOps.ensureLiveAgent(sessionId)
-    if (!agent) {
-      await this.client.sendMessage(chatId, MSG.GONE)
-      return
-    }
-    this.deliverPrompt(chatId, sessionId, agent, text)
-  }
 
-  private deliverPrompt(chatId: number, sessionId: string, agent: Agent, text: string): void {
-    const message = createUserMessage({
-      content: [{ type: 'text', text }],
-      source: { kind: 'user' },
-    })
-    // Busy feedback: mid-turn followups queue silently by design — tell the user.
-    const busy = this.busySessions.has(sessionId)
-      || Boolean((agent as { phase?: { kind?: string } }).phase?.kind
-        && (agent as { phase?: { kind?: string } }).phase?.kind !== 'idle')
-    agent.followup(message)
-    if (text.trim().length > 0) boundedSet(this.lastPromptBySession, sessionId, text, CACHE_LIMIT)
-    if (busy) {
-      void this.enqueueNotice(chatId, '排队中：消息将在当前任务结束后处理')
-    }
-  }
 
-  /** /retry: re-send the last text prompt of this chat's session. */
-  private async retryLastPrompt(chatId: number, sessionId?: string): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    const target = sessionId ?? binding?.sessionId
-    if (!target) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    // H4 defense-in-depth: an explicit sessionId must belong to this chat.
-    if (!this.ownsSession(chatId, target)) {
-      await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-      return
-    }
-    const text = this.lastPromptBySession.get(target)
-    if (!text) {
-      await this.enqueueNotice(chatId, MSG.RETRY_NONE)
-      return
-    }
-    await this.followupSession(chatId, target, text)
-    await this.enqueueNotice(chatId, MSG.RETRY_SENT)
-  }
 
   // 媒体识别与文档/图片处理（isImageDocument/isTextDocument/handleTextDocument/
   // collectMediaParts/downloadImagePart/accumulateMediaGroup/sendImageFollowup）
@@ -1612,37 +927,6 @@ export class TelegramBridge {
   // detect the recipient's client version, so the choice is per-chat and manual,
   // remembered forever. HTML mode is the compat default and works everywhere.
 
-  private async handleRichCommand(chatId: number, arg?: string): Promise<void> {
-    const key = String(chatId)
-    const setAndReply = async (mode: 'rich' | 'html'): Promise<void> => {
-      this.renderPrefs.set(key, mode)
-      this.saveBindings()
-      await this.client.sendMessage(chatId, MSG.RICH_SET(mode))
-    }
-    switch (arg) {
-      case 'on':
-      case 'rich':
-        await setAndReply('rich')
-        return
-      case 'off':
-      case 'html':
-      case 'compat':
-        await setAndReply('html')
-        return
-      case 'auto':
-      case 'default':
-      case 'reset':
-        this.renderPrefs.delete(key)
-        this.saveBindings()
-        await this.client.sendMessage(chatId, MSG.RICH_STATE(this.renderingMode))
-        return
-      case undefined:
-        await this.client.sendMessage(chatId, MSG.RICH_STATE(this.modeFor(chatId)))
-        return
-      default:
-        await this.client.sendMessage(chatId, MSG.RICH_USAGE)
-    }
-  }
 
   private async deliver(chatId: number, markdown: string): Promise<void> {
     if (this.modeFor(chatId) !== 'html') {
@@ -1743,310 +1027,18 @@ export class TelegramBridge {
 
   // ── /stop /mission /new commands ──
 
-  private async stopBound(chatId: number): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    const agent = this.sessionOps.findLiveAgent(binding.sessionId)
-    if (!agent) {
-      await this.client.sendMessage(chatId, '会话中没有正在执行的任务')
-      return
-    }
-    try {
-      agent.cancel({ kind: 'user' })
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: stop failed: ${this.redact(err)}`)
-    }
-    await this.enqueueNotice(chatId, '已请求停止当前轮次…')
-  }
 
-  private async sendMission(chatId: number): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    const todos = this.lastTodos.get(binding.sessionId) ?? []
-    const lines = ['任务列表']
-    if (todos.length === 0) {
-      lines.push('（暂无记录 —— 当 agent 使用 todo 后会出现在这里）')
-    } else {
-      const mark: Record<string, string> = { completed: '✓', in_progress: '⟳', pending: '·' }
-      todos.forEach((t, i) => lines.push(`${mark[t?.status ?? ''] ?? '·'} ${i + 1}. ${String(t?.content ?? '')}`))
-      const done = todos.filter((t) => t?.status === 'completed').length
-      lines.push(`— 已完成 ${done}/${todos.length}`)
-    }
-    lines.push(this.busySessions.has(binding.sessionId) ? '（有任务在跑：/stop 可中断）' : '（空闲）')
-    await this.client.sendMessage(chatId, lines.join('\n'))
-  }
 
-  /** /history [beforeSeq] | /history tools on|off: история сессии и её настройки. */
-  private async handleHistoryCommand(chatId: number, arg?: string): Promise<void> {
-    const words = (arg ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean)
-    if (words[0] === 'tools' || words[0] === 'tool' || words[0] === 'calls') {
-      await this.handleHistoryToolsCommand(chatId, words[1])
-      return
-    }
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    const raw = Number(words[0] ?? '')
-    await this.history.sendPage(chatId, binding.sessionId, Number.isFinite(raw) && raw > 0 ? raw : undefined)
-  }
 
-  /** `/history tools [on|off]` — помнить, показывать ли вызовы инструментов. */
-  private async handleHistoryToolsCommand(chatId: number, mode?: string): Promise<void> {
-    const key = String(chatId)
-    switch (mode) {
-      case 'on':
-      case 'show':
-      case 'yes':
-        this.historyToolPrefs.set(key, true)
-        this.saveBindings()
-        await this.client.sendMessage(chatId, MSG.HISTORY_TOOLS_SET(true))
-        return
-      case 'off':
-      case 'hide':
-      case 'no':
-        this.historyToolPrefs.set(key, false)
-        this.saveBindings()
-        await this.client.sendMessage(chatId, MSG.HISTORY_TOOLS_SET(false))
-        return
-      case 'auto':
-      case 'default':
-      case 'reset':
-        this.historyToolPrefs.delete(key)
-        this.saveBindings()
-        await this.client.sendMessage(chatId, MSG.HISTORY_TOOLS_STATE(true))
-        return
-      case undefined:
-        await this.client.sendMessage(chatId, MSG.HISTORY_TOOLS_STATE(this.showHistoryTools(chatId)))
-        return
-      default:
-        await this.client.sendMessage(chatId, MSG.HISTORY_USAGE)
-    }
-  }
 
   // /find 选择器（handleFindCommand）已迁至 PickersBoard.sendFindResults
   // （Track R 阶段 2）；processUpdate 的 'find' 分支经 this.pickers 调用。
 
-  /** /new: create a session in the bound session's workspace and attach to it. */
-  private async newSessionHere(chatId: number): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    let workspaceId: string | undefined
-    let fallbackCwd: string | undefined
-    try {
-      const catalog = await this.sessionOps.resolveCatalog()
-      for (const ws of catalog?.workspaces ?? []) {
-        if ((ws.sessionIds ?? []).includes(binding.sessionId)) {
-          workspaceId = ws.id
-          break
-        }
-      }
-      if (workspaceId === undefined)
-        fallbackCwd = catalog?.sessionsById?.get(binding.sessionId)?.cwd
-    } catch {
-      // Catalog unavailable → fall back to the host default workspace.
-    }
-    await this.createSessionInTarget(chatId, { workspaceId, cwd: fallbackCwd })
-  }
 
-  /**
-   * Create a session in a workspace (or a directory) and bind the chat to it.
-   * Works on both host generations: `sessionController.create` on DSH 0.2 and
-   * `apiProxy.sessions.create` on 0.1.x.
-   */
-  private async createSessionInTarget(
-    chatId: number,
-    target: { workspaceId?: string; cwd?: string },
-  ): Promise<void> {
-    const proxy = resolveApiProxy(this.ctx)
-    const payload = target.workspaceId !== undefined
-      ? { workspaceId: target.workspaceId }
-      : (target.cwd ? { cwd: target.cwd } : {})
-    let newId: string | undefined
-    if (!proxy?.sessions?.create) {
-      // dsh 0.2: no apiProxy — `sessionController.create` is the host's own route.
-      const controller = hostService<SessionControllerHost>(this.ctx, 'sessionController')
-      if (typeof controller?.create !== 'function') {
-        await this.client.sendMessage(chatId, '宿主不支持创建会话')
-        return
-      }
-      try {
-        const created = await controller.create.call(controller, payload)
-        newId = created?.sessionId
-        if (!newId) throw new Error('宿主未返回会话标识')
-      } catch (err) {
-        await this.client.sendMessage(chatId, `创建失败：${this.redact(err)}`)
-        return
-      }
-    } else {
-      let res: { result?: { ok?: boolean; value?: { sessionId?: string }; error?: { message?: string } } } | undefined
-      try {
-        res = await proxy.sessions.create({
-          rpcId: `tg-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          payload,
-        }) as typeof res
-      } catch (err) {
-        await this.client.sendMessage(chatId, `创建失败：${this.redact(err)}`)
-        return
-      }
-      newId = res?.result?.ok ? res.result.value?.sessionId : undefined
-      if (!newId) {
-        const detail = res?.result?.error?.message ?? JSON.stringify(res?.result ?? res)
-        await this.client.sendMessage(chatId, `创建失败：${String(detail).slice(0, 200)}`)
-        return
-      }
-    }
-    this.questions.dropIfStaleForChat(chatId, String(newId))
-    const label = target.workspaceId !== undefined
-      ? (this.pickers.get(chatId)?.workspaces.find((w) => w.id === target.workspaceId)?.title ?? '新会话')
-      : (target.cwd ?? '新会话')
-    this.bindings.set(String(chatId), { chatId, sessionId: String(newId), label })
-    this.saveBindings()
-    const where = target.workspaceId !== undefined
-      ? `工作区 ${label}`
-      : (target.cwd ? `项目目录 ${target.cwd}` : '默认工作区')
-    await this.client.sendMessage(chatId, `新对话已创建并绑定（${where}）：\n${String(newId)}\n直接发送消息即可`)
-  }
 
-  /** /newproject: add a directory to the workspace registry (DSH 0.2). */
-  private async createWorkspaceFromText(chatId: number, raw: string): Promise<void> {
-    const text = raw.trim()
-    if (!text) {
-      await this.client.sendMessage(chatId, MSG.NEWPROJECT_USAGE)
-      return
-    }
-    const sep = text.indexOf(' | ')
-    const pathPart = (sep >= 0 ? text.slice(0, sep) : text).trim()
-    const titlePart = sep >= 0 ? text.slice(sep + 3).trim() : ''
-    if (!pathPart) {
-      await this.client.sendMessage(chatId, MSG.NEWPROJECT_USAGE)
-      return
-    }
-    // M3：先做路径语法与目录存在性预检（/newproject 参数与 pendingProject 文本输入
-    // 都经此函数，故两处共用同一校验）；宿主 workspaceRegistry 仍是最终把关。
-    const syntax = validateWorkspacePathSyntax(pathPart)
-    if (!syntax.ok) {
-      await this.client.sendMessage(chatId, MSG.NEWPROJECT_INVALID(syntax.detail))
-      return
-    }
-    const dir = checkWorkspaceDir(pathPart)
-    if (!dir.ok) {
-      await this.client.sendMessage(chatId, MSG.NEWPROJECT_INVALID(dir.detail))
-      return
-    }
-    const registry = hostService<WorkspaceRegistryHost>(this.ctx, 'workspaceRegistry')
-    if (typeof registry?.create !== 'function') {
-      await this.client.sendMessage(
-        chatId,
-        MSG.NEWPROJECT_FAILED('宿主无法创建工作区（没有 workspaceRegistry）'),
-      )
-      return
-    }
-    try {
-      const created = await registry.create.call(registry, pathPart, titlePart || undefined)
-      this.pickers.deletePicker(chatId)
-      await this.client.sendMessage(
-        chatId,
-        MSG.NEWPROJECT_CREATED(created?.title ?? titlePart ?? pathPart, created?.path ?? pathPart),
-      )
-    } catch (err) {
-      await this.client.sendMessage(chatId, MSG.NEWPROJECT_FAILED(this.redact(err)))
-    }
-  }
 
-  /** /archive: move the bound session to the archive and unbind the chat. */
-  private async archiveBound(chatId: number): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.ARCHIVE_NONE)
-      return
-    }
-    await this.archiveSessionById(chatId, binding.sessionId, binding.label)
-  }
 
-  /**
-   * Archive one session through the host registry. `stopActivity` is requested
-   * so a running session is stopped instead of being refused: an archived
-   * session must not keep burning tokens.
-   */
-  private async archiveSessionById(
-    chatId: number,
-    sessionId: string,
-    label?: string,
-  ): Promise<boolean> {
-    const registry = hostService<WorkspaceRegistryHost>(this.ctx, 'workspaceRegistry')
-    const call = registry?.archiveSession
-    if (typeof call !== 'function') {
-      await this.client.sendMessage(
-        chatId,
-        MSG.ARCHIVE_FAILED('宿主无法归档（没有 workspaceRegistry）'),
-      )
-      return false
-    }
-    try {
-      await call.call(registry, sessionId, { stopActivity: true })
-    } catch (err) {
-      await this.client.sendMessage(chatId, MSG.ARCHIVE_FAILED(this.redact(err)))
-      return false
-    }
-    const binding = this.bindings.get(String(chatId))
-    if (binding?.sessionId === sessionId) {
-      this.bindings.delete(String(chatId))
-      this.questions.dropForChat(chatId)
-      this.saveBindings()
-    }
-    await this.client.sendMessage(chatId, MSG.ARCHIVE_DONE(label ?? sessionId))
-    return true
-  }
 
-  /** /notify: what this chat receives, and about which sessions. */
-  private async handleNotifyCommand(chatId: number, arg?: string): Promise<void> {
-    const current = this.notificationMode(chatId)
-    const wanted = (arg ?? '').trim().toLowerCase()
-    if (wanted === 'every' || wanted === 'all-sessions' || wanted === 'watch') {
-      this.notifyScope.set(String(chatId), 'every')
-      if (this.notificationMode(chatId) === 'off') this.notifyPrefs.set(String(chatId), 'all')
-      this.saveBindings()
-      await this.client.sendMessage(chatId, '通知：我会跟踪所有会话（包括从电脑端启动的）。')
-      return
-    }
-    if (wanted === 'bound' || wanted === 'session') {
-      this.notifyScope.set(String(chatId), 'bound')
-      this.saveBindings()
-      await this.client.sendMessage(chatId, '通知：只跟踪已绑定的会话。')
-      return
-    }
-    if (wanted === 'on' || wanted === 'all') {
-      this.notifyPrefs.set(String(chatId), 'all')
-      this.saveBindings()
-      await this.client.sendMessage(chatId, MSG.NOTIFY_SET('all'))
-      return
-    }
-    if (wanted === 'errors' || wanted === 'error') {
-      this.notifyPrefs.set(String(chatId), 'errors')
-      this.saveBindings()
-      await this.client.sendMessage(chatId, MSG.NOTIFY_SET('errors'))
-      return
-    }
-    if (wanted === 'off' || wanted === 'none') {
-      this.notifyPrefs.set(String(chatId), 'off')
-      this.saveBindings()
-      await this.client.sendMessage(chatId, MSG.NOTIFY_SET('off'))
-      return
-    }
-    const scope = this.notice.notifyScopeFor(chatId) === 'every' ? '所有会话' : '仅已绑定会话'
-    await this.client.sendMessage(chatId, `${MSG.NOTIFY_STATE(current)}\n范围：${scope}。\n切换：/notify every | bound`)
-  }
 
   private notificationMode(chatId: number): 'all' | 'errors' | 'off' {
     return this.notifyPrefs.get(String(chatId)) ?? 'all'
@@ -2079,60 +1071,10 @@ export class TelegramBridge {
 
   // flushReasoning（推理缓冲兜底刷新）已迁至 EventMirror（Track R 阶段 2）。
 
-  /** `/reasoning [on|off]` — remember whether reasoning is mirrored into this chat. */
-  private async handleReasoningCommand(chatId: number, arg: string | undefined): Promise<void> {
-    const key = String(chatId)
-    switch (arg) {
-      case 'on':
-      case 'yes':
-      case 'show':
-        this.reasoningPrefs.set(key, true)
-        this.saveBindings()
-        await this.client.sendMessage(chatId, MSG.REASONING_SET(true))
-        return
-      case 'off':
-      case 'no':
-      case 'hide':
-        this.reasoningPrefs.set(key, false)
-        this.saveBindings()
-        await this.client.sendMessage(chatId, MSG.REASONING_SET(false))
-        return
-      case 'auto':
-      case 'default':
-      case 'reset':
-        this.reasoningPrefs.delete(key)
-        this.saveBindings()
-        await this.client.sendMessage(chatId, MSG.REASONING_STATE(true))
-        return
-      case undefined:
-        await this.client.sendMessage(chatId, MSG.REASONING_STATE(this.showReasoning(chatId)))
-        return
-      default:
-        await this.client.sendMessage(chatId, MSG.REASONING_USAGE)
-    }
-  }
 
   // 归档选择器（sendArchivedPicker）已迁至 PickersBoard（Track R 阶段 2）；
   // processUpdate 的 'archived' 分支与 UNARC_CB 恢复后的重绘经 this.pickers 调用。
 
-  /** Restore one session from the archive (host registry, DSH 0.2). */
-  private async unarchiveSessionById(chatId: number, sessionId: string, label?: string): Promise<boolean> {
-    const registry = hostService<WorkspaceRegistryHost>(this.ctx, 'workspaceRegistry')
-    const call = registry?.unarchiveSession
-    if (typeof call !== 'function') {
-      await this.client.sendMessage(chatId, '宿主无法从归档中恢复会话（没有 workspaceRegistry）。')
-      return false
-    }
-    try {
-      await call.call(registry, sessionId)
-    } catch (err) {
-      await this.client.sendMessage(chatId, `从归档恢复失败：${this.redact(err)}`)
-      return false
-    }
-    this.sessionOps.invalidateCatalog()
-    await this.client.sendMessage(chatId, `↩ 会话已从归档恢复：${label ?? `…${sessionId.slice(-8)}`}`)
-    return true
-  }
 
   // 历史页读取（fetchHistoryPage/sessionLogCursor/renderHistoryPage/sendHistoryPage/
   // historyKeyboard）已迁至 history-page.ts 的 HistoryPages（Track R 阶段 2）；
