@@ -4,7 +4,7 @@
  * M3：/newproject 参数与 pendingProject 文本输入都经此校验；宿主 workspaceRegistry
  * 仍是最终把关（符号链接、尾部空格/点、Windows 保留设备名等不在此判定）。
  * 纯函数、无状态、不依赖 bridge / 宿主服务；bridge 经 re-export 保持公共导出键
- * 集合不变（index.ts `export * from './bridge.js'`，tests/bridge.test.ts 直接从
+ * 集合不变（index.ts 以 export * 再导出 bridge；tests/bridge.test.ts 直接从
  * bridge 导入这两个函数）。本模块不得 import bridge。
  */
 import { statSync } from 'node:fs'
