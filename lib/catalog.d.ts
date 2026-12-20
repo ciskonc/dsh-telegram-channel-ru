@@ -1,5 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
+import { debugLog, hostService } from './host-api.js';
+export { debugLog, hostService };
 export interface WorkspaceRow {
     id: string;
     title: string;
@@ -60,18 +62,6 @@ interface LogInfo {
 export declare function sessionLogInfo(sessionId: string, cwd?: string): LogInfo;
 export declare function readTitleFromSessionLog(sessionId: string, cwd?: string): string | undefined;
 /**
- * Diagnostics land in a file: the cordis logger does not reach the journal, so
- * a silent fallback would otherwise be invisible.
- */
-export declare function debugLog(line: string): void;
-/**
- * Read a host service through every route cordis offers: strict `get`, loose
- * `get(name, false)` (returns services whose providing fiber is not ACTIVE),
- * the plain property, and the root context. Each attempt is logged, so a
- * fallback is explainable after the fact instead of silent.
- */
-export declare function hostService<T>(ctx: Context, name: string): T | undefined;
-/**
  * Ask the host for one session's projections. Cold sessions often arrive in
  * `sessions.list` without a projection block, so this is what puts a real name
  * on a picker button instead of a date.
@@ -95,4 +85,3 @@ export declare function workspacesWithVisibleSessions(catalog: CatalogSnapshot):
 export declare function truncateButton(text: string, max?: number): string;
 /** Fallback when apiProxy is unavailable: group live agents by cwd. */
 export declare function catalogFromLiveAgents(agents: Agent[], ctx?: Context): CatalogSnapshot;
-export {};

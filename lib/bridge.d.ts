@@ -1,6 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { TelegramUserEntry } from './config.js';
 import { type PushMode } from './config.js';
+import { type KnownPerson } from './bindings-store.js';
+export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js';
+export type { KnownPerson } from './bindings-store.js';
 import { type TelegramClientLike, type TelegramUpdate } from './client.js';
 export interface TelegramBridgeOptions {
     token: string;
@@ -30,14 +33,6 @@ export interface TelegramBridgeOptions {
      */
     stopTimeoutMs?: number;
 }
-/** One person the bot has seen in an update (kept for the Web settings page). */
-export interface KnownPerson {
-    id: number;
-    name?: string;
-    username?: string;
-    /** Unix ms of the last update from this person. */
-    at: number;
-}
 /** Bot identity reported by `getMe`, cached for the Web settings page. */
 export interface BotIdentity {
     id: number;
@@ -60,13 +55,6 @@ export declare const ASK_REMINDER_MS: number;
 export declare const CACHE_LIMIT = 500;
 /** B6：相册累积（mediaGroups）兜底上限；正常流程 timer 触发即清。 */
 export declare const MEDIA_GROUP_LIMIT = 100;
-/**
- * M5：联系人（people）保留策略。超过 30 天没再出现的联系人视为过期，加载、
- * 写入、响应与序列化都不再保留；总量超过上限时按 at 最旧淘汰。导出供
- * tests/bindings-store.test.ts 直接引用，避免测试硬编码阈值。
- */
-export declare const PEOPLE_TTL_MS: number;
-export declare const PEOPLE_MAX = 200;
 export declare class TelegramBridge {
     private readonly ctx;
     private readonly token;
@@ -157,14 +145,16 @@ export declare class TelegramBridge {
     private offset;
     private pollPromise;
     private pollAbort;
+    /** 轮询循环运行器（Track R 阶段 1）：pollLoop/interruptibleDelay/Sleep 已迁至 polling.ts。 */
+    private readonly pollRunner;
     private disposeSessionListener;
     private disposeQuestionHook;
     /** sessionIds mid-turn (busy feedback, /stop state) */
     private readonly busySessions;
     /** chatId → typing heartbeat interval handle */
     private readonly heartbeats;
-    /** chatId → serialized notice chain (prevents 429 storms) */
-    private readonly noticeQueue;
+    /** 发送层收敛（Track R 阶段 1）：noticeQueue 等发送状态已迁入 DeliveryLayer。 */
+    private readonly delivery;
     private readonly pendingAsks;
     private readonly pendingApprovalsTG;
     private disposeApprovalHook;
@@ -363,8 +353,6 @@ export declare class TelegramBridge {
     private workspaceOf;
     /** 从 sessionProjections 快照读 Web 底部同款统计（sessionStats/tokenUsage/contextPressure）。 */
     private readRuntimeValues;
-    /** 按名称解析宿主服务（Cordis 需 ctx.get；mock/plain ctx 走自有属性兜底）。 */
-    private serviceOf;
     private requestCompact;
     /** 等待压缩落定并汇报结果（不阻塞轮询循环）。 */
     private runCompaction;
@@ -405,22 +393,21 @@ export declare class TelegramBridge {
      */
     private sendImageFollowup;
     private pollLoop;
-    private interruptibleDelay;
-    private interruptibleSleep;
     private onSessionEvent;
     private handleRichCommand;
     private deliver;
     private deliverHtml;
-    /** Retry an outbound call with capped linear backoff (500ms, 1s, 2s… max 4s). */
+    /** Retry an outbound call with capped linear backoff（实现已迁至 render.ts）。 */
     private withRetry;
     /**
      * Send a notice; a leading `> ` keeps the quote look via a plain-text `> `
      * prefix. NB: NOT `<blockquote>` HTML — older Telegram clients cannot render
      * the blockquote entity at all and show the whole message as “not supported”.
      * Falls back to plain text when the send fails — a notice is never lost.
+     * （实现已迁至 render.ts。）
      */
     private deliverNotice;
-    /** Serialized per-chat notice chain — bursts can't race into Telegram 429s. */
+    /** Serialized per-chat notice chain — bursts can't race into Telegram 429s.（实现已迁至 render.ts。） */
     private enqueueNotice;
     private startTypingHeartbeat;
     private stopTypingHeartbeat;
@@ -533,7 +520,7 @@ export declare class TelegramBridge {
     /** End-of-turn cleanup: forget the card and delete its silent Telegram message. */
     private disposeCard;
     private sendHtml;
-    /** Collapsible block: Telegram shows it as "expandable quote", hidden by default. */
+    /** Collapsible block: Telegram shows it as "expandable quote", hidden by default.（实现已迁至 render.ts，B6 统一转义保留。） */
     private spoilerBlock;
     /** Whether this chat wants the model's reasoning as a spoiler (default: yes). */
     private showReasoning;
@@ -573,31 +560,24 @@ export declare class TelegramBridge {
     private historyKeyboard;
     /** Whether this chat wants tool calls in /history (default: yes). */
     private showHistoryTools;
+    /** 持久化状态视图：把 bridge 各字段聚合为 bindings-store 的容器（offset 用回调显式交接）。 */
+    private persistView;
+    /** 日志 + 脱敏缝隙：bindings-store 通过它输出已脱敏的诊断。 */
+    private storeLog;
     private bindingsPath;
     /**
-     * M5：持久化绑定与联系人状态——原子写。先写临时文件再 rename 替换，写一半
-     * 失败也不会截断旧文件；旧版先备份为 .bak（备份失败不致命，丢备份好过不保存）；
-     * POSIX 上权限收紧到 0600（Windows 上 chmod 不保证生效，失败仅 warn）。
-     * people 只序列化未过期项，与加载/响应裁剪共用 PEOPLE_TTL_MS。
+     * M5：持久化绑定与联系人状态——原子写、.bak 备份、0600、people 裁剪全部在
+     * bindings-store。bridge 仅保留 stopped 守卫：stop() 之后的 saveBindings() 不落盘。
      */
     private saveBindings;
-    /** M5：把文件权限收紧到 0600。Windows 上 chmod 不保证生效，失败仅 warn。 */
-    private tightenPermissions;
-    /** M5：联系人是否在 TTL 内（at 非有限按过期处理）。 */
+    /** M5：联系人是否在 TTL 内（委托 bindings-store）。 */
     private isPersonFresh;
-    /** M5：写入后裁剪 people——过期项删除，超上限按 at 最旧淘汰，防止无界增长。 */
+    /** M5：写入后裁剪 people（委托 bindings-store）。 */
     private prunePeople;
     /**
-     * M5：加载持久化状态。首次运行（ENOENT）静默；其他读取/解析错误 warn 后尝试
-     * .bak 恢复——备份可解析则加载、warn 已从备份恢复，并把损坏文件改名
-     * .corrupt-<ts> 保留证据；备份也无效则 warn 后以空状态启动（不立刻写盘覆盖
-     * 损坏文件，留待人工处理）。
+     * M5：加载持久化状态——ENOENT 静默、.bak 恢复、损坏文件隔离全部在 bindings-store。
      */
     private loadBindings;
-    /** M5：主文件不可用时尝试 .bak。备份可解析则加载并隔离损坏文件；否则空状态启动。 */
-    private loadBindingsFromBackup;
-    /** 把解析后的持久化数据应用到内存状态（loadBindings 的主文件与 .bak 共用）。 */
-    private applyBindingsData;
     /** H4: lazily drop expired nonce entries (called on every write and read). */
     private pruneNoticeActions;
     /**
