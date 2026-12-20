@@ -7,7 +7,6 @@ import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TelegramBridge } from '../src/bridge.ts'
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from '../src/client.ts'
 import type { PushMode } from '../src/config.ts'
-import { BIND_CB_PREFIX } from '../src/commands.ts'
 
 // Three push modes share one plumbing: `edit` (default) keeps a single SILENT
 // card that edits in place and is removed when the turn ends; `result` keeps the
@@ -34,6 +33,41 @@ type SentMessage = {
 }
 type Edit = { chatId: number; messageId: number; text: string; parseMode?: string }
 type Deleted = { chatId: number; messageId: number }
+
+/**
+ * M6：经真实选择器流程绑定（/sessions → 工作区按钮 → 会话按钮），取代已移除
+ * 的 legacy bind:<sessionId> 回调。按钮一律从实际 replyMarkup 取。
+ */
+async function bindViaRealPicker(
+  bridge: TelegramBridge,
+  sent: Array<{ text: string; replyMarkup?: InlineKeyboardMarkup }>,
+): Promise<void> {
+  const sendText = async (text: string, updateId: number): Promise<void> => {
+    await bridge.processUpdate({
+      update_id: updateId,
+      message: { message_id: updateId, date: 0, chat: { id: 10, type: 'private' }, from: { id: 1 }, text },
+    })
+  }
+  const clickFirst = async (prefix: string, updateId: number): Promise<void> => {
+    const message = [...sent].reverse().find((m) => m.replyMarkup?.inline_keyboard?.length)
+    const data = message?.replyMarkup?.inline_keyboard?.flat()
+      .map((b) => b.callback_data)
+      .find((d): d is string => d !== undefined && d.startsWith(prefix))
+    assert.ok(data !== undefined, `no ${prefix} button was offered`)
+    await bridge.processUpdate({
+      update_id: updateId,
+      callback_query: {
+        id: `cq-${updateId}`,
+        from: { id: 1 },
+        message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
+        data,
+      },
+    })
+  }
+  await sendText('/sessions', 2)
+  await clickFirst('ws:', 3)
+  await clickFirst('sid:', 4)
+}
 
 function fakeClient(
   sent: SentMessage[],
@@ -103,16 +137,7 @@ async function boundBridge(
     pushMode,
   })
   bridge.start()
-  const update: TelegramUpdate = {
-    update_id: 2,
-    callback_query: {
-      id: 'cq1',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' }, text: 'picker' },
-      data: `${BIND_CB_PREFIX}${sessionId}`,
-    },
-  }
-  await bridge.processUpdate(update)
+  await bindViaRealPicker(bridge, sent)
   assert.ok(sent.some((message) => message.text.startsWith('会话已绑定')), 'bind confirmation')
   sent.length = 0
   const emit = async (event: unknown): Promise<void> => {

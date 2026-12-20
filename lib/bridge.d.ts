@@ -246,6 +246,18 @@ export declare class TelegramBridge {
     private rememberPerson;
     processUpdate(update: TelegramUpdate): Promise<void>;
     private handleCallback;
+    /**
+     * M6：所有旧格式 / token 不符 / 快照缺失回调的统一应答——不执行任何副作用
+     * （不绑定、不归档、不翻页、不写状态），只告诉用户列表已过期。
+     */
+    private answerStale;
+    /**
+     * M6：所有 picker 快照写入的唯一入口——每次写入生成新 token，旧按钮全部
+     * 按过期处理。返回写入的快照（生成按钮时用它的 token）。
+     */
+    private setPicker;
+    /** M6：保留内容、刷新 token——模型切换成功后旧 mdl:/eff: 按钮全部失效。 */
+    private invalidatePicker;
     private resolveCatalog;
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;

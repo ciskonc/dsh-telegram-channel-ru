@@ -7,7 +7,7 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TelegramBridge } from '../src/bridge.ts'
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from '../src/client.ts'
-import { BIND_CB_PREFIX, LAST_CB, MSG } from '../src/commands.ts'
+import { LAST_CB, MSG } from '../src/commands.ts'
 
 // The catalog falls back to the on-disk DSH store, so every test must point
 // DSH_HOME at an empty directory — otherwise the developer's real sessions leak
@@ -196,21 +196,13 @@ test('/sessions lists workspaces then sessions via callbacks', async () => {
   await bridge.processUpdate(messageUpdate(10, 1, '/sessions'))
   assert.match(sent[0]!.text, /请选择工作区/)
   assert.match(sent[0]!.text, /demo-app/)
-  assert.equal(sent[0]!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'ws:0')
+  assert.match(sent[0]!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '', /^ws:[0-9a-f]{8}:0$/)
 
-  await bridge.processUpdate({
-    update_id: 2,
-    callback_query: {
-      id: 'cq-ws',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: 'ws:0',
-    },
-  })
+  await clickButton(bridge, sent, 10, 1, (b) => b.callback_data!.startsWith('ws:'))
   const sessionMsg = sent.at(-1)!
   assert.match(sessionMsg.text, /请选择会话/)
   assert.match(sessionMsg.text, /演示会话/)
-  assert.equal(sessionMsg.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'sid:0')
+  assert.match(sessionMsg.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '', /^sid:[0-9a-f]{8}:0$/)
 })
 
 test('/sessions via apiProxy shows all workspaces excluding archived', async () => {
@@ -313,20 +305,7 @@ test('callback bind then plain text followups live agent; mirror assistant to ch
   })
   bridge.start()
 
-  await bridge.processUpdate({
-    update_id: 2,
-    callback_query: {
-      id: 'cq1',
-      from: { id: 1 },
-      message: {
-        message_id: 1,
-        date: 0,
-        chat: { id: 10, type: 'private' },
-        text: 'picker',
-      },
-      data: `${BIND_CB_PREFIX}live-bbb`,
-    },
-  })
+  await bindViaPicker(bridge, sent, 10, 1)
   assert.ok(sent.some((m) => m.text.startsWith('会话已绑定')), 'bind confirmation')
   assert.ok(
     sent.some((m) => m.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data === LAST_CB),
@@ -399,24 +378,8 @@ test('cold session bind resumes then followups', async () => {
     sleep: async () => {},
   })
   await bridge.processUpdate(messageUpdate(10, 1, '/sessions'))
-  await bridge.processUpdate({
-    update_id: 2,
-    callback_query: {
-      id: 'cq-ws',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: 'ws:0',
-    },
-  })
-  await bridge.processUpdate({
-    update_id: 3,
-    callback_query: {
-      id: 'cq-sid',
-      from: { id: 1 },
-      message: { message_id: 2, date: 0, chat: { id: 10, type: 'private' } },
-      data: 'sid:0',
-    },
-  })
+  await clickButton(bridge, sent, 10, 1, (b) => b.callback_data!.startsWith('ws:'))
+  await clickButton(bridge, sent, 10, 1, (b) => b.callback_data!.startsWith('sid:'))
   assert.equal(resumed, true)
   assert.ok(sent.some((m) => m.text.startsWith('会话已绑定')), 'bind confirmation')
   await bridge.processUpdate(messageUpdate(10, 1, 'hi cold', 4))
@@ -464,28 +427,12 @@ test('/model lists and selects via apiProxy', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate({
-    update_id: 1,
-    callback_query: {
-      id: 'bind',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: `${BIND_CB_PREFIX}live-mdl`,
-    },
-  })
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(messageUpdate(10, 1, '/model', 2))
   assert.match(sent.at(-1)!.text, /当前模型/)
-  assert.equal(sent.at(-1)!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'mdl:0')
+  assert.match(sent.at(-1)!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '', /^mdl:[0-9a-f]{8}:0$/)
 
-  await bridge.processUpdate({
-    update_id: 3,
-    callback_query: {
-      id: 'pick',
-      from: { id: 1 },
-      message: { message_id: 2, date: 0, chat: { id: 10, type: 'private' } },
-      data: 'mdl:0',
-    },
-  })
+  await clickButton(bridge, sent, 10, 1, (b) => b.callback_data!.startsWith('mdl:'))
   assert.deepEqual(selected, {
     sessionId: 'live-mdl',
     provider: 'deepseek',
@@ -548,36 +495,12 @@ test('/model effort picker applies reasoningEffort', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate({
-    update_id: 1,
-    callback_query: {
-      id: 'bind',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: `${BIND_CB_PREFIX}live-eff`,
-    },
-  })
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(messageUpdate(10, 1, '/model', 2))
-  await bridge.processUpdate({
-    update_id: 3,
-    callback_query: {
-      id: 'pick-r',
-      from: { id: 1 },
-      message: { message_id: 2, date: 0, chat: { id: 10, type: 'private' } },
-      data: 'mdl:0',
-    },
-  })
+  await clickButton(bridge, sent, 10, 1, (b) => b.callback_data!.startsWith('mdl:'))
   assert.match(sent.at(-1)!.text, /推理深度/)
-  assert.equal(sent.at(-1)!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'eff:0')
-  await bridge.processUpdate({
-    update_id: 4,
-    callback_query: {
-      id: 'pick-eff',
-      from: { id: 1 },
-      message: { message_id: 3, date: 0, chat: { id: 10, type: 'private' } },
-      data: 'eff:1',
-    },
-  })
+  assert.match(sent.at(-1)!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '', /^eff:[0-9a-f]{8}:0$/)
+  await clickButton(bridge, sent, 10, 1, (b) => b.callback_data!.startsWith('eff:') && b.callback_data!.endsWith(':1'))
   assert.deepEqual(selected, {
     sessionId: 'live-eff',
     provider: 'deepseek',
@@ -644,15 +567,7 @@ test('/last returns previous Q/A via apiProxy history', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate({
-    update_id: 1,
-    callback_query: {
-      id: 'bind',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: `${BIND_CB_PREFIX}live-last`,
-    },
-  })
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(messageUpdate(10, 1, '/last', 2))
   const body = sent.at(-1)!.text
   assert.match(body, /上次对话/)
@@ -680,15 +595,7 @@ test('/unbind clears binding without needing create/dispose', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate({
-    update_id: 1,
-    callback_query: {
-      id: 'cq',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: `${BIND_CB_PREFIX}live-ccc`,
-    },
-  })
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(messageUpdate(10, 1, '/unbind', 2))
   assert.equal(sent.at(-1)?.text, MSG.UNBOUND)
   await bridge.processUpdate(messageUpdate(10, 1, 'again', 3))
@@ -755,15 +662,7 @@ test('default rendering is HTML compat (no rich messages unless /rich on)', asyn
   process.env.DSH_TELEGRAM_BINDINGS_FILE = bindingsFile
   try {
     const { bridge, emitAssistant } = renderHarness('live-render-1', sent, rich, followups)
-    await bridge.processUpdate({
-      update_id: 1,
-      callback_query: {
-        id: 'cq',
-        from: { id: 1 },
-        message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-        data: `${BIND_CB_PREFIX}live-render-1`,
-      },
-    })
+    await bindViaPicker(bridge, sent, 10, 1)
     await emitAssistant('default-mode reply')
     assert.equal(rich.length, 0, 'no rich message without /rich on')
     assert.ok(sent.some((m) => m.text.includes('default-mode reply')))
@@ -782,15 +681,7 @@ test('/rich on routes replies to sendRichMessage; /rich off reverts to HTML; sta
   process.env.DSH_TELEGRAM_BINDINGS_FILE = bindingsFile
   try {
     const { bridge, emitAssistant } = renderHarness('live-render-2', sent, rich, followups)
-    await bridge.processUpdate({
-      update_id: 1,
-      callback_query: {
-        id: 'cq',
-        from: { id: 1 },
-        message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-        data: `${BIND_CB_PREFIX}live-render-2`,
-      },
-    })
+    await bindViaPicker(bridge, sent, 10, 1)
     // Default: HTML compat → no rich send yet.
     await emitAssistant('before toggle')
     assert.equal(rich.length, 0)
@@ -903,16 +794,8 @@ test('/status shows bind/session/workspace/model/effort/context and web-style st
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  // bind via legacy callback, then ask for status
-  await bridge.processUpdate({
-    update_id: 1,
-    callback_query: {
-      id: 'bind',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: `${BIND_CB_PREFIX}${sessionId}`,
-    },
-  })
+  // M6：经真实选择器流程绑定，再查状态
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(messageUpdate(10, 1, '/status', 2))
   const text = sent.at(-1)!.text
   assert.ok(text.includes('会话 ID：live-st'), text)
@@ -975,15 +858,7 @@ test('/compact compacts bound session and reports result', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate({
-    update_id: 1,
-    callback_query: {
-      id: 'bind',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: `${BIND_CB_PREFIX}${sessionId}`,
-    },
-  })
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(messageUpdate(10, 1, '/compact', 2))
   assert.ok(sent.some((m) => m.text.includes('历史压缩已开始')), 'ack sent')
   // runCompaction runs detached; wait for its result notice
@@ -1028,16 +903,8 @@ test('/compact busy agent replies COMPACT_BUSY without starting', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate({
-    update_id: 1,
-    callback_query: {
-      id: 'bind',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: `${BIND_CB_PREFIX}${sessionId}`,
-    },
-  })
-  sent.length = 0 // drop the BOUND message; keep only /compact replies
+  await bindViaPicker(bridge, sent, 10, 1)
+  sent.length = 0 // drop the bind/picker messages; keep only /compact replies
   await bridge.processUpdate(messageUpdate(10, 1, '/compact', 2))
   assert.ok(sent.some((m) => m.text.includes('历史压缩已开始')), 'ack sent')
   for (let i = 0; i < 100 && !sent.some((m) => m.text.includes(MSG.COMPACT_BUSY)); i++) {
@@ -1070,15 +937,7 @@ test('/compact without registered /compact command reports unavailable', async (
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate({
-    update_id: 1,
-    callback_query: {
-      id: 'bind',
-      from: { id: 1 },
-      message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' } },
-      data: `${BIND_CB_PREFIX}${sessionId}`,
-    },
-  })
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(messageUpdate(10, 1, '/compact', 2))
   assert.equal(sent.at(-1)!.text, MSG.COMPACT_UNAVAILABLE)
 })
@@ -1128,16 +987,53 @@ function photoUpdate(chatId: number, userId: number, fileId: string, opts?: {
   }
 }
 
-function bindUpdate(chatId: number, userId: number, sessionId: string): TelegramUpdate {
-  return {
-    update_id: 1,
-    callback_query: {
-      id: 'bind',
-      from: { id: userId },
-      message: { message_id: 1, date: 0, chat: { id: chatId, type: 'private' } },
-      data: `${BIND_CB_PREFIX}${sessionId}`,
-    },
+let nextUpdateId = 1000
+function nextUid(): number {
+  nextUpdateId += 1
+  return nextUpdateId
+}
+
+/**
+ * 取最后一条带 inline keyboard 消息的按钮（平铺）。M6：测试一律从实际
+ * replyMarkup 取按钮回放，不硬编码 callback_data（token 每次都是随机的）。
+ */
+function keyboardButtons(sent: SentMessage[]): Array<{ text: string; callback_data?: string }> {
+  for (let i = sent.length - 1; i >= 0; i--) {
+    const keyboard = sent[i]!.replyMarkup?.inline_keyboard
+    if (keyboard?.length) return keyboard.flat()
   }
+  return []
+}
+
+/** 从实际 replyMarkup 取按钮并回放点击；返回被点击的 callback_data。 */
+async function clickButton(
+  bridge: TelegramBridge,
+  sent: SentMessage[],
+  chatId: number,
+  userId: number,
+  match: (button: { text: string; callback_data?: string }) => boolean,
+): Promise<string> {
+  const button = keyboardButtons(sent).find((b) => b.callback_data !== undefined && match(b))
+  assert.ok(button?.callback_data !== undefined, `no button matched; saw ${JSON.stringify(keyboardButtons(sent))}`)
+  await bridge.processUpdate(callbackUpdate(chatId, userId, button.callback_data!, nextUid()))
+  return button.callback_data!
+}
+
+/**
+ * M6：经真实选择器流程绑定（/sessions → 工作区按钮 → 会话按钮），取代
+ * legacy bind:<sessionId> 回调（已随 M6 移除）。live agent 夹具每个会话
+ * 一个工作区；默认点第一个工作区的第一个会话按钮。
+ */
+async function bindViaPicker(
+  bridge: TelegramBridge,
+  sent: SentMessage[],
+  chatId: number,
+  userId: number,
+  matchSession?: (button: { text: string; callback_data?: string }) => boolean,
+): Promise<void> {
+  await bridge.processUpdate(messageUpdate(chatId, userId, '/sessions', nextUid()))
+  await clickButton(bridge, sent, chatId, userId, (b) => b.callback_data!.startsWith('ws:'))
+  await clickButton(bridge, sent, chatId, userId, matchSession ?? ((b) => b.callback_data!.startsWith('sid:')))
 }
 
 function imageBridgeCtx(sessionId: string, prompts: PromptPayload[], promptResult?: unknown) {
@@ -1183,7 +1079,7 @@ test('photo with caption is admitted via sessions.prompt (largest size, jpeg, ba
     }),
     sleep: async () => {},
   })
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(photoUpdate(10, 1, 'big-photo', { caption: '看看这张图', updateId: 2 }))
   assert.equal(prompts.length, 1, 'one prompt RPC')
   const content = prompts[0]!.content
@@ -1206,7 +1102,7 @@ test('image document (png) is admitted with its file name', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate({
     update_id: 2,
     message: {
@@ -1241,7 +1137,7 @@ test('non-text document gets FILE_UNSUPPORTED and no prompt', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
   await bridge.processUpdate({
     update_id: 2,
@@ -1269,7 +1165,7 @@ test('album photos collapse into a single prompt with all images', async () => {
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   await bridge.processUpdate(photoUpdate(10, 1, 'album-1', { mediaGroupId: 'g1', updateId: 2 }))
   await bridge.processUpdate(photoUpdate(10, 1, 'album-2', { mediaGroupId: 'g1', updateId: 3 }))
   for (let i = 0; i < 500 && prompts.length === 0; i++) {
@@ -1301,7 +1197,7 @@ test('model without image support replies IMAGE_MODEL_UNSUPPORTED', async () => 
     client: fakeClient(sent),
     sleep: async () => {},
   })
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
   await bridge.processUpdate(photoUpdate(10, 1, 'nv-photo', { updateId: 2 }))
   for (let i = 0; i < 100 && sent.length === 0; i++) {
@@ -1324,7 +1220,7 @@ test('photo download failure replies IMAGE_FAILED', async () => {
     }),
     sleep: async () => {},
   })
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
   await bridge.processUpdate(photoUpdate(10, 1, 'dl-photo', { updateId: 2 }))
   for (let i = 0; i < 100 && sent.length === 0; i++) {
@@ -1385,7 +1281,7 @@ test('user-questions/request supports Telegram when the host has no Web answerer
     sleep: async () => new Promise<void>((resolve) => setTimeout(resolve, 1)),
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
 
   assert.ok(questionHook, 'user-questions/request hook registered')
@@ -1478,7 +1374,7 @@ test('user-questions/request announces when the Web answer wins', async () => {
     sleep: async () => new Promise<void>((resolve) => setTimeout(resolve, 1)),
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
 
   assert.ok(questionHook, 'user-questions/request hook registered')
@@ -1524,7 +1420,7 @@ test('ask_user_question offers option buttons and a button click answers it', as
     sleep: async () => new Promise<void>((resolve) => setTimeout(resolve, 1)),
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
 
   assert.ok(questionHook)
@@ -1574,7 +1470,7 @@ test('ask_user_question 「自定义回答」等待下一条文本消息', async
     sleep: async () => new Promise<void>((resolve) => setTimeout(resolve, 1)),
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
 
   assert.ok(questionHook)
@@ -1618,7 +1514,7 @@ test('ask_user_question multiSelect 收集勾选项直到「完成」', async ()
     sleep: async () => new Promise<void>((resolve) => setTimeout(resolve, 1)),
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
 
   assert.ok(questionHook)
@@ -1670,7 +1566,7 @@ test('approval request offers allow/deny buttons', async () => {
     sleep: async () => new Promise<void>((resolve) => setTimeout(resolve, 1)),
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
 
   assert.ok(approvalHook, 'approval/request hook registered')
@@ -1712,7 +1608,7 @@ test('text document is delivered to the session as prompt text', async () => {
     sleep: async () => {},
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
 
   await bridge.processUpdate({
@@ -1767,7 +1663,7 @@ test('turn/end error offers a retry button, and /retry resends the last prompt',
   })
   startTestBridge(bridge)
   try {
-    await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+    await bindViaPicker(bridge, sent, 10, 1)
     await bridge.processUpdate(messageUpdate(10, 1, '做个报告', 2))
     assert.equal(followups.length, 1, 'the prompt reached the agent')
     sent.length = 0
@@ -1847,7 +1743,7 @@ test('/find searches session titles and offers bind buttons', async () => {
   assert.equal(sent.length, 1)
   assert.match(sent[0]!.text, /找到 1 个/)
   assert.match(sent[0]!.text, /演示会话/)
-  assert.equal(sent[0]!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data, 'sid:0')
+  assert.match(sent[0]!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '', /^sid:[0-9a-f]{8}:0$/)
   await bridge.stop()
 })
 
@@ -2027,7 +1923,7 @@ test('/history shows reasoning and tool calls, and /history tools off hides the 
   // Reasoning goes above the answer, like the live mirror.
   assert.ok(page.indexOf('思考 X') < page.indexOf('回答 T'))
   const toggle = sent.at(-1)!.replyMarkup?.inline_keyboard?.flat()
-    .find((button) => button.callback_data === 'ht:off')
+    .find((button) => button.callback_data?.startsWith('ht:') && button.callback_data.endsWith(':off'))
   assert.ok(toggle, 'page must offer a "hide tool calls" button')
   assert.equal(toggle!.text, MSG.HISTORY_TOOLS_ON)
 
@@ -2041,7 +1937,8 @@ test('/history shows reasoning and tool calls, and /history tools off hides the 
   assert.match(clean, /思考 X/, 'reasoning stays visible')
   assert.match(clean, /回答 T/)
   assert.doesNotMatch(clean, /read_file/, 'tool calls are gone')
-  assert.ok(sent.at(-1)!.replyMarkup?.inline_keyboard?.flat().some((b) => b.callback_data === 'ht:on'))
+  assert.ok(sent.at(-1)!.replyMarkup?.inline_keyboard?.flat()
+    .some((b) => b.callback_data?.startsWith('ht:') && b.callback_data.endsWith(':on')))
   await bridge.stop()
 })
 
@@ -2057,9 +1954,12 @@ test('the history toggle button re-renders the same page', async () => {
   })
   bindDirectly(bridge, 10, 'h1')
   await bridge.processUpdate(messageUpdate(10, 1, '/history'))
+  // M6：先记下实际按钮的 callback_data（带 token），再清消息、回放点击。
+  const toggleData = keyboardButtons(sent)
+    .find((b) => b.callback_data?.startsWith('ht:') && b.callback_data.endsWith(':off'))!.callback_data!
   sent.length = 0
 
-  await bridge.processUpdate(callbackUpdate(10, 1, 'ht:off'))
+  await bridge.processUpdate(callbackUpdate(10, 1, toggleData, nextUid()))
   const page = sent.map((m) => m.text).join('\n')
   assert.match(page, /思考 X/)
   assert.doesNotMatch(page, /read_file/)
@@ -2162,7 +2062,8 @@ test('/history reads the newest page from the follow() snapshot, never throughSe
   const earlier = sent.at(-1)!.replyMarkup?.inline_keyboard?.flat()
     .find((button) => button.callback_data?.startsWith('hist:'))
   assert.ok(earlier, 'page must offer an "earlier" button')
-  const beforeSeq = Number(earlier!.callback_data!.slice('hist:'.length))
+  // M6：hist:<token>:<beforeSeq>——序号在最后一段。
+  const beforeSeq = Number(earlier!.callback_data!.split(':').pop())
   sent.length = 0
   await bridge.processUpdate(callbackUpdate(10, 1, earlier!.callback_data!))
   const older = sent.map((m) => m.text).join('\n')
@@ -2459,7 +2360,7 @@ test('subagent spawn / steer tool calls are not mirrored, other tools are', asyn
     sleep: async () => {},
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
   const live = { id: SessionId(sessionId), header: { cwd: `/proj/${sessionId}` } }
 
@@ -2503,7 +2404,7 @@ test('a subagent error result is not reported as a tool failure', async () => {
     sleep: async () => {},
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+  await bindViaPicker(bridge, sent, 10, 1)
   sent.length = 0
   const live = { id: SessionId(sessionId), header: { cwd: `/proj/${sessionId}` } }
 

@@ -35,7 +35,7 @@ import {
   type TelegramMessage,
   type TelegramUpdate,
 } from './client.js'
-import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, parseCommand } from './commands.js'
+import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, BIND_CB_PREFIX, parseCommand } from './commands.js'
 import { escapeHtml, markdownToHtml, splitMessage } from './format.js'
 import { splitRichMarkdown } from './rich-format.js'
 import { formatLastTurn, loadLastTurn } from './history.js'
@@ -106,6 +106,8 @@ interface Binding {
 }
 
 interface PickerState {
+  /** M6：快照 token（8 位 hex）。setPicker 每次写入新生成；回调 token 不符即过期。 */
+  token: string
   workspaces: WorkspaceRow[]
   /** индекс области, чьи сессии сейчас показаны (для кнопок создания/архива) */
   workspaceIndex?: number
@@ -295,6 +297,44 @@ const ARCLIST_CB = 'arcl:'
 /** Вернуться к списку сессий области: bs */
 const BACK_SESS_CB = 'bs'
 const MAX_BUTTONS = 40
+
+/**
+ * M6：picker/history 回调的 8 位 hex token。所有有状态按钮携带
+ * `<prefix><token>:<payload>`；token 与 bridge 内存中的 picker/historyCursors
+ * 快照比对——快照一旦推进（新 picker、新历史页），旧按钮全部按过期处理，
+ * 杜绝「列表内容变了但索引没变」的误操作。token 随机不透明，不落日志。
+ */
+function newPickerToken(): string {
+  return randomUUID().replace(/-/g, '').slice(0, 8)
+}
+
+/** M6：三段式回调（token + payload）的解析结果。 */
+interface TokenCallback {
+  token: string
+  payload: string
+}
+
+/**
+ * M6：解析 `<prefix><token>:<payload>`。token 必须是 8 位小写 hex；旧版无
+ * token 格式（eff:0 / sid:0 / me:0 / bind:x …）返回 undefined，调用方一律按
+ * 「列表已过期」应答，不执行任何副作用。
+ */
+function parseTokenCallback(data: string, prefix: string): TokenCallback | undefined {
+  if (!data.startsWith(prefix)) return undefined
+  const rest = data.slice(prefix.length)
+  const sep = rest.indexOf(':')
+  if (sep <= 0) return undefined
+  const token = rest.slice(0, sep)
+  if (!/^[0-9a-f]{8}$/.test(token)) return undefined
+  return { token, payload: rest.slice(sep + 1) }
+}
+
+/** M6：payload 必须是合法的非负整数字面量（列表索引 / 历史序号）。 */
+function parseIndexPayload(payload: string): number | undefined {
+  if (!/^\d+$/.test(payload)) return undefined
+  const n = Number(payload)
+  return Number.isSafeInteger(n) ? n : undefined
+}
 
 /**
  * Tools whose only job is to run / steer / list subagents. Their calls are the
@@ -518,6 +558,8 @@ export class TelegramBridge {
   /** chatId → курсор для листания истории (beforeSeq) и признак «есть ещё». */
   private readonly historyCursors = new Map<string, {
     sessionId: string
+    /** M6：本页历史回调的 token（8 位 hex），sendHistoryPage 每次生成。 */
+    token: string
     /** Курсор для кнопки «Раньше» (earliestSeq показанной страницы). */
     beforeSeq?: number
     /** beforeSeq, с которым была показана текущая страница: нужен для перерисовки. */
@@ -1227,55 +1269,67 @@ export class TelegramBridge {
       return
     }
     if (data.startsWith(WS_CB)) {
-      const index = Number(data.slice(WS_CB.length))
+      const parsed = parseTokenCallback(data, WS_CB)
+      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
+      if (!parsed || index === undefined || picker?.token !== parsed.token) {
+        await this.answerStale(chatId, cq.id)
+        return
+      }
       await this.client.answerCallbackQuery(cq.id)
       await this.sendSessionPicker(chatId, index)
       return
     }
     if (data.startsWith(SID_CB)) {
-      const index = Number(data.slice(SID_CB.length))
-      const row = picker?.sessions[index]
-      if (!row) {
-        await this.client.answerCallbackQuery(cq.id, '会话已过期')
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+      const parsed = parseTokenCallback(data, SID_CB)
+      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
+      const row = parsed !== undefined && index !== undefined ? picker?.sessions[index] : undefined
+      if (!parsed || index === undefined || picker?.token !== parsed.token || !row) {
+        await this.answerStale(chatId, cq.id)
         return
       }
       await this.bindSession(chatId, cq.id, row)
       return
     }
     if (data.startsWith(HIST_TOOLS_CB)) {
-      const on = data.slice(HIST_TOOLS_CB.length) !== 'off'
+      // M6：ht:<token>:<on|off>——token 必须命中 historyCursors 的当前页；
+      // 会话归属（H4）同时校验，不通过一律按过期处理。
+      const parsed = parseTokenCallback(data, HIST_TOOLS_CB)
+      const on = parsed?.payload === 'on' || parsed?.payload === 'off' ? parsed.payload === 'on' : undefined
+      const cursor = this.historyCursors.get(String(chatId))
+      if (!parsed || on === undefined || cursor?.token !== parsed.token) {
+        await this.answerStale(chatId, cq.id)
+        return
+      }
+      if (!this.ownsSession(chatId, cursor.sessionId)) {
+        await this.answerStale(chatId, cq.id)
+        return
+      }
       this.historyToolPrefs.set(String(chatId), on)
       this.saveBindings()
       await this.client.answerCallbackQuery(cq.id, on ? '已显示工具调用' : '已隐藏工具调用')
-      const cursor = this.historyCursors.get(String(chatId))
-      const sessionId = cursor?.sessionId ?? this.bindings.get(String(chatId))?.sessionId
-      if (!sessionId) {
-        await this.client.sendMessage(chatId, MSG.NEED_BIND)
-        return
-      }
       // Re-render the same page with the new setting.
-      await this.sendHistoryPage(chatId, sessionId, cursor?.prevBeforeSeq)
+      await this.sendHistoryPage(chatId, cursor.sessionId, cursor.prevBeforeSeq)
       return
     }
     if (data.startsWith(HIST_CB)) {
-      const beforeSeq = Number(data.slice(HIST_CB.length))
+      // M6：hist:<token>:<beforeSeq>——token 必须命中 historyCursors 的当前页。
+      const parsed = parseTokenCallback(data, HIST_CB)
+      const beforeSeq = parsed ? parseIndexPayload(parsed.payload) : undefined
       const cursor = this.historyCursors.get(String(chatId))
-      const sessionId = cursor?.sessionId ?? this.bindings.get(String(chatId))?.sessionId
-      await this.client.answerCallbackQuery(cq.id)
-      if (!sessionId) {
-        await this.client.sendMessage(chatId, MSG.NEED_BIND)
+      if (!parsed || beforeSeq === undefined || cursor?.token !== parsed.token) {
+        await this.answerStale(chatId, cq.id)
         return
       }
-      await this.sendHistoryPage(chatId, sessionId, Number.isFinite(beforeSeq) ? beforeSeq : undefined)
+      await this.client.answerCallbackQuery(cq.id)
+      await this.sendHistoryPage(chatId, cursor.sessionId, beforeSeq)
       return
     }
     if (data.startsWith(UNARC_CB)) {
-      const index = Number(data.slice(UNARC_CB.length))
-      const row = picker?.sessions[index]
-      if (!row) {
-        await this.client.answerCallbackQuery(cq.id, '列表已过期')
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+      const parsed = parseTokenCallback(data, UNARC_CB)
+      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
+      const row = parsed !== undefined && index !== undefined ? picker?.sessions[index] : undefined
+      if (!parsed || index === undefined || picker?.token !== parsed.token || !row) {
+        await this.answerStale(chatId, cq.id)
         return
       }
       await this.client.answerCallbackQuery(cq.id, '正在恢复…')
@@ -1284,8 +1338,14 @@ export class TelegramBridge {
       return
     }
     if (data.startsWith(ARCLIST_CB)) {
+      const parsed = parseTokenCallback(data, ARCLIST_CB)
+      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
+      if (!parsed || index === undefined || picker?.token !== parsed.token) {
+        await this.answerStale(chatId, cq.id)
+        return
+      }
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendArchivedInWorkspace(chatId, Number(data.slice(ARCLIST_CB.length)))
+      await this.sendArchivedInWorkspace(chatId, index)
       return
     }
     if (data === BACK_SESS_CB) {
@@ -1301,11 +1361,12 @@ export class TelegramBridge {
       return
     }
     if (data.startsWith(NEW_SID_CB)) {
-      const index = Number(data.slice(NEW_SID_CB.length))
-      const ws = picker?.workspaces?.[index] ?? (await this.resolveCatalog()).workspaces[index]
-      if (!ws) {
-        await this.client.answerCallbackQuery(cq.id, '工作区已过期')
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+      // M6：只认当前 picker 快照（resolveCatalog 回退已移除——目录刷新后旧索引不再可用）。
+      const parsed = parseTokenCallback(data, NEW_SID_CB)
+      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
+      const ws = parsed !== undefined && index !== undefined ? picker?.workspaces?.[index] : undefined
+      if (!parsed || index === undefined || picker?.token !== parsed.token || !ws) {
+        await this.answerStale(chatId, cq.id)
         return
       }
       await this.client.answerCallbackQuery(cq.id, '正在创建会话')
@@ -1313,11 +1374,11 @@ export class TelegramBridge {
       return
     }
     if (data.startsWith(ARC_CB)) {
-      const index = Number(data.slice(ARC_CB.length))
-      const row = picker?.sessions[index]
-      if (!row) {
-        await this.client.answerCallbackQuery(cq.id, '会话已过期')
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+      const parsed = parseTokenCallback(data, ARC_CB)
+      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
+      const row = parsed !== undefined && index !== undefined ? picker?.sessions[index] : undefined
+      if (!parsed || index === undefined || picker?.token !== parsed.token || !row) {
+        await this.answerStale(chatId, cq.id)
         return
       }
       await this.client.answerCallbackQuery(cq.id, '移入归档')
@@ -1329,11 +1390,11 @@ export class TelegramBridge {
       return
     }
     if (data.startsWith(MODEL_CB)) {
-      const index = Number(data.slice(MODEL_CB.length))
-      const option = picker?.models?.[index]
-      if (!option) {
-        await this.client.answerCallbackQuery(cq.id, '列表已过期')
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+      const parsed = parseTokenCallback(data, MODEL_CB)
+      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
+      const option = parsed !== undefined && index !== undefined ? picker?.models?.[index] : undefined
+      if (!parsed || index === undefined || picker?.token !== parsed.token || !option) {
+        await this.answerStale(chatId, cq.id)
         return
       }
       const efforts = (option.efforts ?? []).filter((e) => e.id)
@@ -1353,37 +1414,52 @@ export class TelegramBridge {
       await this.applyModel(chatId, cq.id, option)
       return
     }
-    if (data.startsWith(EFFORT_CB) || data.startsWith('me:')) {
-      // Accept legacy "me:" callbacks from older bot messages.
-      const rawIndex = data.startsWith(EFFORT_CB)
-        ? data.slice(EFFORT_CB.length)
-        : data.slice('me:'.length)
-      const index = Number(rawIndex)
-      const pending = this.pendingModels.get(String(chatId)) ?? picker?.pendingModel
-      const effort = pending?.efforts?.[index]
-      if (!pending || !effort?.id) {
-        await this.client.answerCallbackQuery(cq.id, '列表已过期')
-        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+    if (data.startsWith(EFFORT_CB)) {
+      // M6：eff:<token>:<i>——仅接受带 token 的新格式；token 必须命中当前 picker。
+      const parsed = parseTokenCallback(data, EFFORT_CB)
+      const index = parsed ? parseIndexPayload(parsed.payload) : undefined
+      const pending = picker?.pendingModel
+      const effort = parsed !== undefined && index !== undefined ? pending?.efforts?.[index] : undefined
+      if (!parsed || index === undefined || picker?.token !== parsed.token || !pending || !effort?.id) {
+        await this.answerStale(chatId, cq.id)
         return
       }
       await this.applyModel(chatId, cq.id, pending, effort.id)
       return
     }
 
-    // Legacy bind:<sessionId> callbacks (older messages / tests)
-    if (data.startsWith('bind:')) {
-      const sessionId = data.slice('bind:'.length)
-      await this.bindSession(chatId, cq.id, {
-        sessionId,
-        title: sessionId,
-        blank: false,
-        running: true,
-        updatedAt: 0,
-      })
+    // M6：legacy me:/bind: 回调一律按过期处理——不再绑定会话、不再切换 effort。
+    if (data.startsWith('me:') || data.startsWith(BIND_CB_PREFIX)) {
+      await this.answerStale(chatId, cq.id)
       return
     }
 
     await this.client.answerCallbackQuery(cq.id)
+  }
+
+  /**
+   * M6：所有旧格式 / token 不符 / 快照缺失回调的统一应答——不执行任何副作用
+   * （不绑定、不归档、不翻页、不写状态），只告诉用户列表已过期。
+   */
+  private async answerStale(chatId: number, callbackId: string): Promise<void> {
+    await this.client.answerCallbackQuery(callbackId, '列表已过期')
+    await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+  }
+
+  /**
+   * M6：所有 picker 快照写入的唯一入口——每次写入生成新 token，旧按钮全部
+   * 按过期处理。返回写入的快照（生成按钮时用它的 token）。
+   */
+  private setPicker(chatId: number, state: Omit<PickerState, 'token'>): PickerState {
+    const next: PickerState = { ...state, token: newPickerToken() }
+    this.pickers.set(String(chatId), next)
+    return next
+  }
+
+  /** M6：保留内容、刷新 token——模型切换成功后旧 mdl:/eff: 按钮全部失效。 */
+  private invalidatePicker(chatId: number): void {
+    const current = this.pickers.get(String(chatId))
+    if (current) this.setPicker(chatId, current)
   }
 
   private async resolveCatalog(): Promise<CatalogSnapshot> {
@@ -1621,12 +1697,12 @@ export class TelegramBridge {
       return
     }
     const shown = workspaces.slice(0, MAX_BUTTONS)
-    this.pickers.set(String(chatId), { workspaces: shown, sessions: [], catalog })
+    const state = this.setPicker(chatId, { workspaces: shown, sessions: [], catalog })
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: [
         ...shown.map((ws, i) => ([{
           text: truncateButton(`${i + 1}. ${ws.title}`),
-          callback_data: `${WS_CB}${i}`,
+          callback_data: `${WS_CB}${state.token}:${i}`,
         }])),
         [{ text: '➕ 新建项目', callback_data: NEW_WS_CB }],
       ],
@@ -1709,20 +1785,20 @@ export class TelegramBridge {
     const hiddenEmpty = shownRaw.length - shown.length
     sessions.length = 0
     sessions.push(...shown)
-    this.pickers.set(String(chatId), { workspaces, workspaceIndex, sessions: shown, catalog })
+    const state = this.setPicker(chatId, { workspaces, workspaceIndex, sessions: shown, catalog })
     const archivedCount = workspace.sessionIds
       .filter((sid) => isArchived(catalog.archivedIds, sid))
       .length
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: [
         ...shown.map((row, i) => ([
-          { text: truncateButton(this.sessionButtonText(row, i)), callback_data: `${SID_CB}${i}` },
-          { text: '🗄', callback_data: `${ARC_CB}${i}` },
+          { text: truncateButton(this.sessionButtonText(row, i)), callback_data: `${SID_CB}${state.token}:${i}` },
+          { text: '🗄', callback_data: `${ARC_CB}${state.token}:${i}` },
         ])),
         ...(archivedCount > 0
-          ? [[{ text: `🗂 归档（${archivedCount}）`, callback_data: `${ARCLIST_CB}${workspaceIndex}` }]]
+          ? [[{ text: `🗂 归档（${archivedCount}）`, callback_data: `${ARCLIST_CB}${state.token}:${workspaceIndex}` }]]
           : []),
-        [{ text: '➕ 在此新建会话', callback_data: `${NEW_SID_CB}${workspaceIndex}` }],
+        [{ text: '➕ 在此新建会话', callback_data: `${NEW_SID_CB}${state.token}:${workspaceIndex}` }],
         [{ text: '← 返回工作区', callback_data: BACK_WS_CB }],
       ],
     }
@@ -1776,11 +1852,11 @@ export class TelegramBridge {
     const shownRaw = rows.slice(0, MAX_BUTTONS)
     await this.ensureSessionNames(shownRaw)
     const shown = shownRaw.filter((row) => !row.blank)
-    this.pickers.set(String(chatId), { workspaces, workspaceIndex, sessions: shown, catalog })
+    const state = this.setPicker(chatId, { workspaces, workspaceIndex, sessions: shown, catalog })
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: [
         ...shown.map((row, i) => ([
-          { text: truncateButton(`↩ ${i + 1}. ${row.title}`), callback_data: `${UNARC_CB}${i}` },
+          { text: truncateButton(`↩ ${i + 1}. ${row.title}`), callback_data: `${UNARC_CB}${state.token}:${i}` },
         ])),
         [{ text: '← 返回会话', callback_data: BACK_SESS_CB }],
       ],
@@ -1865,7 +1941,7 @@ export class TelegramBridge {
       }
       const shown = snap.options.slice(0, MAX_BUTTONS)
       const prev = this.pickers.get(String(chatId))
-      this.pickers.set(String(chatId), {
+      const state = this.setPicker(chatId, {
         workspaces: prev?.workspaces ?? [],
         sessions: prev?.sessions ?? [],
         catalog: prev?.catalog,
@@ -1876,7 +1952,7 @@ export class TelegramBridge {
           text: truncateButton(
             `${opt.label}${opt.provider === snap.current.provider && opt.model === snap.current.model ? ' ✓' : ''}`,
           ),
-          callback_data: `${MODEL_CB}${i}`,
+          callback_data: `${MODEL_CB}${state.token}:${i}`,
         }])),
       }
       const body = [
@@ -1895,11 +1971,13 @@ export class TelegramBridge {
 
   private async sendEffortPicker(chatId: number, option: ModelOption): Promise<void> {
     const efforts = option.efforts ?? []
+    // M6：effort 按钮沿用当前 picker 的 token——mdl: 点击后 picker 仍是同一快照。
+    const token = this.pickers.get(String(chatId))?.token ?? newPickerToken()
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: [
         ...efforts.map((e, i) => ([{
           text: truncateButton(e.name || e.id),
-          callback_data: `${EFFORT_CB}${i}`,
+          callback_data: `${EFFORT_CB}${token}:${i}`,
         }])),
         [{ text: '← 返回模型列表', callback_data: BACK_MODEL_CB }],
       ],
@@ -1935,6 +2013,8 @@ export class TelegramBridge {
       this.pendingModels.delete(String(chatId))
       const picker = this.pickers.get(String(chatId))
       if (picker) picker.pendingModel = undefined
+      // M6：切换成功后 picker 快照作废——旧 mdl:/eff: token 全部失效。
+      this.invalidatePicker(chatId)
       await this.client.answerCallbackQuery(callbackId, '已切换')
       await this.client.sendMessage(chatId, MSG.MODEL_SET(formatModel(selected)))
     } catch (err) {
@@ -3596,11 +3676,11 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.FIND_NONE(q))
       return
     }
-    this.pickers.set(String(chatId), { workspaces: [], sessions: rows, catalog })
+    const state = this.setPicker(chatId, { workspaces: [], sessions: rows, catalog })
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: rows.map((row, i) => ([{
         text: truncateButton(this.sessionButtonText(row, i)),
-        callback_data: `${SID_CB}${i}`,
+        callback_data: `${SID_CB}${state.token}:${i}`,
       }])),
     }
     const body = [
@@ -4143,11 +4223,11 @@ export class TelegramBridge {
       return
     }
     const shown = rows.slice(0, MAX_BUTTONS)
-    this.pickers.set(String(chatId), { workspaces: [], sessions: shown, catalog })
+    const state = this.setPicker(chatId, { workspaces: [], sessions: shown, catalog })
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: shown.map((row, i) => ([{
         text: truncateButton(`↩ ${i + 1}. ${row.title}`),
-        callback_data: `${UNARC_CB}${i}`,
+        callback_data: `${UNARC_CB}${state.token}:${i}`,
       }])),
     }
     const body = [
@@ -4364,9 +4444,18 @@ export class TelegramBridge {
       return
     }
     const tools = this.showHistoryTools(chatId)
+    // M6：每页一个新 token，开头就建条目——空页/无更多页也带可校验的 token。
+    const token = newPickerToken()
+    const known = this.historyCursors.get(String(chatId))
+    this.historyCursors.set(String(chatId), {
+      sessionId,
+      token,
+      ...(known?.sessionId === sessionId
+        ? { beforeSeq: known.beforeSeq, prevBeforeSeq: known.prevBeforeSeq, cursor: known.cursor }
+        : {}),
+    })
     // The host's page() reader needs the session log cursor, and only the
     // snapshot frame hands it out: keep it per session for "earlier" pages.
-    const known = this.historyCursors.get(String(chatId))
     const cursor = known?.sessionId === sessionId ? known.cursor : undefined
     const page = await this.fetchHistoryPage(sessionId, beforeSeq, 10, {
       tools,
@@ -4380,7 +4469,7 @@ export class TelegramBridge {
       const empty = beforeSeq === undefined ? '该会话还没有消息。' : '没有更早的消息。'
       // Nothing rendered, but the toggle still has to be reachable (the last page
       // may hold nothing except hidden tool calls).
-      await this.client.sendMessage(chatId, empty, undefined, this.historyKeyboard(false, tools))
+      await this.client.sendMessage(chatId, empty, undefined, this.historyKeyboard(false, tools, undefined, token))
       return
     }
     // Group events into messages below the Telegram limit.
@@ -4397,6 +4486,7 @@ export class TelegramBridge {
     await flush()
     this.historyCursors.set(String(chatId), {
       sessionId,
+      token,
       beforeSeq: page.earliestSeq,
       prevBeforeSeq: beforeSeq,
       ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
@@ -4405,7 +4495,7 @@ export class TelegramBridge {
       chatId,
       page.hasMore ? '已显示最新消息。更早的：' : '已显示全部会话历史。',
       undefined,
-      this.historyKeyboard(page.hasMore, tools, page.earliestSeq),
+      this.historyKeyboard(page.hasMore, tools, page.earliestSeq, token),
     )
   }
 
@@ -4413,15 +4503,16 @@ export class TelegramBridge {
   private historyKeyboard(
     hasMore: boolean,
     tools: boolean,
-    earliestSeq?: number,
+    earliestSeq: number | undefined,
+    token: string,
   ): InlineKeyboardMarkup {
     const rows: InlineKeyboardButton[][] = []
     if (hasMore && earliestSeq !== undefined) {
-      rows.push([{ text: MSG.HISTORY_EARLIER, callback_data: `${HIST_CB}${earliestSeq}` }])
+      rows.push([{ text: MSG.HISTORY_EARLIER, callback_data: `${HIST_CB}${token}:${earliestSeq}` }])
     }
     rows.push([{
       text: tools ? MSG.HISTORY_TOOLS_ON : MSG.HISTORY_TOOLS_OFF,
-      callback_data: `${HIST_TOOLS_CB}${tools ? 'off' : 'on'}`,
+      callback_data: `${HIST_TOOLS_CB}${token}:${tools ? 'off' : 'on'}`,
     }])
     return { inline_keyboard: rows }
   }
