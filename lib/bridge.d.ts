@@ -118,7 +118,7 @@ export declare class TelegramBridge {
     private disposeQuestionHook;
     /** sessionIds mid-turn (busy feedback, /stop state) */
     private readonly busySessions;
-    /** chatId → typing heartbeat interval handle */
+    /** typing 心跳（Track R 阶段 3）：heartbeats Map 所有权与 start/stop/stopAll 已迁至 TypingHeartbeats。 */
     private readonly heartbeats;
     /** 发送层收敛（Track R 阶段 1）：noticeQueue 等发送状态已迁入 DeliveryLayer。 */
     private readonly delivery;
@@ -231,9 +231,6 @@ export declare class TelegramBridge {
     private deliverNotice;
     /** Serialized per-chat notice chain — bursts can't race into Telegram 429s.（实现已迁至 render.ts。） */
     private enqueueNotice;
-    private startTypingHeartbeat;
-    private stopTypingHeartbeat;
-    private stopAllHeartbeats;
     private notificationMode;
     /** Send pre-built HTML; if Telegram rejects the markup, fall back to plain. */
     private sendHtml;

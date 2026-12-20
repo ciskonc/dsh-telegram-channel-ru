@@ -29,6 +29,7 @@ import { NoticeActions } from './notice-actions.js'
 import { QuestionsBoard } from './questions.js'
 import { ApprovalsBoard } from './approvals.js'
 import { SessionOps } from './session-ops.js'
+import { TypingHeartbeats } from './heartbeat.js'
 import { UpdateRouter } from './update-router.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
@@ -248,8 +249,8 @@ export class TelegramBridge {
   // ── Stability & interactivity additions ──
   /** sessionIds mid-turn (busy feedback, /stop state) */
   private readonly busySessions = new Set<string>()
-  /** chatId → typing heartbeat interval handle */
-  private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>()
+  /** typing 心跳（Track R 阶段 3）：heartbeats Map 所有权与 start/stop/stopAll 已迁至 TypingHeartbeats。 */
+  private readonly heartbeats: TypingHeartbeats
   /** 发送层收敛（Track R 阶段 1）：noticeQueue 等发送状态已迁入 DeliveryLayer。 */
   private readonly delivery: DeliveryLayer
   /** 提问镜像（Track R 阶段 3）：pendingAsks 所有权、双路径竞速与 H4 广播收敛已迁至 QuestionsBoard。 */
@@ -316,6 +317,9 @@ export class TelegramBridge {
       saveBindings: () => this.saveBindings(),
       setRenderingMode: (mode) => { this.renderingMode = mode },
     })
+    // typing 心跳收敛（Track R 阶段 3）：heartbeats Map 所有权与 start/stop/stopAll
+    // 迁入 TypingHeartbeats；client 只取 sendChatAction 注入。行为不变。
+    this.heartbeats = new TypingHeartbeats({ client: this.client })
     // 活动卡收敛（Track R 阶段 2）：activityCards Map 与 pushMode 三模式发送编排
     // （去抖/消息顺序/去重）迁入 ActivityCardBoard；client / pushMode / logger /
     // redact 显式注入，行为不变。
@@ -402,8 +406,8 @@ export class TelegramBridge {
       isSubagentSession: (sessionId, session) => this.sessionOps.isSubagentSessionId(sessionId, session),
       targetsFor: (sessionId) => [...this.bindings.values()].filter((b) => b.sessionId === sessionId),
       lifecycleTargetsFor: (sessionId) => this.notice.lifecycleTargets(sessionId),
-      startTypingHeartbeat: (chatId) => this.startTypingHeartbeat(chatId),
-      stopTypingHeartbeat: (chatId) => this.stopTypingHeartbeat(chatId),
+      startTypingHeartbeat: (chatId) => this.heartbeats.start(chatId),
+      stopTypingHeartbeat: (chatId) => this.heartbeats.stop(chatId),
       showReasoning: (chatId) => this.showReasoning(chatId),
       notificationMode: (chatId) => this.notificationMode(chatId),
       scheduleCompletionNotice: (sessionId, chatId, label, startsAtSchedule) => this.notice.scheduleCompletionNotice(sessionId, chatId, label, startsAtSchedule),
@@ -651,7 +655,7 @@ export class TelegramBridge {
     this.reasoningPrefs.clear()
     this.historyToolPrefs.clear()
     this.pickers.clear()
-    this.stopAllHeartbeats()
+    this.heartbeats.stopAll()
     this.busySessions.clear()
     this.delivery.clearNotices()
     this.questions.clear()
@@ -955,27 +959,9 @@ export class TelegramBridge {
     return this.delivery.enqueueNotice(chatId, text, keyboard)
   }
 
-  private startTypingHeartbeat(chatId: number): void {
-    this.stopTypingHeartbeat(chatId)
-    const send = (): void => {
-      void this.client.sendChatAction(chatId, 'typing').catch(() => {})
-    }
-    send()
-    this.heartbeats.set(String(chatId), setInterval(send, 4000))
-  }
-
-  private stopTypingHeartbeat(chatId: number): void {
-    const h = this.heartbeats.get(String(chatId))
-    if (h) {
-      clearInterval(h)
-      this.heartbeats.delete(String(chatId))
-    }
-  }
-
-  private stopAllHeartbeats(): void {
-    for (const h of this.heartbeats.values()) clearInterval(h)
-    this.heartbeats.clear()
-  }
+  // startTypingHeartbeat/stopTypingHeartbeat/stopAllHeartbeats 已迁至 heartbeat.ts
+  // 的 TypingHeartbeats（Track R 阶段 3）；bridge 经 this.heartbeats 调用，
+  // EventMirror 注入与 runStop 清理同此，行为不变。
 
   // ask_user_question 镜像（onUserQuestionRequest/registerTgAsk/offerAskChat/askKeyboard/
   // formatAskQuestion/settleGuiSide/discardTgAsk/markAskAnswered/refreshAskKeyboard/
