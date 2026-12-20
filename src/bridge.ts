@@ -19,17 +19,14 @@ import {
   type SessionRow,
 } from './catalog.js'
 import {
-  HOST_CALL_TIMEOUT_MS,
   debugLog,
   hostService,
   serviceOf,
   type ApprovalRequest,
   type CommandsRuntimeHost,
-  type HistoryAddress,
   type ProjectionRegistryHost,
   type QuestionItem,
   type SessionControllerHost,
-  type SessionQueryHost,
   type UserQuestionRequest,
   type WorkspaceRegistryHost,
 } from './host-api.js'
@@ -52,7 +49,6 @@ import { ActivityCardBoard } from './activity-card.js'
 import { MediaHandler, isImageDocument } from './media.js'
 import {
   PickersBoard,
-  newPickerToken,
   parseTokenCallback,
   parseIndexPayload,
   WS_CB,
@@ -68,6 +64,7 @@ import {
   ARCLIST_CB,
   BACK_SESS_CB,
 } from './pickers.js'
+import { HistoryPages, HIST_CB, HIST_TOOLS_CB } from './history-page.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -80,14 +77,12 @@ export { CACHE_LIMIT } from './bounded.js'
 export { MAX_TEXT_FILE_BYTES, MAX_MEDIA_BYTES, MEDIA_GROUP_LIMIT } from './media.js'
 import {
   TelegramClient,
-  type InlineKeyboardButton,
   type InlineKeyboardMarkup,
   type TelegramClientLike,
   type TelegramMessage,
   type TelegramUpdate,
 } from './client.js'
 import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, BIND_CB_PREFIX, parseCommand } from './commands.js'
-import { escapeHtml, markdownToHtml } from './format.js'
 import { splitRichMarkdown } from './rich-format.js'
 import { formatLastTurn, loadLastTurn } from './history.js'
 import { describeAgent, displayLabel, isSubagentSession, workspaceName } from './label.js'
@@ -233,10 +228,7 @@ function translateCompactResult(result: { kind: string; text?: string } | undefi
 // MAX_BUTTONS/newPickerToken/parseTokenCallback/parseIndexPayload/TokenCallback）
 // 已迁至 pickers.ts（Track R 阶段 2）；bridge 的 handleCallback 经 import 使用。
 
-/** Пролистать историю назад: hist:<beforeSeq>. */
-const HIST_CB = 'hist:'
-/** Переключить вызовы инструментов в истории: ht:on | ht:off. */
-const HIST_TOOLS_CB = 'ht:'
+// HIST_CB / HIST_TOOLS_CB 已迁至 history-page.ts（Track R 阶段 2），经 import 使用。
 
 /**
  * Tools whose only job is to run / steer / list subagents. Their calls are the
@@ -384,18 +376,8 @@ export class TelegramBridge {
   private readonly completionNoticeDelayMs: number
   /** sessionId → накопленные рассуждения текущего шага (уходят спойлером). */
   private readonly reasoningBuffers = new Map<string, string>()
-  /** chatId → курсор для листания истории (beforeSeq) и признак «есть ещё». */
-  private readonly historyCursors = new Map<string, {
-    sessionId: string
-    /** M6：本页历史回调的 token（8 位 hex），sendHistoryPage 每次生成。 */
-    token: string
-    /** Курсор для кнопки «Раньше» (earliestSeq показанной страницы). */
-    beforeSeq?: number
-    /** beforeSeq, с которым была показана текущая страница: нужен для перерисовки. */
-    prevBeforeSeq?: number
-    /** Лог-курсор сессии из snapshot-кадра: `page()` без него отдаёт пустую страницу. */
-    cursor?: number
-  }>()
+  /** 历史页（Track R 阶段 2）：historyCursors 所有权、M6 token 与历史页发送已迁至 HistoryPages。 */
+  private readonly history: HistoryPages
   // pendingModels 已迁至 PickersBoard（Track R 阶段 2）。
   private polling = false
   /** M1: flipped by stop(); entries guarded by this stop side effects and disk writes. */
@@ -508,6 +490,19 @@ export class TelegramBridge {
       ensureLiveAgent: (sessionId) => this.ensureLiveAgent(sessionId),
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
+    })
+    // 历史页收敛（Track R 阶段 2）：historyCursors 所有权、M6 token（B5a hist/ht）
+    // 与历史页发送/读取迁入 HistoryPages；H4 入口归属校验经 ownsSession 回调注入，
+    // showHistoryTools/showReasoning/sendHtml 显式注入，行为不变。
+    this.history = new HistoryPages({
+      client: this.client,
+      ctx: this.ctx,
+      ownsSession: (chatId, sessionId) => this.ownsSession(chatId, sessionId),
+      showHistoryTools: (chatId) => this.showHistoryTools(chatId),
+      showReasoning: (chatId) => this.showReasoning(chatId),
+      sendHtml: (chatId, html) => this.sendHtml(chatId, html),
+      redact: (value) => this.redact(value),
+      warn: (message) => { this.ctx.logger.warn(message) },
     })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
@@ -1116,7 +1111,7 @@ export class TelegramBridge {
         await this.followupSession(chatId, entry.sessionId, MSG.CONTINUE_TEXT)
       } else {
         await this.client.answerCallbackQuery(cq.id)
-        await this.sendHistoryPage(chatId, entry.sessionId)
+        await this.history.sendPage(chatId, entry.sessionId)
       }
       return
     }
@@ -1153,7 +1148,7 @@ export class TelegramBridge {
         return
       }
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendHistoryPage(chatId, sessionId)
+      await this.history.sendPage(chatId, sessionId)
       return
     }
     if (data === LAST_CB) {
@@ -1198,7 +1193,7 @@ export class TelegramBridge {
       // 会话归属（H4）同时校验，不通过一律按过期处理。
       const parsed = parseTokenCallback(data, HIST_TOOLS_CB)
       const on = parsed?.payload === 'on' || parsed?.payload === 'off' ? parsed.payload === 'on' : undefined
-      const cursor = this.historyCursors.get(String(chatId))
+      const cursor = this.history.getCursor(chatId)
       if (!parsed || on === undefined || cursor?.token !== parsed.token) {
         await this.answerStale(chatId, cq.id)
         return
@@ -1211,20 +1206,20 @@ export class TelegramBridge {
       this.saveBindings()
       await this.client.answerCallbackQuery(cq.id, on ? '已显示工具调用' : '已隐藏工具调用')
       // Re-render the same page with the new setting.
-      await this.sendHistoryPage(chatId, cursor.sessionId, cursor.prevBeforeSeq)
+      await this.history.sendPage(chatId, cursor.sessionId, cursor.prevBeforeSeq)
       return
     }
     if (data.startsWith(HIST_CB)) {
       // M6：hist:<token>:<beforeSeq>——token 必须命中 historyCursors 的当前页。
       const parsed = parseTokenCallback(data, HIST_CB)
       const beforeSeq = parsed ? parseIndexPayload(parsed.payload) : undefined
-      const cursor = this.historyCursors.get(String(chatId))
+      const cursor = this.history.getCursor(chatId)
       if (!parsed || beforeSeq === undefined || cursor?.token !== parsed.token) {
         await this.answerStale(chatId, cq.id)
         return
       }
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendHistoryPage(chatId, cursor.sessionId, beforeSeq)
+      await this.history.sendPage(chatId, cursor.sessionId, beforeSeq)
       return
     }
     if (data.startsWith(UNARC_CB)) {
@@ -1600,7 +1595,7 @@ export class TelegramBridge {
     await this.client.answerCallbackQuery(callbackId, '已绑定')
     await this.client.sendMessage(chatId, MSG.BOUND(label), undefined, lastContextKeyboard())
     // Show where we left off: the last page of the conversation.
-    await this.sendHistoryPage(chatId, String(agent.id))
+    await this.history.sendPage(chatId, String(agent.id))
   }
 
   private async sendLastTurn(chatId: number): Promise<void> {
@@ -2883,7 +2878,7 @@ export class TelegramBridge {
       return
     }
     const raw = Number(words[0] ?? '')
-    await this.sendHistoryPage(chatId, binding.sessionId, Number.isFinite(raw) && raw > 0 ? raw : undefined)
+    await this.history.sendPage(chatId, binding.sessionId, Number.isFinite(raw) && raw > 0 ? raw : undefined)
   }
 
   /** `/history tools [on|off]` — помнить, показывать ли вызовы инструментов. */
@@ -3260,243 +3255,9 @@ export class TelegramBridge {
     return true
   }
 
-  /**
-   * One page of real session history: user/assistant messages, the model's
-   * reasoning (spoiler) and — when the chat wants them — tool calls as spoilers.
-   *
-   * The whole trick is the cursor. `page({throughSeq: -1})` is NOT "latest" on
-   * DSH 0.2: the host computes `end = min(throughSeq + 1, …) = 0` and returns an
-   * empty page. That is the "Нет истории" bug — 0.12.x asked for `-1` and every
-   * session answered "Сообщений в сессии пока нет". A page needs the Session's
-   * log cursor, which comes from `sessionQuery.observeSession()` — the same
-   * non-activating read `page()` itself does. Only when that service is out of
-   * reach do we fall back to the `follow()` snapshot frame, because `follow()`
-   * promotes a cold session into a live Agent.
-   */
-  private async fetchHistoryPage(
-    sessionId: string,
-    beforeSeq?: number,
-    maxMessages = 10,
-    opts: { tools: boolean; reasoning: boolean } = { tools: true, reasoning: true },
-    cursor?: number,
-  ): Promise<{ blocks: string[]; earliestSeq?: number; hasMore: boolean; cursor?: number } | undefined> {
-    // Records / Address 局部别名已迁至 host-api.ts（HistoryRecord / HistoryAddress）。
-    const controller = hostService<SessionControllerHost>(this.ctx, 'sessionController')
-    if (!controller) {
-      debugLog('fetchHistoryPage: no sessionController on this host')
-      return undefined
-    }
-    const { page, follow } = controller
-    if (typeof page !== 'function' && typeof follow !== 'function') {
-      debugLog('fetchHistoryPage: sessionController has neither page() nor follow()')
-      return undefined
-    }
-    const address: HistoryAddress = { kind: 'session', sessionId }
-    const logCursor = typeof cursor === 'number' ? cursor : await this.sessionLogCursor(sessionId)
-
-    // The cheap, non-activating read — newest page or an older one via beforeSeq.
-    if (typeof page === 'function' && logCursor !== undefined) {
-      try {
-        const res = await page.call(controller, {
-          address,
-          throughSeq: logCursor,
-          maxMessages,
-          ...(beforeSeq === undefined ? {} : { beforeSeq }),
-        }, AbortSignal.timeout(HOST_CALL_TIMEOUT_MS))
-        return this.renderHistoryPage(res?.records, Boolean(res?.hasMore), logCursor, opts)
-      } catch (err) {
-        // Compacted/rotated log or a stale cursor: re-derive it and retry once.
-        debugLog(`history page(throughSeq=${logCursor}, beforeSeq=${beforeSeq}) failed: ${String(err)}`)
-      }
-    }
-
-    // Last resort: the host's snapshot frame carries the cursor, but follow()
-    // activates a cold session, so this path is deliberately second.
-    if (typeof follow === 'function') {
-      try {
-        const stream = follow.call(controller, { address, maxMessages },
-          AbortSignal.timeout(HOST_CALL_TIMEOUT_MS))
-        for await (const frame of stream) {
-          if (frame?.type !== 'snapshot') continue
-          return this.renderHistoryPage(frame.records, Boolean(frame.hasMore), frame.cursor, opts)
-        }
-        debugLog('history follow: stream ended without a snapshot frame')
-        return undefined
-      } catch (err) {
-        this.ctx.logger.warn(`dsh-telegram-channel: history snapshot failed: ${this.redact(err)}`)
-        debugLog(`history follow failed: ${String(err)}`)
-        return undefined
-      }
-    }
-
-    // Host with page() but neither a cursor source nor follow(): the old call.
-    // On DSH 0.2 this yields an empty page (see the comment above), but a host
-    // that accepts -1 still answers instead of failing the command.
-    if (typeof page === 'function') {
-      try {
-        const res = await page.call(controller, {
-          address,
-          throughSeq: -1,
-          maxMessages,
-          ...(beforeSeq === undefined ? {} : { beforeSeq }),
-        }, AbortSignal.timeout(HOST_CALL_TIMEOUT_MS))
-        return this.renderHistoryPage(res?.records, Boolean(res?.hasMore), cursor, opts)
-      } catch (err) {
-        this.ctx.logger.warn(`dsh-telegram-channel: history page failed: ${this.redact(err)}`)
-        debugLog(`fetchHistoryPage failed: ${String(err)}`)
-        return undefined
-      }
-    }
-    return undefined
-  }
-
-  /**
-   * Session log cursor without activating the Agent (`page()` needs it).
-   * `observeSession(id, {projectionMode: 'none'})` is the same read the host's
-   * own `page()` performs, so it has no side effects on the session.
-   */
-  private async sessionLogCursor(sessionId: string): Promise<number | undefined> {
-    const query = hostService<SessionQueryHost>(this.ctx, 'sessionQuery')
-    const observe = query?.observeSession
-    if (typeof observe !== 'function') return undefined
-    let observation: (Record<symbol, unknown> & { cursor?: number }) | undefined
-    try {
-      observation = await observe.call(query, sessionId, {
-        signal: AbortSignal.timeout(HOST_CALL_TIMEOUT_MS),
-        projectionMode: 'none',
-      })
-      return typeof observation?.cursor === 'number' ? observation.cursor : undefined
-    } catch (err) {
-      debugLog(`sessionQuery.observeSession failed: ${String(err)}`)
-      return undefined
-    } finally {
-      const dispose = observation?.[Symbol.dispose]
-      if (typeof dispose === 'function') {
-        try { (dispose as () => void).call(observation) } catch {}
-      }
-    }
-  }
-
-  /** Turn raw page records into Telegram blocks (reasoning and tool calls per prefs). */
-  private renderHistoryPage(
-    records: Array<{ event?: { type?: string; seq?: number; data?: Record<string, unknown> } }> | undefined,
-    hasMore: boolean,
-    cursor: number | undefined,
-    opts: { tools: boolean; reasoning: boolean },
-  ): { blocks: string[]; earliestSeq?: number; hasMore: boolean; cursor?: number } {
-    const blocks: string[] = []
-    let earliest: number | undefined
-    for (const record of records ?? []) {
-      const event = record?.event
-      if (!event?.type) continue
-      if (typeof event.seq === 'number' && (earliest === undefined || event.seq < earliest)) earliest = event.seq
-      const data = (event.data ?? {}) as {
-        message?: { content?: unknown }
-        source?: { kind?: string }
-        name?: string
-        arguments?: unknown
-      }
-      if (event.type === 'user/message') {
-        if (data.source?.kind !== undefined && data.source.kind !== 'user') continue
-        const text = contentToText(data.message?.content)
-        if (text.trim()) blocks.push(`👤 <b>你</b>\n${escapeHtml(text)}`)
-      } else if (event.type === 'assistant/message') {
-        const content = data.message?.content
-        const text = contentToText(content)
-        // Reasoning first, like the live mirror: thought → answer.
-        const reasoning = opts.reasoning ? reasoningToText(content).trim() : ''
-        if (reasoning.length > 0) blocks.push(this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
-        if (text.trim()) blocks.push(`🤖 <b>助手</b>\n${markdownToHtml(text)}`)
-      } else if (event.type === 'tool/call') {
-        if (!opts.tools) continue
-        const args = typeof data.arguments === 'string' ? data.arguments : JSON.stringify(data.arguments ?? {})
-        blocks.push(this.spoilerBlock(`🛠 ${String(data.name ?? 'tool')}`, args))
-      }
-    }
-    return { blocks, earliestSeq: earliest, hasMore, ...(cursor === undefined ? {} : { cursor }) }
-  }
-
-  /** Send a history page to the chat: paging plus a tool-calls on/off toggle. */
-  private async sendHistoryPage(chatId: number, sessionId: string, beforeSeq?: number): Promise<void> {
-    // H4 defense-in-depth: history is readable only by the chat bound to the
-    // session — a nonce or legacy button from anywhere else goes stale here.
-    if (!this.ownsSession(chatId, sessionId)) {
-      await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-      return
-    }
-    const tools = this.showHistoryTools(chatId)
-    // M6：每页一个新 token，开头就建条目——空页/无更多页也带可校验的 token。
-    const token = newPickerToken()
-    const known = this.historyCursors.get(String(chatId))
-    boundedSet(this.historyCursors, String(chatId), {
-      sessionId,
-      token,
-      ...(known?.sessionId === sessionId
-        ? { beforeSeq: known.beforeSeq, prevBeforeSeq: known.prevBeforeSeq, cursor: known.cursor }
-        : {}),
-    }, CACHE_LIMIT)
-    // The host's page() reader needs the session log cursor, and only the
-    // snapshot frame hands it out: keep it per session for "earlier" pages.
-    const cursor = known?.sessionId === sessionId ? known.cursor : undefined
-    const page = await this.fetchHistoryPage(sessionId, beforeSeq, 10, {
-      tools,
-      reasoning: this.showReasoning(chatId),
-    }, cursor)
-    if (!page) {
-      await this.client.sendMessage(chatId, '历史不可用：宿主未返回会话页面。')
-      return
-    }
-    if (page.blocks.length === 0) {
-      const empty = beforeSeq === undefined ? '该会话还没有消息。' : '没有更早的消息。'
-      // Nothing rendered, but the toggle still has to be reachable (the last page
-      // may hold nothing except hidden tool calls).
-      await this.client.sendMessage(chatId, empty, undefined, this.historyKeyboard(false, tools, undefined, token))
-      return
-    }
-    // Group events into messages below the Telegram limit.
-    let buffer = ''
-    const flush = async (): Promise<void> => {
-      if (!buffer.trim()) return
-      await this.sendHtml(chatId, buffer)
-      buffer = ''
-    }
-    for (const block of page.blocks) {
-      if (buffer.length + block.length > 3500) await flush()
-      buffer = buffer ? `${buffer}\n\n${block}` : block
-    }
-    await flush()
-    boundedSet(this.historyCursors, String(chatId), {
-      sessionId,
-      token,
-      beforeSeq: page.earliestSeq,
-      prevBeforeSeq: beforeSeq,
-      ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
-    }, CACHE_LIMIT)
-    await this.client.sendMessage(
-      chatId,
-      page.hasMore ? '已显示最新消息。更早的：' : '已显示全部会话历史。',
-      undefined,
-      this.historyKeyboard(page.hasMore, tools, page.earliestSeq, token),
-    )
-  }
-
-  /** Controls under a history page: "earlier" (when known) + tool-calls toggle. */
-  private historyKeyboard(
-    hasMore: boolean,
-    tools: boolean,
-    earliestSeq: number | undefined,
-    token: string,
-  ): InlineKeyboardMarkup {
-    const rows: InlineKeyboardButton[][] = []
-    if (hasMore && earliestSeq !== undefined) {
-      rows.push([{ text: MSG.HISTORY_EARLIER, callback_data: `${HIST_CB}${token}:${earliestSeq}` }])
-    }
-    rows.push([{
-      text: tools ? MSG.HISTORY_TOOLS_ON : MSG.HISTORY_TOOLS_OFF,
-      callback_data: `${HIST_TOOLS_CB}${token}:${tools ? 'off' : 'on'}`,
-    }])
-    return { inline_keyboard: rows }
-  }
+  // 历史页读取（fetchHistoryPage/sessionLogCursor/renderHistoryPage/sendHistoryPage/
+  // historyKeyboard）已迁至 history-page.ts 的 HistoryPages（Track R 阶段 2）；
+  // bridge 经 this.history 调用，H4 归属校验经 ownsSession 回调注入。
 
   /** Whether this chat wants tool calls in /history (default: yes). */
   private showHistoryTools(chatId: number): boolean {
