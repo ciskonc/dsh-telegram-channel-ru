@@ -50,6 +50,7 @@ import {
   type KnownPerson,
   type StoreLog,
 } from './bindings-store.js'
+import { DeliveryLayer, redactToken, spoilerBlock as spoilerBlockHtml } from './render.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -63,7 +64,7 @@ import {
   type TelegramUpdate,
 } from './client.js'
 import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, BIND_CB_PREFIX, parseCommand } from './commands.js'
-import { escapeHtml, markdownToHtml, renderHtmlChunks } from './format.js'
+import { escapeHtml, markdownToHtml } from './format.js'
 import { splitRichMarkdown } from './rich-format.js'
 import { formatLastTurn, loadLastTurn } from './history.js'
 import { describeAgent, displayLabel, isSubagentSession, workspaceName } from './label.js'
@@ -575,8 +576,8 @@ export class TelegramBridge {
   private readonly busySessions = new Set<string>()
   /** chatId → typing heartbeat interval handle */
   private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>()
-  /** chatId → serialized notice chain (prevents 429 storms) */
-  private readonly noticeQueue = new Map<string, Promise<unknown>>()
+  /** 发送层收敛（Track R 阶段 1）：noticeQueue 等发送状态已迁入 DeliveryLayer。 */
+  private readonly delivery: DeliveryLayer
   private readonly pendingAsks = new Map<string, TgPendingAsk>()
   private readonly pendingApprovalsTG = new Map<string, TgPendingApproval>()
   private disposeApprovalHook: (() => void) | undefined
@@ -617,6 +618,14 @@ export class TelegramBridge {
     this.pushMode = options.pushMode ?? DEFAULT_PUSH_MODE
     // Bounded stop wait (M1/M2); a test seam, not a Config field.
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5000
+    // 发送层收敛（Track R 阶段 1）：client / sleep / 长度上限 / 脱敏 / logger 注入 DeliveryLayer。
+    this.delivery = new DeliveryLayer({
+      client: this.client,
+      sleep: this.sleep,
+      maxMessageLength: this.maxMessageLength,
+      redact: (value) => this.redact(value),
+      logger: this.ctx.logger,
+    })
   }
 
   /** Effective rendering mode for a chat: per-chat override, else the global mode. */
@@ -773,7 +782,7 @@ export class TelegramBridge {
     this.pendingModels.clear()
     this.stopAllHeartbeats()
     this.busySessions.clear()
-    this.noticeQueue.clear()
+    this.delivery.clearNotices()
     this.pendingAsks.clear()
     this.pendingApprovalsTG.clear()
     // H4: the nonce table dies with the bridge — buttons from a previous
@@ -2909,37 +2918,15 @@ export class TelegramBridge {
   }
 
   private async deliverHtml(chatId: number, markdown: string): Promise<void> {
-    // M7：先渲染后切分。renderHtmlChunks 保证每块 UTF-16 长度 ≤ maxMessageLength，
-    // 避免「先切 markdown 再渲染」时 HTML 转义膨胀超限、被 Telegram 拒收而整条丢失。
-    const chunks = renderHtmlChunks(markdown, this.maxMessageLength)
-    for (const chunk of chunks) {
-      try {
-        await this.withRetry(() => this.client.sendMessage(chatId, chunk, 'HTML'))
-      } catch {
-        try {
-          // HTML 发送失败：去标签降级为纯文本兜底（与 sendHtml 的 fallback 一致），不丢内容。
-          await this.withRetry(() => this.client.sendMessage(chatId, chunk.replace(/<[^>]+>/g, '')))
-        } catch (err) {
-          this.ctx.logger.error(this.redact(err))
-        }
-      }
-    }
+    // M7：先渲染后切分——实现已迁至 render.ts（DeliveryLayer.deliverHtml）。
+    await this.delivery.deliverHtml(chatId, markdown)
   }
 
   // ── Stability & interactivity helpers ──
 
-  /** Retry an outbound call with capped linear backoff (500ms, 1s, 2s… max 4s). */
+  /** Retry an outbound call with capped linear backoff（实现已迁至 render.ts）。 */
   private async withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
-    let lastErr: unknown
-    for (let attempt = 1; attempt <= tries; attempt++) {
-      try {
-        return await fn()
-      } catch (err) {
-        lastErr = err
-        if (attempt < tries) await this.sleep(Math.min(500 * 2 ** (attempt - 1), 4000))
-      }
-    }
-    throw lastErr
+    return this.delivery.withRetry(fn, tries)
   }
 
   /**
@@ -2947,25 +2934,15 @@ export class TelegramBridge {
    * prefix. NB: NOT `<blockquote>` HTML — older Telegram clients cannot render
    * the blockquote entity at all and show the whole message as “not supported”.
    * Falls back to plain text when the send fails — a notice is never lost.
+   * （实现已迁至 render.ts。）
    */
   private async deliverNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
-    const quoted = text.startsWith('> ')
-    const body = quoted ? text.slice(2) : text
-    try {
-      await this.withRetry(() => this.client.sendMessage(chatId, quoted ? `> ${body}` : body, undefined, keyboard))
-      return
-    } catch (err) {
-      this.ctx.logger.error(this.redact(err))
-    }
+    await this.delivery.deliverNotice(chatId, text, keyboard)
   }
 
-  /** Serialized per-chat notice chain — bursts can't race into Telegram 429s. */
+  /** Serialized per-chat notice chain — bursts can't race into Telegram 429s.（实现已迁至 render.ts。） */
   private enqueueNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
-    const key = String(chatId)
-    const prev = this.noticeQueue.get(key) ?? Promise.resolve()
-    const next = prev.then(() => this.deliverNotice(chatId, text, keyboard)).catch(() => {})
-    this.noticeQueue.set(key, next)
-    return next
+    return this.delivery.enqueueNotice(chatId, text, keyboard)
   }
 
   private startTypingHeartbeat(chatId: number): void {
@@ -4110,19 +4087,13 @@ export class TelegramBridge {
   }
 
   private async sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
-    try {
-      await this.withRetry(() => this.client.sendMessage(chatId, html, 'HTML', keyboard))
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: HTML send failed, falling back: ${this.redact(err)}`)
-      await this.client.sendMessage(chatId, html.replace(/<[^>]+>/g, ''), undefined, keyboard)
-    }
+    // 实现已迁至 render.ts（DeliveryLayer.sendHtml）。
+    await this.delivery.sendHtml(chatId, html, keyboard)
   }
 
-  /** Collapsible block: Telegram shows it as "expandable quote", hidden by default. */
+  /** Collapsible block: Telegram shows it as "expandable quote", hidden by default.（实现已迁至 render.ts，B6 统一转义保留。） */
   private spoilerBlock(title: string, body: string, limit = 3000): string {
-    const text = body.length > limit ? `${body.slice(0, limit)}\n…（已截断）` : body
-    // B6：title 在此统一转义——调用方传原始文本，既防漏转义也防双重转义。
-    return `<blockquote expandable>${escapeHtml(title)}\n<pre>${escapeHtml(text)}</pre></blockquote>`
+    return spoilerBlockHtml(title, body, limit)
   }
 
   /** Whether this chat wants the model's reasoning as a spoiler (default: yes). */
@@ -4590,8 +4561,8 @@ export class TelegramBridge {
   }
 
   private redact(value: unknown): string {
-    const message = value instanceof Error ? value.message : String(value)
-    return message.split(this.token).join('***')
+    // 脱敏实现已迁至 render.ts（redactToken）；bridge 注入 token。
+    return redactToken(value, this.token)
   }
 }
 
