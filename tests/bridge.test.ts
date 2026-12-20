@@ -3482,9 +3482,10 @@ test('无界缓存有上限：超限淘汰最旧，最新条目与关键流程�
     await bridge.processUpdate(messageUpdate(10, 1, 'hello', 2))
     const state = bridge as unknown as {
       lastPromptBySession: Map<string, string>
-      mediaGroups: Map<string, unknown>
+      // mediaGroups 状态与 accumulateMediaGroup 已迁至 MediaHandler（Track R 阶段 2），
+      // 经 bridge.media 访问；断言不变（上限 100、淘汰最旧）。
+      media: { mediaGroups: Map<string, unknown>; accumulateMediaGroup: (chatId: number, groupId: string, parts: unknown[]) => void }
       deliverPrompt: (chatId: number, sid: string, agent: unknown, text: string) => void
-      accumulateMediaGroup: (chatId: number, groupId: string, parts: unknown[]) => void
     }
     // lastPromptBySession：写入 501 个不同会话（超过上限 500）→ 有界。
     const dummy = { followup() {} }
@@ -3500,8 +3501,8 @@ test('无界缓存有上限：超限淘汰最旧，最新条目与关键流程�
       '/retry 应重发最新 prompt（关键流程正常）',
     )
     // mediaGroups：写入 101 个相册（超过上限 100）→ 有界。
-    for (let i = 0; i < 101; i++) state.accumulateMediaGroup(10, `g-${i}`, [{ type: 'text', text: 'x' }])
-    assert.ok(state.mediaGroups.size <= 100, 'mediaGroups 应有上限')
+    for (let i = 0; i < 101; i++) state.media.accumulateMediaGroup(10, `g-${i}`, [{ type: 'text', text: 'x' }])
+    assert.ok(state.media.mediaGroups.size <= 100, 'mediaGroups 应有上限')
   } finally {
     await bridge.stop()
   }

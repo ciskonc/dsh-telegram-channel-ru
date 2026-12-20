@@ -36,7 +36,6 @@ import {
   type SessionControllerHost,
   type SessionQueryHost,
   type UserQuestionRequest,
-  type WireContentPart,
   type WorkspaceRegistryHost,
 } from './host-api.js'
 import { boundedSet, CACHE_LIMIT } from './bounded.js'
@@ -55,6 +54,7 @@ import {
 import { DeliveryLayer, redactToken, spoilerBlock as spoilerBlockHtml } from './render.js'
 import { PollLoopRunner } from './polling.js'
 import { ActivityCardBoard } from './activity-card.js'
+import { MediaHandler, isImageDocument } from './media.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -62,6 +62,9 @@ export type { KnownPerson } from './bindings-store.js'
 // CACHE_LIMIT / boundedSet 已迁至 bounded.ts（Track R 阶段 2）；此处 re-export
 // 保持公共导出键集合不变（index.ts `export * from './bridge.js'`）。
 export { CACHE_LIMIT } from './bounded.js'
+// MAX_TEXT_FILE_BYTES / MAX_MEDIA_BYTES / MEDIA_GROUP_LIMIT 已迁至 media.ts
+// （Track R 阶段 2）；此处 re-export 保持公共导出键集合不变。
+export { MAX_TEXT_FILE_BYTES, MAX_MEDIA_BYTES, MEDIA_GROUP_LIMIT } from './media.js'
 import {
   TelegramClient,
   type InlineKeyboardButton,
@@ -190,29 +193,10 @@ type CompactCommandKind = 'success' | 'error'
 
 // WireContentPart 已迁至 host-api.ts（Track R 阶段 1：宿主线格式集中）。
 
-/** Host-admitted raster media types (@deepseek-ai/dsh-attachment). */
-const IMAGE_MEDIA_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
-
-/** Documents we can read as text: mime first, extension as a fallback. */
-const TEXT_FILE_EXTENSIONS: readonly string[] = [
-  '.txt', '.md', '.markdown', '.json', '.jsonl', '.yaml', '.yml', '.csv', '.tsv', '.log',
-  '.html', '.htm', '.xml', '.toml', '.ini', '.cfg', '.conf', '.gd', '.ts', '.tsx', '.js',
-  '.jsx', '.py', '.sh', '.rs', '.go', '.java', '.kt', '.c', '.h', '.cpp', '.hpp', '.cs',
-  '.lua', '.sql', '.css',
-]
-const TEXT_FILE_MIME_EXACT: readonly string[] = [
-  'application/json', 'application/jsonl', 'application/xml', 'application/yaml',
-  'application/x-yaml', 'application/toml', 'application/javascript', 'application/typescript',
-  'application/x-sh', 'application/sql',
-]
-/** Cap on a document we inline into a prompt (a phone should not paste a book). */
-export const MAX_TEXT_FILE_BYTES = 128 * 1024
-
-/** Cap on image media (photos / image documents) — mirrors the client download cap. */
-export const MAX_MEDIA_BYTES = 20 * 1024 * 1024
-
-/** Album debounce window: TG emits each photo of an album as its own update. */
-const MEDIA_GROUP_WINDOW_MS = 1200
+// 媒体常量（IMAGE_MEDIA_TYPES / TEXT_FILE_EXTENSIONS / TEXT_FILE_MIME_EXACT /
+// MAX_TEXT_FILE_BYTES / MAX_MEDIA_BYTES / MEDIA_GROUP_WINDOW_MS / MEDIA_GROUP_LIMIT）
+// 已迁至 media.ts（Track R 阶段 2）；MAX_TEXT_FILE_BYTES / MAX_MEDIA_BYTES /
+// MEDIA_GROUP_LIMIT 经文件顶部 re-export 保持公共导出键集合不变。
 
 /** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
 export const ASK_REMINDER_MS = 5 * 60 * 1000
@@ -343,8 +327,7 @@ const NOTICE_ACTIONS_MAX = 500
 // CACHE_LIMIT / boundedSet 已迁至 bounded.ts（Track R 阶段 2）；CACHE_LIMIT 经
 // 文件顶部 re-export 保持公共导出键集合不变。
 
-/** B6：相册累积（mediaGroups）兜底上限；正常流程 timer 触发即清。 */
-export const MEDIA_GROUP_LIMIT = 100
+// MEDIA_GROUP_LIMIT 已迁至 media.ts（Track R 阶段 2），经文件顶部 re-export。
 
 // PEOPLE_TTL_MS / PEOPLE_MAX / bindingsSaveSeq 已迁至 bindings-store.ts（文件顶部 re-export）。
 
@@ -505,8 +488,8 @@ export class TelegramBridge {
   private readonly compacting = new Set<string>()
   /** sessionId → compaction abort controller (cancelled on bridge stop) */
   private readonly compactAborts = new Map<string, AbortController>()
-  /** Album accumulation: chatId:media_group_id → parts buffered into one prompt. */
-  private readonly mediaGroups = new Map<string, { chatId: number; parts: WireContentPart[]; timer?: ReturnType<typeof setTimeout> }>()
+  /** 媒体处理（Track R 阶段 2）：mediaGroups 状态与下载/投递逻辑已迁至 MediaHandler。 */
+  private readonly media: MediaHandler
   /** sessionId → last text prompt sent from Telegram (for /retry and the 🔁 button). */
   private readonly lastPromptBySession = new Map<string, string>()
 
@@ -548,6 +531,24 @@ export class TelegramBridge {
       pushMode: this.pushMode,
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
+    })
+    // 媒体层收敛（Track R 阶段 2）：mediaGroups 状态、文本/图片文档识别、下载
+    // 预检（M2）、相册去抖（B6 上限+timer 清理）与宿主 prompt RPC 投递迁入
+    // MediaHandler；绑定读取 / ensureLiveAgent / busy 判定 / enqueueNotice /
+    // followupBound 显式注入，行为不变。
+    this.media = new MediaHandler({
+      client: this.client,
+      ctx: this.ctx,
+      bindingFor: (chatId) => this.bindings.get(String(chatId)),
+      onBindingStale: (chatId) => { this.bindings.delete(String(chatId)) },
+      ensureLiveAgent: (sessionId) => this.ensureLiveAgent(sessionId),
+      isBusy: (sessionId, agent) => this.busySessions.has(sessionId)
+        || Boolean((agent as { phase?: { kind?: string } })?.phase?.kind
+          && (agent as { phase?: { kind?: string } })?.phase?.kind !== 'idle'),
+      deliverBoundText: (chatId, text) => this.followupBound(chatId, text),
+      enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
+      redact: (value) => this.redact(value),
+      logError: (message) => { this.ctx.logger.error(message) },
     })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
@@ -736,8 +737,7 @@ export class TelegramBridge {
     for (const controller of this.compactAborts.values()) controller.abort()
     this.compactAborts.clear()
     this.compacting.clear()
-    for (const group of this.mediaGroups.values()) clearTimeout(group.timer)
-    this.mediaGroups.clear()
+    this.media.clear()
     this.disposeApprovalHook?.()
     this.disposeApprovalHook = undefined
   }
@@ -942,19 +942,19 @@ export class TelegramBridge {
 
     // Text documents (md/json/code…) are inlined into the prompt instead of
     // being rejected as "unsupported media"; photos keep the image path.
-    if (message.document && !this.isImageDocument(message.document)) {
-      await this.handleTextDocument(chatId, message)
+    if (message.document && !isImageDocument(message.document)) {
+      await this.media.handleTextDocument(chatId, message)
       return
     }
 
     // Media messages: photos / image documents (optionally with a caption) are
     // admitted into the bound session; other media get an explicit notice.
     // A caption is treated as accompanying text — never parsed as a command.
-    const mediaParts = await this.collectMediaParts(chatId, message)
+    const mediaParts = await this.media.collectMediaParts(chatId, message)
     if (mediaParts !== undefined) {
       if (mediaParts.length > 0) {
-        if (message.media_group_id) this.accumulateMediaGroup(chatId, message.media_group_id, mediaParts)
-        else await this.sendImageFollowup(chatId, mediaParts)
+        if (message.media_group_id) this.media.accumulateMediaGroup(chatId, message.media_group_id, mediaParts)
+        else await this.media.sendImageFollowup(chatId, mediaParts)
       }
       return
     }
@@ -2261,235 +2261,9 @@ export class TelegramBridge {
     await this.enqueueNotice(chatId, MSG.RETRY_SENT)
   }
 
-  /**
-   * Extract wire prompt parts from a media message.
-   * Returns undefined when the message carries no media at all; returns [] for
-   * an unsupported media type (the user was already notified); otherwise the
-   * caption text part (when present) followed by the image part.
-   */
-  private isImageDocument(doc: NonNullable<TelegramMessage['document']>): boolean {
-    return typeof doc.mime_type === 'string' && IMAGE_MEDIA_TYPES.includes(doc.mime_type)
-  }
-
-  private isTextDocument(doc: NonNullable<TelegramMessage['document']>): boolean {
-    const mime = (doc.mime_type ?? '').toLowerCase()
-    if (mime.startsWith('text/') || TEXT_FILE_MIME_EXACT.includes(mime)) return true
-    const name = (doc.file_name ?? '').toLowerCase()
-    return TEXT_FILE_EXTENSIONS.some((ext) => name.endsWith(ext))
-  }
-
-  /**
-   * Download a text document and deliver it as prompt text (with the caption).
-   * Binary documents are refused with an explicit notice — they would arrive as
-   * mojibake, and there is no attachment seam for arbitrary files.
-   */
-  private async handleTextDocument(chatId: number, message: TelegramMessage): Promise<void> {
-    const doc = message.document
-    if (!doc) return
-    if (!this.isTextDocument(doc)) {
-      await this.enqueueNotice(chatId, MSG.FILE_UNSUPPORTED)
-      return
-    }
-    if (!this.bindings.has(String(chatId))) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    if ((doc.file_size ?? 0) > MAX_TEXT_FILE_BYTES) {
-      await this.enqueueNotice(chatId, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
-      return
-    }
-    try {
-      const file = await this.client.getFile(doc.file_id)
-      if (!file.file_path) throw new Error('Telegram 未返回文件路径')
-      // M2: pre-check the size getFile reports — do not even start the download
-      // for an oversized document (the message-level check above can be stale).
-      if (file.file_size !== undefined && file.file_size > MAX_TEXT_FILE_BYTES) {
-        await this.enqueueNotice(chatId, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
-        return
-      }
-      const bytes = await this.client.downloadFile(file.file_path)
-      if (bytes.length > MAX_TEXT_FILE_BYTES) {
-        await this.enqueueNotice(chatId, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
-        return
-      }
-      const text = Buffer.from(bytes).toString('utf8')
-      const name = doc.file_name ?? '文件'
-      const caption = message.caption?.trim()
-      const body = [caption, `${MSG.FILE_HEADER(name)}\n\`\`\`\n${text}\n\`\`\``].filter(Boolean).join('\n\n')
-      await this.followupBound(chatId, body)
-    } catch (err) {
-      await this.enqueueNotice(chatId, MSG.FILE_FAILED(this.redact(err)))
-    }
-  }
-
-  private async collectMediaParts(chatId: number, message: TelegramMessage): Promise<WireContentPart[] | undefined> {
-    const caption = message.caption?.trim()
-    const textPart: WireContentPart | undefined = caption ? { type: 'text', text: caption } : undefined
-    const withText = (part: WireContentPart): WireContentPart[] =>
-      textPart ? [textPart, part] : [part]
-
-    if (message.photo && message.photo.length > 0) {
-      // TG photo sizes are ordered smallest → largest; the last is the best quality.
-      const best = message.photo[message.photo.length - 1]!
-      const part = await this.downloadImagePart(chatId, best.file_id, 'image/jpeg')
-      return part ? withText(part) : []
-    }
-
-    const doc = message.document
-    if (doc) {
-      if (!doc.mime_type || !IMAGE_MEDIA_TYPES.includes(doc.mime_type)) {
-        await this.enqueueNotice(chatId, MSG.MEDIA_UNSUPPORTED)
-        return []
-      }
-      const part = await this.downloadImagePart(chatId, doc.file_id, doc.mime_type, doc.file_name)
-      return part ? withText(part) : []
-    }
-
-    return undefined
-  }
-
-  /** Download one TG file and encode it as a canonical-base64 wire image part. */
-  private async downloadImagePart(
-    chatId: number,
-    fileId: string,
-    mediaType: string,
-    name?: string,
-  ): Promise<WireContentPart | undefined> {
-    try {
-      const file = await this.client.getFile(fileId)
-      if (!file.file_path) throw new Error('Telegram 未返回文件路径')
-      // M2: pre-check the size getFile reports — an oversized image is refused
-      // before the download even starts.
-      if (file.file_size !== undefined && file.file_size > MAX_MEDIA_BYTES) {
-        await this.enqueueNotice(
-          chatId,
-          MSG.IMAGE_FAILED(`图片超过 ${Math.floor(MAX_MEDIA_BYTES / 1024 / 1024)}MB 上限`),
-        )
-        return undefined
-      }
-      const bytes = await this.client.downloadFile(file.file_path)
-      // Buffer base64 is canonical (standard alphabet, no whitespace) — the host
-      // attachment admission rejects non-canonical forms outright.
-      const data = Buffer.from(bytes).toString('base64')
-      // M2 secondary cap: the base64 wire form must stay within the media budget
-      // (~27MB for a 20MB source) even when the declared file_size was lying.
-      if (data.length > Math.ceil(MAX_MEDIA_BYTES / 3) * 4 + 4) {
-        await this.enqueueNotice(
-          chatId,
-          MSG.IMAGE_FAILED(`图片编码后超过 ${Math.floor(MAX_MEDIA_BYTES / 1024 / 1024)}MB 上限`),
-        )
-        return undefined
-      }
-      return { type: 'image', mediaType, data, ...(name === undefined ? {} : { name }) }
-    } catch (err) {
-      await this.enqueueNotice(chatId, MSG.IMAGE_FAILED(this.redact(err)))
-      return undefined
-    }
-  }
-
-  /**
-   * Album photos arrive as separate updates sharing a media_group_id — debounce
-   * them into ONE prompt so an album does not spawn N sequential turns.
-   */
-  private accumulateMediaGroup(chatId: number, groupId: string, parts: WireContentPart[]): void {
-    const key = `${String(chatId)}:${groupId}`
-    const existing = this.mediaGroups.get(key)
-    if (existing) {
-      clearTimeout(existing.timer)
-      existing.parts.push(...parts)
-    }
-    const entry = existing ?? { chatId, parts: [...parts] }
-    entry.timer = setTimeout(() => {
-      this.mediaGroups.delete(key)
-      this.sendImageFollowup(entry.chatId, entry.parts).catch((err) => {
-        this.ctx.logger.error(this.redact(err))
-      })
-    }, MEDIA_GROUP_WINDOW_MS)
-    // B6：有界写入 + 兜底淘汰；被淘汰条目须清掉未触发的 timer，防迟到重复发送。
-    this.mediaGroups.delete(key)
-    this.mediaGroups.set(key, entry)
-    while (this.mediaGroups.size > MEDIA_GROUP_LIMIT) {
-      const oldest = this.mediaGroups.keys().next().value
-      if (oldest === undefined) break
-      const stale = this.mediaGroups.get(oldest)
-      if (stale?.timer !== undefined) clearTimeout(stale.timer)
-      this.mediaGroups.delete(oldest)
-    }
-  }
-
-  /**
-   * Dispatch an image-bearing message to the bound session through the host
-   * prompt RPC — the exact channel the Web composer uses. The host checks
-   * whether the current model accepts image input, admits the bytes into the
-   * durable attachment store, then queues the message on the agent (mode
-   * 'queue' — same semantics as the text path's agent.followup).
-   */
-  private async sendImageFollowup(chatId: number, parts: WireContentPart[]): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    const agent = await this.ensureLiveAgent(binding.sessionId)
-    if (!agent) {
-      this.bindings.delete(String(chatId))
-      await this.client.sendMessage(chatId, MSG.GONE)
-      return
-    }
-    const proxy = resolveApiProxy(this.ctx)
-    const controller = hostService<SessionControllerHost>(this.ctx, 'sessionController')
-    const hostPrompt = controller?.prompt
-    if (!proxy?.sessions?.prompt && typeof hostPrompt !== 'function') {
-      await this.enqueueNotice(chatId, '宿主不支持发送图片（既没有 apiProxy.sessions.prompt，也没有 sessionController.prompt）。')
-      return
-    }
-    const busy = this.busySessions.has(binding.sessionId)
-      || Boolean((agent as { phase?: { kind?: string } }).phase?.kind
-        && (agent as { phase?: { kind?: string } }).phase?.kind !== 'idle')
-    // dsh 0.2: no apiProxy — the host session controller takes the same payload.
-    if (!proxy?.sessions?.prompt) {
-      try {
-        const accepted = await hostPrompt!.call(controller, {
-          requestId: randomUUID(),
-          sessionId: binding.sessionId,
-          mode: 'queue',
-          content: parts,
-        }, AbortSignal.timeout(HOST_CALL_TIMEOUT_MS))
-        if (!accepted?.accepted) throw new Error('宿主未确认接收')
-      } catch (err) {
-        await this.enqueueNotice(chatId, MSG.IMAGE_FAILED(this.redact(err)))
-        return
-      }
-      if (busy) await this.enqueueNotice(chatId, '排队中：消息将在当前任务结束后处理')
-      return
-    }
-    type PromptResponse = { result?: { ok?: boolean; value?: { accepted?: boolean }; error?: { code?: string; message?: string; details?: { reason?: string } } } }
-    let res: PromptResponse | undefined
-    try {
-      res = await proxy.sessions.prompt({
-        rpcId: randomUUID(),
-        payload: { sessionId: binding.sessionId, mode: 'queue', content: parts },
-      }) as PromptResponse | undefined
-    } catch (err) {
-      await this.enqueueNotice(chatId, MSG.IMAGE_FAILED(this.redact(err)))
-      return
-    }
-    const result = res?.result
-    if (!result?.ok) {
-      const code = result?.error?.code
-      const message = String(result?.error?.message ?? '宿主未确认接收')
-      if (code === 'attachment-error' && result?.error?.details?.reason === 'MODEL_DOES_NOT_SUPPORT_IMAGES') {
-        await this.enqueueNotice(chatId, MSG.IMAGE_MODEL_UNSUPPORTED)
-      } else {
-        const detail = `${code ? `[${code}] ` : ''}${message}`.trim()
-        await this.enqueueNotice(chatId, MSG.IMAGE_FAILED(detail))
-      }
-      return
-    }
-    if (busy) {
-      await this.enqueueNotice(chatId, '排队中：消息将在当前任务结束后处理')
-    }
-  }
+  // 媒体识别与文档/图片处理（isImageDocument/isTextDocument/handleTextDocument/
+  // collectMediaParts/downloadImagePart/accumulateMediaGroup/sendImageFollowup）
+  // 已迁至 media.ts（Track R 阶段 2）；bridge 经 this.media（MediaHandler）调用。
 
   private pollLoop(): Promise<void> {
     // 实现已迁至 polling.ts（PollLoopRunner.run）；offset 经 getOffset/setOffset 回调显式交接，
