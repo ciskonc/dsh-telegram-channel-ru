@@ -149,9 +149,27 @@ export interface UpdateRouterDeps {
  */
 export class UpdateRouter {
   private readonly deps: UpdateRouterDeps
+  /** F-2：已记录过群聊丢弃 warn 的 chatId（一次性去重；集合按 CACHE_LIMIT 封顶）。 */
+  private readonly groupDropLogged = new Set<number>()
 
   constructor(deps: UpdateRouterDeps) {
     this.deps = deps
+  }
+
+  /**
+   * F-2（审查 P2）：H5 把群聊更新静默丢弃（不暴露机器人存在感、不写持久化），
+   * 但完全无声会让「机器人怎么不回群消息」难以排查。这里按 chatId 记一次性
+   * warn（同一群的消息风暴只记一次），去重集合按 CACHE_LIMIT 封顶防无界增长。
+   * 永不向群发送任何内容（H5 静默行为不变）；只记 chatId 与类型，不记群标题
+   * （可能含敏感信息）。chatId 是数字、类型是字面量，无需脱敏。
+   */
+  private logGroupDrop(chatId: number, kind: 'message' | 'callback'): void {
+    if (this.groupDropLogged.has(chatId)) return
+    if (this.groupDropLogged.size >= CACHE_LIMIT) return
+    this.groupDropLogged.add(chatId)
+    this.deps.ctx.logger.warn(
+      `dsh-telegram-channel: ${kind} from non-private chat ${chatId} ignored (H5)`,
+    )
   }
 
   /** processUpdate 的入口：callback_query 走 routeCallback，消息走 routeMessage。 */
@@ -172,7 +190,11 @@ export class UpdateRouter {
     // H5: the bot only serves private chats. A group / supergroup / channel
     // update is dropped silently — before auth and before rememberChat /
     // rememberPerson, so no group chat or person ever enters persisted state.
-    if (message.chat.type !== 'private') return
+    // F-2：每 chatId 记一次性 warn 便于排查（永不向群回发任何内容）。
+    if (message.chat.type !== 'private') {
+      this.logGroupDrop(message.chat.id, 'message')
+      return
+    }
 
     const chatId = message.chat.id
     const userId = message.from?.id
@@ -336,7 +358,10 @@ export class UpdateRouter {
     // H5: callback buttons are only honoured in a private chat. In a group the
     // query is dismissed (answerCallbackQuery) and nothing else runs — no auth
     // side effects, no remembered chat / person, no picker action.
+    // F-2：每 chatId 记一次性 warn；answerCallbackQuery 保留——那是 Telegram
+    // 要求的 ack（否则按钮空转），不是向群发送内容。
     if (cq.message?.chat.type !== 'private') {
+      this.logGroupDrop(chatId, 'callback')
       await this.deps.client.answerCallbackQuery(cq.id)
       return
     }

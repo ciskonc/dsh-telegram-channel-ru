@@ -2473,8 +2473,9 @@ test('a subagent question is never offered to Telegram', async () => {
 
 test('H5: non-private chat updates are dropped before auth and state', async () => {
   const sent: SentMessage[] = []
+  const warns: string[] = []
   const ctx = {
-    logger: { info() {}, warn() {}, error() {} },
+    logger: { info() {}, warn(msg: string) { warns.push(msg) }, error() {} },
     agents: { list: () => [], roots: () => [], get: () => undefined },
     on() { return () => {} },
   }
@@ -2500,6 +2501,20 @@ test('H5: non-private chat updates are dropped before auth and state', async () 
     message: { message_id: 3, date: 0, chat: { id: -100789, type: 'channel' }, from: { id: 10 }, text: '/help' },
   })
   assert.deepEqual(sent, [], 'a group update must never trigger sendMessage')
+  // F-2：静默丢弃但留一次性日志——每个被丢弃的群 chatId 记一条 warn，且只记一次。
+  assert.equal(warns.length, 3, '每个被丢弃的群记一条一次性 warn')
+  assert.ok(warns.every((w) => w.includes('ignored (H5)')), 'warn 标明 H5 丢弃')
+  assert.ok(
+    warns.some((w) => w.includes('-100123')) && warns.some((w) => w.includes('-100456')) && warns.some((w) => w.includes('-100789')),
+    'warn 含各群 chatId',
+  )
+  // 去重：同一群再来一条消息不再新增 warn，也仍不向群发送任何内容。
+  await bridge.processUpdate({
+    update_id: 4,
+    message: { message_id: 4, date: 0, chat: { id: -100123, type: 'supergroup' }, from: { id: 10 }, text: '/help' },
+  })
+  assert.equal(warns.length, 3, '同一群的后续更新不重复记日志')
+  assert.deepEqual(sent, [], '去重验证后仍不向群发送任何内容')
   const state = bridge as unknown as { knownChats: Set<number>; people: Map<number, unknown> }
   assert.equal(state.knownChats.size, 0, 'a group chat must not enter knownChats')
   assert.equal(state.people.size, 0, 'a group member must not enter people')
@@ -2532,8 +2547,9 @@ test('H5: a private chat from an allowlisted user is still served (control)', as
 test('H5: a callback from a non-private chat is only answered, never executed', async () => {
   const sent: SentMessage[] = []
   let answerCount = 0
+  const warns: string[] = []
   const ctx = {
-    logger: { info() {}, warn() {}, error() {} },
+    logger: { info() {}, warn(msg: string) { warns.push(msg) }, error() {} },
     agents: { list: () => [], roots: () => [], get: () => undefined },
     on() { return () => {} },
   }
@@ -2555,6 +2571,9 @@ test('H5: a callback from a non-private chat is only answered, never executed', 
   })
   assert.equal(answerCount, 1, 'a group callback must be answered exactly once')
   assert.deepEqual(sent, [], 'a group callback must never send a message')
+  // F-2：群聊回调也记一次性 warn（answerCallbackQuery 的 ack 不是向群发消息）。
+  assert.equal(warns.length, 1, '群聊回调记一条一次性 warn')
+  assert.ok(warns[0].includes('callback') && warns[0].includes('ignored (H5)'), 'warn 标明 callback + H5 丢弃')
   const state = bridge as unknown as { knownChats: Set<number>; people: Map<number, unknown> }
   assert.equal(state.knownChats.size, 0, 'a group callback must not write knownChats')
   assert.equal(state.people.size, 0, 'a group callback must not write people')
