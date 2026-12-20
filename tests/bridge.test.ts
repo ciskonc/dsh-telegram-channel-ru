@@ -2967,8 +2967,20 @@ function h4Scenario(): H4Scenario {
     pageCalls,
     emit: async (sessionId: string, event: unknown): Promise<void> => {
       sessionListener?.({ id: SessionId(sessionId) }, event)
-      // onSessionEvent is fire-and-forget; give its awaits a tick to finish.
-      await new Promise<void>((resolve) => setTimeout(resolve, 30))
+      // P2-4（审查）：onSessionEvent 是 fire-and-forget，原来固定 30ms 的 sleep 在
+      // 慢机器上不够，是 H4 系列偶发失败（flaky）的根因。改为轮询等待 sink 静默：
+      // sent/answered/followups/pageCalls 连续 100ms 无新增即认为 await 链已静默，
+      // 总上限 2s。不降低断言强度（等待更充分），不改生产代码。
+      const sinkCount = (): number => sent.length + answered.length + followups.length + pageCalls.length
+      let last = sinkCount()
+      let quietMs = 0
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline && quietMs < 100) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 25))
+        const now = sinkCount()
+        if (now === last) quietMs += 25
+        else { last = now; quietMs = 0 }
+      }
     },
     get questionHook() { return questionHook },
     get approvalHook() { return approvalHook },
