@@ -79,7 +79,17 @@ export interface UpdateRouterDeps {
  */
 export declare class UpdateRouter {
     private readonly deps;
+    /** F-2：已记录过群聊丢弃 warn 的 chatId（一次性去重；集合按 CACHE_LIMIT 封顶）。 */
+    private readonly groupDropLogged;
     constructor(deps: UpdateRouterDeps);
+    /**
+     * F-2（审查 P2）：H5 把群聊更新静默丢弃（不暴露机器人存在感、不写持久化），
+     * 但完全无声会让「机器人怎么不回群消息」难以排查。这里按 chatId 记一次性
+     * warn（同一群的消息风暴只记一次），去重集合按 CACHE_LIMIT 封顶防无界增长。
+     * 永不向群发送任何内容（H5 静默行为不变）；只记 chatId 与类型，不记群标题
+     * （可能含敏感信息）。chatId 是数字、类型是字面量，无需脱敏。
+     */
+    private logGroupDrop;
     /** processUpdate 的入口：callback_query 走 routeCallback，消息走 routeMessage。 */
     route(update: TelegramUpdate): Promise<void>;
     /** 消息分发：H5 私聊检查与 M10 鉴权保留在入口。 */

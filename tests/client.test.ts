@@ -82,7 +82,8 @@ function hangingFetch(counter?: { attempts: number }): typeof fetch {
       if (counter !== undefined) counter.attempts += 1
       const onAbort = () => reject(new Error('The operation was aborted'))
       const signal = init?.signal
-      if (signal === undefined) return
+      // P2-1：init.signal 类型是 AbortSignal | null | undefined，用 == null 同时排除 null/undefined。
+      if (signal == null) return
       if (signal.aborted) {
         onAbort()
         return

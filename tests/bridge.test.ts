@@ -40,6 +40,7 @@ function fakeClient(
       sent.push({ chatId, text, parseMode, replyMarkup })
       return { message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text }
     },
+    sendRichMessage: async (chatId, markdown) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text: markdown }),
     sendChatAction: async () => true,
     answerCallbackQuery: async () => true,
     setMyCommands: async () => true,
@@ -281,7 +282,7 @@ test('callback bind then plain text followups live agent; mirror assistant to ch
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const agent = makeAgent('live-bbb', followups)
-  let sessionListener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let sessionListener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -289,7 +290,7 @@ test('callback bind then plain text followups live agent; mirror assistant to ch
       roots: () => [agent],
       get: (id: ReturnType<typeof SessionId>) => (String(id) === 'live-bbb' ? agent : undefined),
     },
-    on(event: string, listener: (session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) {
+    on(event: string, listener: (session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) {
       if (event === 'session/event') sessionListener = listener
       return () => {}
     },
@@ -617,7 +618,7 @@ function renderHarness(
   emitAssistant: (text: string) => Promise<void>
 } {
   const agent = makeAgent(id, followups)
-  let sessionListener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let sessionListener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -625,7 +626,7 @@ function renderHarness(
       roots: () => [agent],
       get: (sid: ReturnType<typeof SessionId>) => (String(sid) === id ? agent : undefined),
     },
-    on(event: string, listener: (session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) {
+    on(event: string, listener: (session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) {
       if (event === 'session/event') sessionListener = listener
       return () => {}
     },
@@ -1644,7 +1645,7 @@ test('turn/end error offers a retry button, and /retry resends the last prompt',
   const followups: UserMessage[] = []
   const sessionId = 'live-turn-retry'
   const agent = makeAgent(sessionId, followups)
-  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let listener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -2155,7 +2156,7 @@ test('a subagent session never notifies chats that follow every session', async 
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const main = makeAgent('main-agent-free-notify', followups)
-  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let listener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -2196,7 +2197,7 @@ test('a subagent session never notifies chats that follow every session', async 
   })
   await new Promise<void>((resolve) => setTimeout(resolve, 20))
   assert.ok(
-    sent.some((message) => message.text.includes('会话已完成')),
+    (sent as SentMessage[]).some((message) => message.text.includes('会话已完成')),
     'a normal session still reports completion',
   )
   await bridge.stop()
@@ -2206,7 +2207,7 @@ test('a session that keeps working is announced once, not once per turn', async 
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const main = makeAgent('main-agent-debounce', followups)
-  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let listener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: { list: () => [main], roots: () => [main], get: () => undefined },
@@ -2254,7 +2255,7 @@ test('a session that keeps working is announced once, not once per turn', async 
 test('a subagent turn end is not announced even when the catalog has not listed it yet', async () => {  const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const main = makeAgent('main-agent-catalog-lag', followups)
-  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let listener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: { list: () => [main], roots: () => [main], get: () => undefined },
@@ -2291,7 +2292,7 @@ test('a delegated session is recognised by delegationDepth even without an origi
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const main = makeAgent('main-agent-delegated', followups)
-  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let listener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: { list: () => [main], roots: () => [main], get: () => undefined },
@@ -2329,7 +2330,7 @@ test('a delegated session is recognised by delegationDepth even without an origi
     })
     await new Promise<void>((resolve) => setTimeout(resolve, 40))
     assert.ok(
-      sent.some((message) => message.text.includes('会话已完成')),
+      (sent as SentMessage[]).some((message) => message.text.includes('会话已完成')),
       'depth=0 的主会话仍应推送完成通知',
     )
   } finally {
@@ -2342,7 +2343,7 @@ test('subagent spawn / steer tool calls are not mirrored, other tools are', asyn
   const followups: UserMessage[] = []
   const sessionId = 'live-subagent-tools'
   const agent = makeAgent(sessionId, followups)
-  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let listener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -2376,8 +2377,8 @@ test('subagent spawn / steer tool calls are not mirrored, other tools are', asyn
   listener!(live, { type: 'tool/call', data: { name: 'bash', callId: 'c-bash', arguments: { command: 'ls' } } })
   await new Promise<void>((resolve) => setTimeout(resolve, 20))
   assert.equal(sent.length, 1, 'ordinary tools keep their spoiler')
-  assert.match(sent[0].text, /bash/)
-  assert.ok(!sent.some((message) => message.text.includes('secret prompt')), 'the child prompt never leaks')
+  assert.match((sent as SentMessage[])[0].text, /bash/)
+  assert.ok(!(sent as SentMessage[]).some((message) => message.text.includes('secret prompt')), 'the child prompt never leaks')
   await bridge.stop()
 })
 
@@ -2386,7 +2387,7 @@ test('a subagent error result is not reported as a tool failure', async () => {
   const followups: UserMessage[] = []
   const sessionId = 'live-subagent-tool-error'
   const agent = makeAgent(sessionId, followups)
-  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let listener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -2419,7 +2420,7 @@ test('a subagent error result is not reported as a tool failure', async () => {
   listener!(live, { type: 'tool/call', data: { name: 'bash', callId: 'c2', arguments: {} } })
   listener!(live, { type: 'tool/result', data: { error: { name: 'ExitError' }, message: { tool_use_id: 'c2' } } })
   await new Promise<void>((resolve) => setTimeout(resolve, 20))
-  assert.ok(sent.some((message) => message.text.includes('bash')), 'ordinary tool failures still show')
+  assert.ok((sent as SentMessage[]).some((message) => message.text.includes('bash')), 'ordinary tool failures still show')
   await bridge.stop()
 })
 
@@ -2473,8 +2474,9 @@ test('a subagent question is never offered to Telegram', async () => {
 
 test('H5: non-private chat updates are dropped before auth and state', async () => {
   const sent: SentMessage[] = []
+  const warns: string[] = []
   const ctx = {
-    logger: { info() {}, warn() {}, error() {} },
+    logger: { info() {}, warn(msg: string) { warns.push(msg) }, error() {} },
     agents: { list: () => [], roots: () => [], get: () => undefined },
     on() { return () => {} },
   }
@@ -2500,6 +2502,20 @@ test('H5: non-private chat updates are dropped before auth and state', async () 
     message: { message_id: 3, date: 0, chat: { id: -100789, type: 'channel' }, from: { id: 10 }, text: '/help' },
   })
   assert.deepEqual(sent, [], 'a group update must never trigger sendMessage')
+  // F-2：静默丢弃但留一次性日志——每个被丢弃的群 chatId 记一条 warn，且只记一次。
+  assert.equal(warns.length, 3, '每个被丢弃的群记一条一次性 warn')
+  assert.ok(warns.every((w) => w.includes('ignored (H5)')), 'warn 标明 H5 丢弃')
+  assert.ok(
+    warns.some((w) => w.includes('-100123')) && warns.some((w) => w.includes('-100456')) && warns.some((w) => w.includes('-100789')),
+    'warn 含各群 chatId',
+  )
+  // 去重：同一群再来一条消息不再新增 warn，也仍不向群发送任何内容。
+  await bridge.processUpdate({
+    update_id: 4,
+    message: { message_id: 4, date: 0, chat: { id: -100123, type: 'supergroup' }, from: { id: 10 }, text: '/help' },
+  })
+  assert.equal(warns.length, 3, '同一群的后续更新不重复记日志')
+  assert.deepEqual(sent, [], '去重验证后仍不向群发送任何内容')
   const state = bridge as unknown as { knownChats: Set<number>; people: Map<number, unknown> }
   assert.equal(state.knownChats.size, 0, 'a group chat must not enter knownChats')
   assert.equal(state.people.size, 0, 'a group member must not enter people')
@@ -2532,8 +2548,9 @@ test('H5: a private chat from an allowlisted user is still served (control)', as
 test('H5: a callback from a non-private chat is only answered, never executed', async () => {
   const sent: SentMessage[] = []
   let answerCount = 0
+  const warns: string[] = []
   const ctx = {
-    logger: { info() {}, warn() {}, error() {} },
+    logger: { info() {}, warn(msg: string) { warns.push(msg) }, error() {} },
     agents: { list: () => [], roots: () => [], get: () => undefined },
     on() { return () => {} },
   }
@@ -2555,6 +2572,9 @@ test('H5: a callback from a non-private chat is only answered, never executed', 
   })
   assert.equal(answerCount, 1, 'a group callback must be answered exactly once')
   assert.deepEqual(sent, [], 'a group callback must never send a message')
+  // F-2：群聊回调也记一次性 warn（answerCallbackQuery 的 ack 不是向群发消息）。
+  assert.equal(warns.length, 1, '群聊回调记一条一次性 warn')
+  assert.ok(warns[0].includes('callback') && warns[0].includes('ignored (H5)'), 'warn 标明 callback + H5 丢弃')
   const state = bridge as unknown as { knownChats: Set<number>; people: Map<number, unknown> }
   assert.equal(state.knownChats.size, 0, 'a group callback must not write knownChats')
   assert.equal(state.people.size, 0, 'a group callback must not write people')
@@ -2898,7 +2918,7 @@ function h4Scenario(): H4Scenario {
   const answered: Array<{ id: string; text?: string }> = []
   const followups: UserMessage[] = []
   const pageCalls: Array<{ address?: { kind?: string; sessionId?: string } }> = []
-  let sessionListener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let sessionListener: ((session: { id: ReturnType<typeof SessionId>; header?: Record<string, unknown> }, event: unknown) => void) | undefined
   let questionHook: ((request: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
   let approvalHook: ((req: unknown, next: () => Promise<string>) => Promise<string>) | undefined
   const agent = makeAgent('h4-session', followups)
@@ -2948,8 +2968,20 @@ function h4Scenario(): H4Scenario {
     pageCalls,
     emit: async (sessionId: string, event: unknown): Promise<void> => {
       sessionListener?.({ id: SessionId(sessionId) }, event)
-      // onSessionEvent is fire-and-forget; give its awaits a tick to finish.
-      await new Promise<void>((resolve) => setTimeout(resolve, 30))
+      // P2-4（审查）：onSessionEvent 是 fire-and-forget，原来固定 30ms 的 sleep 在
+      // 慢机器上不够，是 H4 系列偶发失败（flaky）的根因。改为轮询等待 sink 静默：
+      // sent/answered/followups/pageCalls 连续 100ms 无新增即认为 await 链已静默，
+      // 总上限 2s。不降低断言强度（等待更充分），不改生产代码。
+      const sinkCount = (): number => sent.length + answered.length + followups.length + pageCalls.length
+      let last = sinkCount()
+      let quietMs = 0
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline && quietMs < 100) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 25))
+        const now = sinkCount()
+        if (now === last) quietMs += 25
+        else { last = now; quietMs = 0 }
+      }
     },
     get questionHook() { return questionHook },
     get approvalHook() { return approvalHook },

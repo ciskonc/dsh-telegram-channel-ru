@@ -75,13 +75,20 @@ function deliveryFixture(
     client: {
       sendMessage: async (chatId: number, text: string, parseMode?: string) => {
         sent.push({ chatId, text, parseMode })
-        return sendMessage(chatId, text, parseMode)
+        await sendMessage(chatId, text, parseMode)
+        return { message_id: sent.length, date: 0, chat: { id: chatId, type: 'private' }, text }
       },
+      sendRichMessage: async (chatId: number, markdown: string) => ({ message_id: sent.length, date: 0, chat: { id: chatId, type: 'private' }, text: markdown }),
     },
     sleep: async (ms: number) => { sleeps.push(ms) },
     maxMessageLength: 4096,
     redact: (value) => redactToken(value, 'tok'),
     logger: { warn: () => {}, error: () => {} },
+    // P2-1：DeliveryContext 自 Track R 阶段 3 起新增的渲染模式缝隙，夹具补全。
+    modeFor: () => 'html',
+    renderPrefs: new Map(),
+    saveBindings: () => {},
+    setRenderingMode: () => {},
   }
   return { layer: new DeliveryLayer(ctx), sent, sleeps }
 }
@@ -130,17 +137,23 @@ test('enqueueNotice：同一 chat 的通知按入队顺序串行送达', async (
   const order: string[] = []
   const ctx: DeliveryContext = {
     client: {
-      sendMessage: async (_chatId: number, text: string) => {
+      sendMessage: async (chatId: number, text: string) => {
         order.push(`start:${text}`)
         await new Promise((resolve) => setTimeout(resolve, text === 'slow' ? 30 : 5))
         order.push(`end:${text}`)
-        return { ok: true }
+        return { message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text }
       },
+      sendRichMessage: async (chatId: number, markdown: string) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text: markdown }),
     },
     sleep: async () => {},
     maxMessageLength: 4096,
     redact: (value) => redactToken(value, 'tok'),
     logger: { warn: () => {}, error: () => {} },
+    // P2-1：DeliveryContext 自 Track R 阶段 3 起新增的渲染模式缝隙，夹具补全。
+    modeFor: () => 'html',
+    renderPrefs: new Map(),
+    saveBindings: () => {},
+    setRenderingMode: () => {},
   }
   const layer = new DeliveryLayer(ctx)
   await Promise.all([layer.enqueueNotice(9, 'slow'), layer.enqueueNotice(9, 'fast')])

@@ -29,6 +29,8 @@ const registered: LoadedEntry[] = []
   },
 }
 
+// @ts-expect-error P2-1：client/client.js 是面向 window.__ModuleLoader__ 的浏览器传统脚本，
+// 不经 tsc、无 .d.ts（AGENTS.md）；import 仅为触发其全局注册副作用。
 await import('../client/client.js')
 
 test('the bundle registers itself under the package name', () => {

@@ -6,7 +6,7 @@ test('extractLastTurn pairs latest human user with following assistant', () => {
   const turn = extractLastTurn([
     {
       type: 'user/message',
-      data: { source: { kind: 'plugin', plugin: 'x' }, content: [{ type: 'text', text: 'injected' }] },
+      data: { source: { kind: 'plugin' }, content: [{ type: 'text', text: 'injected' }] },
     },
     {
       type: 'user/message',

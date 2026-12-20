@@ -77,6 +77,7 @@ function fakeClientFactory(created: string[]): (token: string) => TelegramClient
       getMe: async () => ({ id: 42, username: 'test_bot', first_name: 'Test' }),
       getUpdates: async () => [],
       sendMessage: async (chatId, text) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text }),
+      sendRichMessage: async (chatId: number, markdown: string) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text: markdown }),
       sendChatAction: async () => true,
       answerCallbackQuery: async () => true,
       setMyCommands: async () => true,
@@ -219,6 +220,7 @@ test('a hot reload rebuilds the bridge while the old poll is wedged', { timeout:
         ? () => new Promise<never>(() => {})
         : async () => [],
       sendMessage: async (chatId, text) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text }),
+      sendRichMessage: async (chatId: number, markdown: string) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text: markdown }),
       sendChatAction: async () => true,
       answerCallbackQuery: async () => true,
       setMyCommands: async () => true,

@@ -129,6 +129,7 @@ function harness(): Harness {
       sent.push({ chatId, text, parseMode, replyMarkup })
       return { message_id: sent.length, date: 0, chat: { id: chatId, type: 'private' }, text }
     },
+    sendRichMessage: async (chatId: number, markdown: string) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text: markdown }),
     sendChatAction: async () => true,
     answerCallbackQuery: async (id, text) => {
       answered.push({ id, text })

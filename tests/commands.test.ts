@@ -25,11 +25,16 @@ test('parse /rich with optional mode argument', () => {
   const on = parseCommand('/rich on')
   assert.equal(on.type, 'rich')
   assert.equal(on.type === 'rich' ? on.arg : 'x', 'on')
-  assert.equal(parseCommand('/rich off').type === 'rich' && parseCommand('/rich off').arg, 'off')
-  assert.equal(parseCommand('/rich ON').type === 'rich' && parseCommand('/rich ON').arg, 'on')
-  assert.equal(parseCommand('/render auto').type === 'rich' && parseCommand('/render auto').arg, 'auto')
+  // P2-1：先赋值再收窄——联合类型上跨两次调用的 `.type` 守卫不能收窄另一调用的 `.arg`。
+  const offCmd = parseCommand('/rich off')
+  assert.equal(offCmd.type === 'rich' && offCmd.arg, 'off')
+  const onCmd = parseCommand('/rich ON')
+  assert.equal(onCmd.type === 'rich' && onCmd.arg, 'on')
+  const autoCmd = parseCommand('/render auto')
+  assert.equal(autoCmd.type === 'rich' && autoCmd.arg, 'auto')
   assert.equal(parseCommand('/setting').type, 'rich')
-  assert.equal(parseCommand('/setting html').type === 'rich' && parseCommand('/setting html').arg, 'html')
+  const settingCmd = parseCommand('/setting html')
+  assert.equal(settingCmd.type === 'rich' && settingCmd.arg, 'html')
 })
 
 test('中文文案：拒绝、帮助、欢迎提示', () => {

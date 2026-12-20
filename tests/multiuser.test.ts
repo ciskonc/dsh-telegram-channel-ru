@@ -65,6 +65,7 @@ function fakeClient(sent: Array<{ chatId: number; text: string }>): TelegramClie
       sent.push({ chatId, text })
       return { message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text }
     },
+    sendRichMessage: async (chatId: number, markdown: string) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text: markdown }),
     sendChatAction: async () => true,
     answerCallbackQuery: async () => true,
     setMyCommands: async () => true,
@@ -215,6 +216,7 @@ function h4Setup(): {
       sent.push({ chatId, text, ...(replyMarkup === undefined ? {} : { replyMarkup }) })
       return { message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text }
     },
+    sendRichMessage: async (chatId: number, markdown: string) => ({ message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text: markdown }),
     sendChatAction: async () => true,
     answerCallbackQuery: async () => true,
     setMyCommands: async () => true,
