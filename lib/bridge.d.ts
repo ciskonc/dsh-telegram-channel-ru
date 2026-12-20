@@ -87,6 +87,12 @@ export declare class TelegramBridge {
     private readonly notifyPrefs;
     /** chatId → за какими сессиями следить: только за привязанной или за всеми. */
     private readonly notifyScope;
+    /**
+     * H4：nonce → 通知按钮承诺的动作。按钮只携带不透明 nonce，归属（chatId）、
+     * 目标会话（sessionId）与动作类型（kind）都记在这里；点击时查表校验归属与
+     * 有效期。重启/热重载后表清空，旧 nonce 必然查表失败。
+     */
+    private readonly noticeActions;
     /** Чаты, которые вообще писали боту: им можно присылать уведомления. */
     private readonly knownChats;
     /** People seen in updates: filled for the Web settings page (names, usernames). */
@@ -244,6 +250,12 @@ export declare class TelegramBridge {
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;
     private notifyScopeFor;
+    /**
+     * H4: does this chat actually own (is bound to) this session? The single
+     * ownership predicate every notification action is checked against —
+     * callback buttons, entry-point guards and the nonce table alike.
+     */
+    private ownsSession;
     /** Cancel a pending "session completed" announcement — the session kept working. */
     private cancelCompletionNotice;
     /**
@@ -281,13 +293,22 @@ export declare class TelegramBridge {
     private isSubagentSessionId;
     /**
      * Chats that must hear about lifecycle events of this session: those bound
-     * to it, plus every chat following "every session" (the default), so a task
-     * started on the desktop still pings the phone. "Every session" means every
-     * *conversation*: a subagent's session only ever reaches a chat that is
-     * explicitly bound to it (which the bot never creates), so subagents stay
+     * to it, plus every chat that explicitly follows "every session"
+     * (`/notify every`), so a task started on the desktop still pings the phone.
+     * H4: broadcasts carry read-only notices — the actionable buttons are only
+     * issued to bound chats (see turnNoticeKeyboard). "Every session" means
+     * every *conversation*: a subagent's session only ever reaches a chat that
+     * is explicitly bound to it (which the bot never creates), so subagents stay
      * invisible on the phone.
      */
     private lifecycleTargets;
+    /**
+     * H4: chats actually bound to this session — the answer surface for
+     * ask_user_question and approvals. Broadcast observers (/notify every) are
+     * deliberately excluded: answerable buttons must never reach a chat that
+     * does not own the session.
+     */
+    private boundChatsFor;
     private sendWorkspacePicker;
     /**
      * Button caption for one session: `N. <name> <state>`. The name is the Web
@@ -326,7 +347,7 @@ export declare class TelegramBridge {
     /** 等待压缩落定并汇报结果（不阻塞轮询循环）。 */
     private runCompaction;
     private followupBound;
-    /** Send text to an explicit session (notification buttons work across bindings). */
+    /** Send text to an explicit session (H4: only a session this chat owns). */
     private followupSession;
     private deliverPrompt;
     /** /retry: re-send the last text prompt of this chat's session. */
@@ -388,6 +409,11 @@ export declare class TelegramBridge {
      * available, so keep waiting for Telegram instead of failing the request.
      */
     private onUserQuestionRequest;
+    /**
+     * H4: register the Telegram answer path for one ask. `targets` is the set of
+     * bound (and non-off) chats computed by the caller — broadcast observers are
+     * already excluded, this never widens the audience.
+     */
     private registerTgAsk;
     /** Send one message per question, each with its own inline keyboard. */
     private offerAskChat;
@@ -550,6 +576,15 @@ export declare class TelegramBridge {
     private loadBindingsFromBackup;
     /** 把解析后的持久化数据应用到内存状态（loadBindings 的主文件与 .bak 共用）。 */
     private applyBindingsData;
+    /** H4: lazily drop expired nonce entries (called on every write and read). */
+    private pruneNoticeActions;
+    /**
+     * H4: issue an opaque nonce for a notification action button. The button
+     * carries only this token; owner chat, target session and kind live in the
+     * table. TTL 24h; the table is capped (expired entries are pruned first,
+     * then the oldest inserted entry is evicted).
+     */
+    private issueNoticeNonce;
     private turnNoticeKeyboard;
     private redact;
 }

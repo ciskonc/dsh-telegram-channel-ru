@@ -196,3 +196,10 @@ export declare const RETRY_CB = "nt:retry:";
 export declare const CONTINUE_CB = "nt:continue:";
 /** Inline button: history of a session from a notification (`nt:hist:<sessionId>`). */
 export declare const NTF_HIST_CB = "nt:hist:";
+/**
+ * Inline button: opaque action token issued by the bridge (`nt:act:<nonce>`).
+ * H4: notification action buttons carry a nonce resolved through the bridge's
+ * in-memory table (owner chat + session + kind) instead of a raw sessionId, so
+ * a button leaked to another chat cannot act on a session it does not own.
+ */
+export declare const NOTICE_ACT_CB = "nt:act:";

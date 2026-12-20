@@ -1766,29 +1766,37 @@ test('turn/end error offers a retry button, and /retry resends the last prompt',
     sleep: async () => {},
   })
   startTestBridge(bridge)
-  await bridge.processUpdate(bindUpdate(10, 1, sessionId))
-  await bridge.processUpdate(messageUpdate(10, 1, '做个报告', 2))
-  assert.equal(followups.length, 1, 'the prompt reached the agent')
-  sent.length = 0
+  try {
+    await bridge.processUpdate(bindUpdate(10, 1, sessionId))
+    await bridge.processUpdate(messageUpdate(10, 1, '做个报告', 2))
+    assert.equal(followups.length, 1, 'the prompt reached the agent')
+    sent.length = 0
 
-  listener!({ id: SessionId(sessionId) }, {
-    type: 'turn/end',
-    data: { reason: { kind: 'error', error: { message: 'boom' } } },
-  })
-  await new Promise<void>((resolve) => setTimeout(resolve, 20))
-  const notice = sent.find((message) =>
-    message.replyMarkup?.inline_keyboard?.some((row) =>
-      row.some((button) => button.callback_data === `nt:retry:${sessionId}`)))
-  assert.ok(notice, 'error notice carries the retry button')
-  assert.ok(sent.some((message) => message.text.includes('boom')))
+    listener!({ id: SessionId(sessionId) }, {
+      type: 'turn/end',
+      data: { reason: { kind: 'error', error: { message: 'boom' } } },
+    })
+    await new Promise<void>((resolve) => setTimeout(resolve, 20))
+    // H4: the retry button carries an opaque nonce, never the raw sessionId.
+    const notice = sent.find((message) =>
+      message.replyMarkup?.inline_keyboard?.some((row) =>
+        row.some((button) => button.callback_data.startsWith('nt:act:'))))
+    assert.ok(notice, 'error notice carries the retry button')
+    const retryData = notice!.replyMarkup!.inline_keyboard!.flat()
+      .map((button) => button.callback_data)
+      .find((data) => data.startsWith('nt:act:'))!
+    assert.ok(!retryData.includes(sessionId), 'the nonce button must not embed the raw sessionId')
+    assert.ok(sent.some((message) => message.text.includes('boom')))
 
-  await bridge.processUpdate(callbackUpdate(10, 1, `nt:retry:${sessionId}`, 3))
-  await new Promise<void>((resolve) => setTimeout(resolve, 20))
-  assert.equal(followups.length, 2, 'retry button resends the prompt')
+    await bridge.processUpdate(callbackUpdate(10, 1, retryData, 3))
+    await new Promise<void>((resolve) => setTimeout(resolve, 20))
+    assert.equal(followups.length, 2, 'retry button resends the prompt')
 
-  await bridge.processUpdate(messageUpdate(10, 1, '/retry', 4))
-  assert.equal(followups.length, 3, '/retry resends the prompt too')
-  await bridge.stop()
+    await bridge.processUpdate(messageUpdate(10, 1, '/retry', 4))
+    assert.equal(followups.length, 3, '/retry resends the prompt too')
+  } finally {
+    await bridge.stop()
+  }
 })
 
 test('/find searches session titles and offers bind buttons', async () => {
@@ -2265,8 +2273,10 @@ test('a subagent session never notifies chats that follow every session', async 
     completionNoticeDelayMs: 0,
   })
   startTestBridge(bridge)
-  // Any authorized message remembers the chat; default scope is "every session".
+  // Any authorized message remembers the chat. H4: the default scope is
+  // "bound", so this test opts the chat into broadcasts explicitly.
   await bridge.processUpdate(messageUpdate(10, 1, '/help', 3))
+  await bridge.processUpdate(messageUpdate(10, 1, '/notify every', 4))
   sent.length = 0
 
   const childSession = { id: SessionId('child-agent-1'), header: { origin: 'subagent' } }
@@ -2310,7 +2320,9 @@ test('a session that keeps working is announced once, not once per turn', async 
     completionNoticeDelayMs: 30,
   })
   startTestBridge(bridge)
+  // H4: default scope is "bound"; opt this chat into broadcasts explicitly.
   await bridge.processUpdate(messageUpdate(10, 1, '/help', 3))
+  await bridge.processUpdate(messageUpdate(10, 1, '/notify every', 4))
   sent.length = 0
 
   const completions = (): SentMessage[] => sent.filter((message) => message.text.includes('会话已完成'))
@@ -2393,7 +2405,9 @@ test('a delegated session is recognised by delegationDepth even without an origi
     completionNoticeDelayMs: 0,
   })
   startTestBridge(bridge)
+  // H4: default scope is "bound"; the depth=0 control needs explicit broadcasts.
   await bridge.processUpdate(messageUpdate(10, 1, '/help', 3))
+  await bridge.processUpdate(messageUpdate(10, 1, '/notify every', 4))
   sent.length = 0
   try {
     // A delegated (subagent) session: depth 1, no origin marker.
@@ -2954,4 +2968,367 @@ test('an image whose base64 exceeds the secondary cap is refused', { timeout: 10
     },
   })
   assert.ok(sent.some((m) => /发送图片失败/.test(m.text)), 'expected an image failure notice for the oversized base64')
+})
+
+// ── H4: 通知归属、不透明 nonce 操作按钮、问答/审批广播收敛 ──
+//
+// 默认 notifyScope 是 bound：只有绑定会话的 chat 收到通知与可操作按钮；
+// /notify every 的观察者只收只读通知（LAST_CB）。通知按钮一律携带
+// nt:act:<nonce>，绝不内嵌裸 sessionId；nonce 跨 chat 回放、重启后查表
+// 失败、伪造 legacy nt:? 回调，全部按 PICKER_STALE 处理且不执行动作。
+
+type H4Scenario = {
+  bridge: TelegramBridge
+  agent: ReturnType<typeof makeAgent>
+  sent: SentMessage[]
+  answered: Array<{ id: string; text?: string }>
+  followups: UserMessage[]
+  pageCalls: Array<{ address?: { kind?: string; sessionId?: string } }>
+  emit: (sessionId: string, event: unknown) => Promise<void>
+  readonly questionHook: ((request: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
+  readonly approvalHook: ((req: unknown, next: () => Promise<string>) => Promise<string>) | undefined
+}
+
+function h4Scenario(): H4Scenario {
+  const sent: SentMessage[] = []
+  const answered: Array<{ id: string; text?: string }> = []
+  const followups: UserMessage[] = []
+  const pageCalls: Array<{ address?: { kind?: string; sessionId?: string } }> = []
+  let sessionListener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  let questionHook: ((request: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
+  let approvalHook: ((req: unknown, next: () => Promise<string>) => Promise<string>) | undefined
+  const agent = makeAgent('h4-session', followups)
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: {
+      list: () => [agent],
+      roots: () => [agent],
+      get: (id: ReturnType<typeof SessionId>) => (String(id) === 'h4-session' ? agent : undefined),
+    },
+    get(name: string) {
+      if (name !== 'sessionController') return undefined
+      return {
+        page: async (request: { address?: { kind?: string; sessionId?: string } }) => {
+          pageCalls.push(request)
+          return { records: [], hasMore: false }
+        },
+      }
+    },
+    on(event: string, handler: (...args: any[]) => unknown) {
+      if (event === 'session/event') sessionListener = handler as typeof sessionListener
+      if (event === 'user-questions/request') questionHook = handler as typeof questionHook
+      if (event === 'approval/request') approvalHook = handler as typeof approvalHook
+      return () => {}
+    },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [1, 2],
+    allowAllUsers: false,
+    client: fakeClient(sent, {
+      answerCallbackQuery: async (id: string, text?: string) => {
+        answered.push({ id, text })
+        return true
+      },
+    }),
+    sleep: async () => {},
+    completionNoticeDelayMs: 0,
+  })
+  startTestBridge(bridge)
+  return {
+    bridge,
+    agent,
+    sent,
+    answered,
+    followups,
+    pageCalls,
+    emit: async (sessionId: string, event: unknown): Promise<void> => {
+      sessionListener?.({ id: SessionId(sessionId) }, event)
+      // onSessionEvent is fire-and-forget; give its awaits a tick to finish.
+      await new Promise<void>((resolve) => setTimeout(resolve, 30))
+    },
+    get questionHook() { return questionHook },
+    get approvalHook() { return approvalHook },
+  }
+}
+
+const cbButtons = (message: SentMessage): string[] =>
+  (message.replyMarkup?.inline_keyboard ?? []).flat().map((button) => button.callback_data)
+
+test('H4: default scope is bound — only the bound chat is notified', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    // Chat 20 is remembered (authorized) but bound to nothing.
+    await s.bridge.processUpdate(messageUpdate(20, 2, '/help', 3))
+    s.sent.length = 0
+    await s.emit('h4-session', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    assert.ok(
+      s.sent.some((m) => m.chatId === 10 && m.text.includes('会话已完成')),
+      'the bound chat is notified',
+    )
+    assert.ok(!s.sent.some((m) => m.chatId === 20), 'an unbound chat must not be notified by default')
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: /notify every notifies unbound chats but their keyboard has no action buttons', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    await s.bridge.processUpdate(messageUpdate(20, 2, '/notify every', 3))
+    s.sent.length = 0
+    await s.emit('h4-session', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    const observer = s.sent.find((m) => m.chatId === 20 && m.text.includes('会话已完成'))
+    assert.ok(observer, 'an every-session observer is notified')
+    assert.deepEqual(cbButtons(observer!), [LAST_CB], 'the observer keyboard carries only the read-only last-answer button')
+    assert.ok(
+      !JSON.stringify(observer!.replyMarkup).includes('h4-session'),
+      'no session id leaks into the observer keyboard',
+    )
+    const bound = s.sent.find((m) => m.chatId === 10 && m.text.includes('会话已完成'))
+    assert.ok(bound, 'the bound chat is notified too')
+    assert.ok(
+      cbButtons(bound!).some((d) => d.startsWith('nt:act:')),
+      'the bound chat gets the opaque history button',
+    )
+    assert.ok(
+      !cbButtons(bound!).join(',').includes('h4-session'),
+      'the button never embeds the raw session id',
+    )
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: a nonce button from the bound chat reads the session history', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    s.sent.length = 0
+    await s.emit('h4-session', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    const notice = s.sent.find((m) => m.chatId === 10 && m.text.includes('会话已完成'))
+    assert.ok(notice)
+    const histData = cbButtons(notice!).find((d) => d.startsWith('nt:act:'))
+    assert.ok(histData, 'the bound chat receives a nonce history button')
+    await s.bridge.processUpdate(callbackUpdate(10, 1, histData!, 4))
+    assert.equal(s.pageCalls.length, 1, 'the nonce click reads exactly one history page')
+    assert.equal(s.pageCalls[0]!.address?.sessionId, 'h4-session')
+    assert.ok(
+      s.sent.some((m) => m.chatId === 10 && /该会话还没有消息|已显示/.test(m.text)),
+      'the history page reaches the bound chat',
+    )
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: nonce buttons retry and continue for the bound chat', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    await s.bridge.processUpdate(messageUpdate(10, 1, '做个报告', 3))
+    assert.equal(s.followups.length, 1, 'the prompt reached the agent')
+    s.sent.length = 0
+    await s.emit('h4-session', { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'boom' } } } })
+    const errNotice = s.sent.find((m) => m.chatId === 10 && m.text.includes('boom'))
+    assert.ok(errNotice, 'the error notice reaches the bound chat')
+    const retryData = cbButtons(errNotice!).find((d) => d.startsWith('nt:act:'))
+    assert.ok(retryData)
+    assert.ok(!retryData!.includes('h4-session'), 'the retry nonce must not embed the session id')
+    await s.bridge.processUpdate(callbackUpdate(10, 1, retryData!, 4))
+    assert.equal(s.followups.length, 2, 'the nonce retry resends the prompt')
+
+    s.sent.length = 0
+    await s.emit('h4-session', { type: 'turn/end', data: { reason: { kind: 'max-tokens' } } })
+    const mtNotice = s.sent.find((m) => m.chatId === 10 && m.text.includes('Token 上限'))
+    assert.ok(mtNotice, 'the max-tokens notice reaches the bound chat')
+    const contData = cbButtons(mtNotice!).find((d) => d.startsWith('nt:act:'))
+    assert.ok(contData)
+    await s.bridge.processUpdate(callbackUpdate(10, 1, contData!, 5))
+    assert.equal(s.followups.length, 3, 'the nonce continue resumes the turn')
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: a nonce replayed from another chat is refused as stale', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    s.sent.length = 0
+    await s.emit('h4-session', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    const notice = s.sent.find((m) => m.chatId === 10 && m.text.includes('会话已完成'))
+    assert.ok(notice)
+    const histData = cbButtons(notice!).find((d) => d.startsWith('nt:act:'))
+    assert.ok(histData)
+    // Chat 20 (authorized, unbound) replays chat 10's nonce.
+    await s.bridge.processUpdate(callbackUpdate(20, 2, histData!, 4))
+    assert.equal(s.pageCalls.length, 0, 'a replayed nonce must not read history')
+    assert.ok(
+      s.sent.some((m) => m.chatId === 20 && m.text === MSG.PICKER_STALE),
+      'the replay is answered with the stale notice',
+    )
+    assert.ok(s.answered.length >= 1, 'the callback query is answered, not swallowed')
+    // The bound chat can still use its own nonce.
+    await s.bridge.processUpdate(callbackUpdate(10, 1, histData!, 5))
+    assert.equal(s.pageCalls.length, 1, 'the bound chat still reads history with the same nonce')
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: a forged legacy nt:hist: callback from an unbound chat is stale', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    s.sent.length = 0
+    await s.bridge.processUpdate(callbackUpdate(20, 2, 'nt:hist:h4-session', 3))
+    assert.equal(s.pageCalls.length, 0, 'sessionController.page must not be called for a forged legacy button')
+    assert.ok(s.sent.some((m) => m.chatId === 20 && m.text === MSG.PICKER_STALE))
+    assert.ok(s.answered.length >= 1, 'the callback query is answered')
+    // The bound chat's own legacy callback still works (legacy compatibility).
+    await s.bridge.processUpdate(callbackUpdate(10, 1, 'nt:hist:h4-session', 4))
+    assert.equal(s.pageCalls.length, 1, 'the bound chat may still use the legacy button')
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: forged legacy nt:retry:/nt:continue: callbacks are stale for other chats', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    await s.bridge.processUpdate(messageUpdate(10, 1, '做个报告', 3))
+    s.sent.length = 0
+    await s.bridge.processUpdate(callbackUpdate(20, 2, 'nt:retry:h4-session', 4))
+    assert.equal(s.followups.length, 1, 'a forged retry must not resend the prompt')
+    assert.ok(s.sent.some((m) => m.chatId === 20 && m.text === MSG.PICKER_STALE))
+    await s.bridge.processUpdate(callbackUpdate(20, 2, 'nt:continue:h4-session', 5))
+    assert.equal(s.followups.length, 1, 'a forged continue must not inject a message')
+    assert.ok(s.sent.some((m) => m.chatId === 20 && m.text === MSG.PICKER_STALE))
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: a nonce from a previous bridge instance is stale after restart', async () => {
+  const first = h4Scenario()
+  let staleNonce = ''
+  try {
+    bindDirectly(first.bridge, 10, 'h4-session')
+    await first.emit('h4-session', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    const notice = first.sent.find((m) => m.chatId === 10 && m.text.includes('会话已完成'))
+    assert.ok(notice)
+    staleNonce = cbButtons(notice!).find((d) => d.startsWith('nt:act:')) ?? ''
+    assert.ok(staleNonce.startsWith('nt:act:'))
+  } finally {
+    await first.bridge.stop()
+  }
+  // A restart/hot reload clears the nonce table; the binding survives on disk.
+  const second = h4Scenario()
+  try {
+    bindDirectly(second.bridge, 10, 'h4-session')
+    second.sent.length = 0
+    await second.bridge.processUpdate(callbackUpdate(10, 1, staleNonce, 3))
+    assert.equal(second.pageCalls.length, 0, 'a stale nonce must not read history')
+    assert.ok(
+      second.sent.some((m) => m.chatId === 10 && m.text === MSG.PICKER_STALE),
+      'the stale nonce is answered with PICKER_STALE',
+    )
+    assert.ok(second.answered.length >= 1, 'the callback query is answered, not swallowed')
+  } finally {
+    await second.bridge.stop()
+  }
+})
+
+test('H4: /retry without a binding still asks to bind', async () => {
+  const s = h4Scenario()
+  try {
+    await s.bridge.processUpdate(messageUpdate(30, 1, '/retry', 3))
+    assert.ok(s.sent.some((m) => m.chatId === 30 && m.text === MSG.NEED_BIND))
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: an ask reaches only bound chats, not /notify every observers', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    await s.bridge.processUpdate(messageUpdate(20, 2, '/notify every', 3))
+    s.sent.length = 0
+    assert.ok(s.questionHook, 'user-questions/request hook registered')
+    let guiCalled = false
+    void s.questionHook!({
+      agent: s.agent,
+      questions: [{ id: 'mode', question: '选一个模式', options: [{ label: '快' }, { label: '稳' }] }],
+    }, () => {
+      guiCalled = true
+      return new Promise<never>(() => {})
+    })
+    await new Promise<void>((resolve) => setTimeout(resolve, 20))
+    assert.equal(guiCalled, true, 'the Web answer path stays open')
+    assert.ok(
+      s.sent.some((m) => m.chatId === 10 && m.text.includes('选一个模式')),
+      'the bound chat gets the question',
+    )
+    assert.ok(
+      !s.sent.some((m) => m.chatId === 20),
+      'an every-session observer must not get answerable ask buttons',
+    )
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: a bound chat with /notify off gets no ask, the Web path stays open', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    await s.bridge.processUpdate(messageUpdate(10, 1, '/notify off', 3))
+    s.sent.length = 0
+    assert.ok(s.questionHook, 'user-questions/request hook registered')
+    let guiCalled = false
+    const result = await s.questionHook!({
+      agent: s.agent,
+      questions: [{ id: 'mode', question: '选一个模式', options: [{ label: '快' }] }],
+    }, async () => {
+      guiCalled = true
+      return 'web answer'
+    })
+    assert.equal(result, 'web answer')
+    assert.equal(guiCalled, true, 'with no TG target the request falls through to next()')
+    assert.equal(s.sent.length, 0, 'an off chat must not receive the ask')
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: an approval reaches only bound chats, even with /notify off (no off filter)', async () => {
+  const s = h4Scenario()
+  try {
+    bindDirectly(s.bridge, 10, 'h4-session')
+    await s.bridge.processUpdate(messageUpdate(20, 2, '/notify every', 3))
+    await s.bridge.processUpdate(messageUpdate(10, 1, '/notify off', 4))
+    s.sent.length = 0
+    assert.ok(s.approvalHook, 'approval/request hook registered')
+    void s.approvalHook!({
+      agent: s.agent,
+      toolName: 'bash',
+      reason: '需要确认',
+    }, () => new Promise<string>(() => {}))
+    await new Promise<void>((resolve) => setTimeout(resolve, 20))
+    assert.ok(
+      s.sent.some((m) => m.chatId === 10 && m.text.includes('🔐')),
+      'the bound chat gets the approval even when /notify off (no off filter for approvals)',
+    )
+    assert.ok(
+      !s.sent.some((m) => m.chatId === 20),
+      'an every-session observer must not get approval buttons',
+    )
+  } finally {
+    await s.bridge.stop()
+  }
 })

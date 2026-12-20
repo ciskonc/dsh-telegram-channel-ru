@@ -35,7 +35,7 @@ import {
   type TelegramMessage,
   type TelegramUpdate,
 } from './client.js'
-import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, parseCommand } from './commands.js'
+import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, parseCommand } from './commands.js'
 import { escapeHtml, markdownToHtml, splitMessage } from './format.js'
 import { splitRichMarkdown } from './rich-format.js'
 import { formatLastTurn, loadLastTurn } from './history.js'
@@ -321,6 +321,14 @@ const SUBAGENT_CACHE_LIMIT = 500
 const COMPLETION_NOTICE_DELAY_MS = 60_000
 
 /**
+ * H4：通知操作按钮（nt:act:<nonce>）的 nonce 表策略。nonce 不透明、不内嵌
+ * sessionId；24 小时过期；表上限 500（超限先清过期再按插入序淘汰最旧）。
+ * 重启/热重载后表清空，旧 nonce 查表失败 → 按 PICKER_STALE 处理。
+ */
+const NOTICE_ACTIONS_TTL_MS = 24 * 60 * 60 * 1000
+const NOTICE_ACTIONS_MAX = 500
+
+/**
  * M5：联系人（people）保留策略。超过 30 天没再出现的联系人视为过期，加载、
  * 写入、响应与序列化都不再保留；总量超过上限时按 at 最旧淘汰。导出供
  * tests/bindings-store.test.ts 直接引用，避免测试硬编码阈值。
@@ -456,6 +464,17 @@ export class TelegramBridge {
   private readonly notifyPrefs = new Map<string, 'all' | 'errors' | 'off'>()
   /** chatId → за какими сессиями следить: только за привязанной или за всеми. */
   private readonly notifyScope = new Map<string, 'bound' | 'every'>()
+  /**
+   * H4：nonce → 通知按钮承诺的动作。按钮只携带不透明 nonce，归属（chatId）、
+   * 目标会话（sessionId）与动作类型（kind）都记在这里；点击时查表校验归属与
+   * 有效期。重启/热重载后表清空，旧 nonce 必然查表失败。
+   */
+  private readonly noticeActions = new Map<string, {
+    chatId: number
+    sessionId: string
+    kind: 'retry' | 'continue' | 'hist'
+    expiresAt: number
+  }>()
   /** Чаты, которые вообще писали боту: им можно присылать уведомления. */
   private readonly knownChats = new Set<number>()
   /** People seen in updates: filled for the Web settings page (names, usernames). */
@@ -727,6 +746,9 @@ export class TelegramBridge {
     this.noticeQueue.clear()
     this.pendingAsks.clear()
     this.pendingApprovalsTG.clear()
+    // H4: the nonce table dies with the bridge — buttons from a previous
+    // instance resolve to nothing and are answered with PICKER_STALE.
+    this.noticeActions.clear()
     this.thinkingSessions.clear()
     this.callNames.clear()
     this.lastTodos.clear()
@@ -1126,19 +1148,67 @@ export class TelegramBridge {
       await this.handleApprovalCallback(chatId, cq.id, data)
       return
     }
+    // H4: opaque nonce action buttons. Resolve the nonce through the table;
+    // unknown / expired / cross-chat entries are answered with the stale
+    // notice and never act. The table is cleared on restart/hot reload, so an
+    // old button from a previous bridge instance lands here and goes stale.
+    if (data.startsWith(NOTICE_ACT_CB)) {
+      const nonce = data.slice(NOTICE_ACT_CB.length)
+      this.pruneNoticeActions()
+      const entry = this.noticeActions.get(nonce)
+      if (entry === undefined || entry.chatId !== chatId) {
+        await this.client.answerCallbackQuery(cq.id)
+        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+        return
+      }
+      // The kind is bound to the nonce at issue time (a button only ever
+      // carries its own nonce), so dispatching on entry.kind is safe.
+      if (entry.kind === 'retry') {
+        await this.client.answerCallbackQuery(cq.id, '正在重试…')
+        await this.retryLastPrompt(chatId, entry.sessionId)
+      } else if (entry.kind === 'continue') {
+        await this.client.answerCallbackQuery(cq.id, '继续中…')
+        await this.followupSession(chatId, entry.sessionId, MSG.CONTINUE_TEXT)
+      } else {
+        await this.client.answerCallbackQuery(cq.id)
+        await this.sendHistoryPage(chatId, entry.sessionId)
+      }
+      return
+    }
+    // Legacy `nt:retry:`/`nt:continue:`/`nt:hist:` buttons carry a raw
+    // sessionId (older messages). H4: only the chat actually bound to that
+    // session may act on them; everyone else gets the stale notice.
     if (data.startsWith(RETRY_CB)) {
+      const sessionId = data.slice(RETRY_CB.length)
+      if (!this.ownsSession(chatId, sessionId)) {
+        await this.client.answerCallbackQuery(cq.id)
+        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+        return
+      }
       await this.client.answerCallbackQuery(cq.id, '正在重试…')
-      await this.retryLastPrompt(chatId, data.slice(RETRY_CB.length))
+      await this.retryLastPrompt(chatId, sessionId)
       return
     }
     if (data.startsWith(CONTINUE_CB)) {
+      const sessionId = data.slice(CONTINUE_CB.length)
+      if (!this.ownsSession(chatId, sessionId)) {
+        await this.client.answerCallbackQuery(cq.id)
+        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+        return
+      }
       await this.client.answerCallbackQuery(cq.id, '继续中…')
-      await this.followupSession(chatId, data.slice(CONTINUE_CB.length), MSG.CONTINUE_TEXT)
+      await this.followupSession(chatId, sessionId, MSG.CONTINUE_TEXT)
       return
     }
     if (data.startsWith(NTF_HIST_CB)) {
+      const sessionId = data.slice(NTF_HIST_CB.length)
+      if (!this.ownsSession(chatId, sessionId)) {
+        await this.client.answerCallbackQuery(cq.id)
+        await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+        return
+      }
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendHistoryPage(chatId, data.slice(NTF_HIST_CB.length))
+      await this.sendHistoryPage(chatId, sessionId)
       return
     }
     if (data === LAST_CB) {
@@ -1356,7 +1426,18 @@ export class TelegramBridge {
   }
 
   private notifyScopeFor(chatId: number): 'bound' | 'every' {
-    return this.notifyScope.get(String(chatId)) ?? 'every'
+    // H4: default is bound-only — a chat only hears about sessions it is
+    // bound to. `/notify every` is an explicit opt-in to broadcasts.
+    return this.notifyScope.get(String(chatId)) ?? 'bound'
+  }
+
+  /**
+   * H4: does this chat actually own (is bound to) this session? The single
+   * ownership predicate every notification action is checked against —
+   * callback buttons, entry-point guards and the nonce table alike.
+   */
+  private ownsSession(chatId: number, sessionId: string): boolean {
+    return this.bindings.get(String(chatId))?.sessionId === sessionId
   }
 
   /** Cancel a pending "session completed" announcement — the session kept working. */
@@ -1390,7 +1471,7 @@ export class TelegramBridge {
       if (pending.size === 0) this.completionNotices.delete(sessionId)
       const counter = this.turnCounters.get(sessionId)
       if (counter !== undefined && counter.starts > startsAtSchedule) return
-      this.enqueueNotice(chatId, `✅ 会话已完成 — ${label}`, this.turnNoticeKeyboard(sessionId, 'completed'))
+      this.enqueueNotice(chatId, `✅ 会话已完成 — ${label}`, this.turnNoticeKeyboard(sessionId, 'completed', chatId))
     }, this.completionNoticeDelayMs)
     if (typeof (timer as { unref?: () => void }).unref === 'function') {
       (timer as { unref: () => void }).unref()
@@ -1493,10 +1574,12 @@ export class TelegramBridge {
 
   /**
    * Chats that must hear about lifecycle events of this session: those bound
-   * to it, plus every chat following "every session" (the default), so a task
-   * started on the desktop still pings the phone. "Every session" means every
-   * *conversation*: a subagent's session only ever reaches a chat that is
-   * explicitly bound to it (which the bot never creates), so subagents stay
+   * to it, plus every chat that explicitly follows "every session"
+   * (`/notify every`), so a task started on the desktop still pings the phone.
+   * H4: broadcasts carry read-only notices — the actionable buttons are only
+   * issued to bound chats (see turnNoticeKeyboard). "Every session" means
+   * every *conversation*: a subagent's session only ever reaches a chat that
+   * is explicitly bound to it (which the bot never creates), so subagents stay
    * invisible on the phone.
    */
   private lifecycleTargets(sessionId: string): number[] {
@@ -1512,6 +1595,20 @@ export class TelegramBridge {
       if (broadcast && this.notifyScopeFor(chatId) === 'every') chats.add(chatId)
     }
     return [...chats]
+  }
+
+  /**
+   * H4: chats actually bound to this session — the answer surface for
+   * ask_user_question and approvals. Broadcast observers (/notify every) are
+   * deliberately excluded: answerable buttons must never reach a chat that
+   * does not own the session.
+   */
+  private boundChatsFor(sessionId: string): number[] {
+    const chats: number[] = []
+    for (const b of this.bindings.values()) {
+      if (b.sessionId === sessionId && b.chatId > 0) chats.push(b.chatId)
+    }
+    return chats
   }
 
   private async sendWorkspacePicker(chatId: number, existing?: CatalogSnapshot): Promise<void> {
@@ -2104,8 +2201,14 @@ export class TelegramBridge {
     this.deliverPrompt(chatId, binding.sessionId, agent, text)
   }
 
-  /** Send text to an explicit session (notification buttons work across bindings). */
+  /** Send text to an explicit session (H4: only a session this chat owns). */
   private async followupSession(chatId: number, sessionId: string, text: string): Promise<void> {
+    // H4 defense-in-depth: an explicit session must belong to this chat, no
+    // matter which path got us here (callback, nonce table, /retry).
+    if (!this.ownsSession(chatId, sessionId)) {
+      await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+      return
+    }
     const agent = await this.ensureLiveAgent(sessionId)
     if (!agent) {
       await this.client.sendMessage(chatId, MSG.GONE)
@@ -2136,6 +2239,11 @@ export class TelegramBridge {
     const target = sessionId ?? binding?.sessionId
     if (!target) {
       await this.client.sendMessage(chatId, MSG.NEED_BIND)
+      return
+    }
+    // H4 defense-in-depth: an explicit sessionId must belong to this chat.
+    if (!this.ownsSession(chatId, target)) {
+      await this.client.sendMessage(chatId, MSG.PICKER_STALE)
       return
     }
     const text = this.lastPromptBySession.get(target)
@@ -2496,11 +2604,11 @@ export class TelegramBridge {
         const mode = this.notificationMode(chatId)
         if (mode === 'off') continue
         if (kind === 'error') {
-          this.enqueueNotice(chatId, `${this.describeTurnError(reason?.error)}\n会话：${label}`, this.turnNoticeKeyboard(id, 'error'))
+          this.enqueueNotice(chatId, `${this.describeTurnError(reason?.error)}\n会话：${label}`, this.turnNoticeKeyboard(id, 'error', chatId))
         } else if (kind === 'completed') {
           if (mode === 'all') this.scheduleCompletionNotice(id, chatId, label, startsAtEntry)
         } else if (kind === 'max-tokens') {
-          this.enqueueNotice(chatId, `⚠️ 已达到输出 Token 上限 —— 本轮已结束\n会话：${label}`, this.turnNoticeKeyboard(id, 'max-tokens'))
+          this.enqueueNotice(chatId, `⚠️ 已达到输出 Token 上限 —— 本轮已结束\n会话：${label}`, this.turnNoticeKeyboard(id, 'max-tokens', chatId))
         } else if (kind === 'blocked') {
           this.enqueueNotice(chatId, `⛔ 本轮被宿主阻止（会话已归档或工作已停止）\n会话：${label}`)
         } else if (kind === 'aborted') {
@@ -2848,14 +2956,19 @@ export class TelegramBridge {
     // parent decides. Learn the origin from the live header here, before the
     // catalog (the only other source) has had a chance to list the child.
     if (sessionId !== undefined && this.isSubagentSessionId(sessionId, request?.agent?.session)) return next()
-    // Phone side is offered the question when the chat is bound to that session
-    // OR follows every session (desktop-started tasks included).
-    const wantedChat = sessionId !== undefined && this.lifecycleTargets(sessionId).length > 0
-    if (!wantedChat || !Array.isArray(request.questions) || request.questions.length === 0) {
+    // H4: the question is offered only to chats actually bound to that session —
+    // answerable buttons must not reach broadcast observers (/notify every).
+    // Compute the target set once (off-chats excluded); when it is empty, hand
+    // straight back to the Web path instead of registering a pending that could
+    // never settle from Telegram.
+    const targets = sessionId !== undefined
+      ? this.boundChatsFor(sessionId).filter((chatId) => this.notificationMode(chatId) !== 'off')
+      : []
+    if (targets.length === 0 || !Array.isArray(request.questions) || request.questions.length === 0) {
       return next()
     }
 
-    const tg = this.registerTgAsk(request)
+    const tg = this.registerTgAsk(request, targets)
     let gui: Promise<unknown>
     try {
       gui = next()
@@ -2882,7 +2995,12 @@ export class TelegramBridge {
     return Promise.race([tg.promise, guiSafe])
   }
 
-  private registerTgAsk(request: unknown): { promise: Promise<unknown>; reject: (err: Error) => void } {
+  /**
+   * H4: register the Telegram answer path for one ask. `targets` is the set of
+   * bound (and non-off) chats computed by the caller — broadcast observers are
+   * already excluded, this never widens the audience.
+   */
+  private registerTgAsk(request: unknown, targets: number[]): { promise: Promise<unknown>; reject: (err: Error) => void } {
     let resolveFn: (v: unknown) => void = () => {}
     let rejectFn: (err: Error) => void = () => {}
     const promise = new Promise<unknown>((resolve, reject) => {
@@ -2910,7 +3028,9 @@ export class TelegramBridge {
     if (sessionId !== undefined && questions.length > 0) {
       const label = this.sessionLabel(sessionId)
       let asked = false
-      for (const chatId of this.lifecycleTargets(sessionId)) {
+      for (const chatId of targets) {
+        // Keep the historical off-skip; targets are already filtered upstream,
+        // this is belt-and-braces.
         if (this.notificationMode(chatId) === 'off') continue
         const pending: TgPendingAsk = {
           req: request,
@@ -4237,6 +4357,12 @@ export class TelegramBridge {
 
   /** Send a history page to the chat: paging plus a tool-calls on/off toggle. */
   private async sendHistoryPage(chatId: number, sessionId: string, beforeSeq?: number): Promise<void> {
+    // H4 defense-in-depth: history is readable only by the chat bound to the
+    // session — a nonce or legacy button from anywhere else goes stale here.
+    if (!this.ownsSession(chatId, sessionId)) {
+      await this.client.sendMessage(chatId, MSG.PICKER_STALE)
+      return
+    }
     const tools = this.showHistoryTools(chatId)
     // The host's page() reader needs the session log cursor, and only the
     // snapshot frame hands it out: keep it per session for "earlier" pages.
@@ -4543,17 +4669,52 @@ export class TelegramBridge {
 
 
 
-  private turnNoticeKeyboard(sessionId: string, kind: 'error' | 'completed' | 'max-tokens'): InlineKeyboardMarkup | undefined {
-    const rows: Array<Array<{ text: string; callback_data: string }>> = []
-    if (kind === 'error' && this.lastPromptBySession.has(sessionId)) {
-      rows.push([{ text: MSG.RETRY_BUTTON, callback_data: `${RETRY_CB}${sessionId}` }])
+  /** H4: lazily drop expired nonce entries (called on every write and read). */
+  private pruneNoticeActions(): void {
+    const now = Date.now()
+    for (const [nonce, entry] of this.noticeActions) {
+      if (entry.expiresAt <= now) this.noticeActions.delete(nonce)
     }
-    if (kind === 'max-tokens') {
-      rows.push([{ text: MSG.CONTINUE_BUTTON, callback_data: `${CONTINUE_CB}${sessionId}` }])
+  }
+
+  /**
+   * H4: issue an opaque nonce for a notification action button. The button
+   * carries only this token; owner chat, target session and kind live in the
+   * table. TTL 24h; the table is capped (expired entries are pruned first,
+   * then the oldest inserted entry is evicted).
+   */
+  private issueNoticeNonce(chatId: number, sessionId: string, kind: 'retry' | 'continue' | 'hist'): string {
+    this.pruneNoticeActions()
+    while (this.noticeActions.size >= NOTICE_ACTIONS_MAX) {
+      const oldest = this.noticeActions.keys().next().value
+      if (oldest === undefined) break
+      this.noticeActions.delete(oldest)
+    }
+    const nonce = randomUUID().replace(/-/g, '').slice(0, 12)
+    this.noticeActions.set(nonce, { chatId, sessionId, kind, expiresAt: Date.now() + NOTICE_ACTIONS_TTL_MS })
+    return nonce
+  }
+
+  private turnNoticeKeyboard(
+    sessionId: string,
+    kind: 'error' | 'completed' | 'max-tokens',
+    chatId: number,
+  ): InlineKeyboardMarkup | undefined {
+    const rows: Array<Array<{ text: string; callback_data: string }>> = []
+    // H4: actionable buttons are only issued to the chat actually bound to the
+    // session. Broadcast observers (/notify every) get the read-only
+    // "last answer" button and nothing that could act on a session they do
+    // not own. Buttons carry an opaque nonce, never the raw sessionId.
+    const owns = this.ownsSession(chatId, sessionId)
+    if (kind === 'error' && owns && this.lastPromptBySession.has(sessionId)) {
+      rows.push([{ text: MSG.RETRY_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'retry')}` }])
+    }
+    if (kind === 'max-tokens' && owns) {
+      rows.push([{ text: MSG.CONTINUE_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'continue')}` }])
     }
     rows.push([{ text: MSG.NTF_LAST_BUTTON, callback_data: LAST_CB }])
-    if (kind === 'completed') {
-      rows.push([{ text: MSG.NTF_HIST_BUTTON, callback_data: `${NTF_HIST_CB}${sessionId}` }])
+    if (kind === 'completed' && owns) {
+      rows.push([{ text: MSG.NTF_HIST_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'hist')}` }])
     }
     return { inline_keyboard: rows }
   }

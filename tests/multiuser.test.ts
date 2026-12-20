@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TelegramBridge } from '../src/bridge.ts'
 import type { TelegramClientLike, TelegramUpdate } from '../src/client.ts'
 import { MSG } from '../src/commands.ts'
@@ -167,4 +168,125 @@ test('M10: allowAllUsers still refuses an anonymous update and records nothing',
   const state = bridge as unknown as { knownChats: Set<number>; people: Map<number, unknown> }
   assert.equal(state.knownChats.size, 0, 'an anonymous update must not write knownChats')
   assert.equal(state.people.size, 0, 'an anonymous update must not write people')
+})
+
+// ── H4: 多用户通知隔离 ──
+//
+// 默认 notifyScope=bound：A 的会话完成只通知绑定 A 的聊天；另一用户即使
+// /notify every 收到只读通知，键盘也只有 LAST_CB，绝不携带可操作按钮或
+// 裸 sessionId。场景夹具独立于上面的 bridgeFor/fakeClient（需要 session/event
+// 监听器与 replyMarkup 捕获），不改既有用例。
+
+type H4Sent = {
+  chatId: number
+  text: string
+  replyMarkup?: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
+}
+
+function h4Setup(): {
+  bridge: TelegramBridge
+  sent: H4Sent[]
+  bindings: Map<string, { chatId: number; sessionId: string; label: string }>
+  emit: (sessionId: string, event: unknown) => Promise<void>
+} {
+  const sent: H4Sent[] = []
+  const agent = {
+    id: SessionId('sess-a'),
+    session: { header: { cwd: '/proj/a' }, meta: { cwd: '/proj/a' }, events: [] },
+    followup() {},
+  }
+  let listener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: {
+      list: () => [agent],
+      roots: () => [agent],
+      get: (id: ReturnType<typeof SessionId>) => (String(id) === 'sess-a' ? agent : undefined),
+    },
+    on(event: string, handler: (...args: any[]) => unknown) {
+      if (event === 'session/event') listener = handler as typeof listener
+      return () => {}
+    },
+  } as unknown as Context
+  const client = {
+    getMe: async () => ({ id: 42, username: 'test_bot', first_name: 'Test bot' }),
+    getUpdates: async () => [],
+    sendMessage: async (chatId: number, text: string, _parseMode?: string, replyMarkup?: H4Sent['replyMarkup']) => {
+      sent.push({ chatId, text, ...(replyMarkup === undefined ? {} : { replyMarkup }) })
+      return { message_id: 1, date: 0, chat: { id: chatId, type: 'private' }, text }
+    },
+    sendChatAction: async () => true,
+    answerCallbackQuery: async () => true,
+    setMyCommands: async () => true,
+    setMyDescription: async () => true,
+    setMyShortDescription: async () => true,
+    getFile: async (fileId: string) => ({ file_id: fileId, file_unique_id: fileId }),
+    downloadFile: async () => new Uint8Array(),
+  } as unknown as TelegramClientLike
+  const bridge = new TelegramBridge(ctx, {
+    token: '123:abc',
+    allowedUserIds: [10, 12],
+    allowAllUsers: false,
+    users: [{ id: 10 }, { id: 12 }],
+    client,
+    sleep: async () => {},
+    completionNoticeDelayMs: 0,
+  })
+  // Same isolation as bridge.test.ts: no disk reads/writes, polling started.
+  const persistence = bridge as unknown as { loadBindings: () => void; saveBindings: () => void }
+  persistence.loadBindings = () => {}
+  persistence.saveBindings = () => {}
+  bridge.start()
+  const internals = bridge as unknown as { bindings: Map<string, { chatId: number; sessionId: string; label: string }> }
+  return {
+    bridge,
+    sent,
+    bindings: internals.bindings,
+    emit: async (sessionId: string, event: unknown): Promise<void> => {
+      listener?.({ id: SessionId(sessionId) }, event)
+      await new Promise<void>((resolve) => setTimeout(resolve, 30))
+    },
+  }
+}
+
+const h4Buttons = (message: H4Sent): string[] =>
+  (message.replyMarkup?.inline_keyboard ?? []).flat().map((button) => button.callback_data)
+
+test('H4: with the default bound scope another user session stays private', async () => {
+  const s = h4Setup()
+  try {
+    // Person 10 binds session A; person 12 stays unbound.
+    s.bindings.set('10', { chatId: 10, sessionId: 'sess-a', label: '会话A' })
+    await s.bridge.processUpdate(messageUpdate(12, 12, '/help'))
+    await s.emit('sess-a', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    assert.ok(
+      s.sent.some((m) => m.chatId === 10 && m.text.includes('会话已完成')),
+      'the bound chat is notified about its own session',
+    )
+    assert.ok(
+      !s.sent.some((m) => m.chatId === 12 && m.text.includes('会话已完成')),
+      'the default bound scope keeps another user session private',
+    )
+  } finally {
+    await s.bridge.stop()
+  }
+})
+
+test('H4: /notify every gives another user a read-only notice without action buttons', async () => {
+  const s = h4Setup()
+  try {
+    s.bindings.set('10', { chatId: 10, sessionId: 'sess-a', label: '会话A' })
+    await s.bridge.processUpdate(messageUpdate(12, 12, '/notify every'))
+    await s.emit('sess-a', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    const observer = s.sent.find((m) => m.chatId === 12 && m.text.includes('会话已完成'))
+    assert.ok(observer, 'the every-session observer receives the notice')
+    assert.deepEqual(h4Buttons(observer!), ['last'], 'the observer keyboard carries only the read-only button')
+    assert.ok(!JSON.stringify(observer!.replyMarkup).includes('sess-a'), 'no session id leaks to the observer')
+    const bound = s.sent.find((m) => m.chatId === 10 && m.text.includes('会话已完成'))
+    assert.ok(bound, 'the bound chat is notified too')
+    assert.ok(h4Buttons(bound!).some((d) => d.startsWith('nt:act:')), 'the bound chat gets opaque action buttons')
+    assert.ok(!h4Buttons(bound!).join(',').includes('sess-a'), 'the buttons never embed the raw session id')
+  } finally {
+    await s.bridge.stop()
+  }
 })
