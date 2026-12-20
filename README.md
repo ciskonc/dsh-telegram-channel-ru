@@ -311,7 +311,7 @@ systemctl restart dsh
 | `/history tools on\|off` | 是否在历史中显示工具调用（默认 `on`，按聊天记忆） |
 | `/retry` | 重试最后发送的请求（出错后） |
 | `/find <文本>` | 按名称或文件夹查找会话，点按钮绑定 |
-| `/notify on\|errors\|off` | 接收哪些事件（全部 / 仅错误 / 不接收）；`off` 只静默通知类消息，问答与审批不受影响 |
+| `/notify on\|errors\|off` | 接收哪些事件（全部 / 仅错误 / 不接收）；`off` 只静默通知类消息；问答对 off 聊天不送达（审批不受 off 影响） |
 | `/notify every\|bound` | 关注哪些会话（全部 / 仅已绑定的）；**默认 `bound`**，`every` 需显式开启 |
 | `/projects` | 项目与会话列表（同 `/sessions`） |
 | `/unbind` | 解绑手机（电脑上的会话继续运行） |
