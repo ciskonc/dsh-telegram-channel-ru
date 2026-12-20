@@ -54,6 +54,7 @@ import {
 } from './bindings-store.js'
 import { DeliveryLayer, redactToken, spoilerBlock as spoilerBlockHtml } from './render.js'
 import { PollLoopRunner } from './polling.js'
+import { ActivityCardBoard } from './activity-card.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -370,56 +371,8 @@ function isNoQuestionAnswererError(err: unknown): boolean {
   return /NO_PROVIDER|no user-questions answerer/i.test(message)
 }
 
-/**
- * One live card per chat: the single message that the agent's work updates
- * in place, instead of a dozen separate messages.
- *
- * `stream` holds the assistant text as it arrives (`assistant/chunk` carries
- * deltas at runtime even though the typed event union does not list it), so
- * the card can grow like a typewriter. `blocks` holds the collapsible pieces
- * (reasoning, tool calls) that are folded away by default.
- */
-interface ActivityCard {
-/** Telegram message id of the card; undefined until the first send. */
-messageId?: number
-/** Status line — always visible. */
-status: string
-/** Assistant text accumulated so far (plain text while streaming). */
-stream: string
-/** Collapsible HTML blocks, newest last. */
-blocks: string[]
-/** Metrics footer (full card style only). */
-metrics?: string
-/** When the card was last written to Telegram. */
-lastEditAt: number
-/** Pending flush timer (Telegram allows ~1 edit per second per message). */
-timer?: ReturnType<typeof setTimeout>
-/** Set once the turn finished; the next turn starts a fresh card. */
-settled: boolean
-/** Tool call id → index in `blocks`, so a result can update its call line. */
-toolBlocks: Map<string, { index: number; args: string }>
-/** The body last written to Telegram; an unchanged body is not rewritten. */
-lastBody: string
-/** When the current turn started, for the elapsed-time line. */
-startedAt: number
-/** Tool calls seen in this turn. */
-toolCount: number
-/** Reasoning blocks seen in this turn. */
-reasoningCount: number
-}
-
-/** Minimum gap between two writes to the same Telegram message. */
-const ACTIVITY_EDIT_INTERVAL_MS = 900
-
-/** Blocks kept on a card before the oldest ones are dropped. */
-const ACTIVITY_MAX_BLOCKS = 12
-
-/** Elapsed time, compact: `13s`, `2m14s`, `1h05m`. */
-function formatElapsed(seconds: number): string {
-if (seconds < 60) return `${seconds}s`
-if (seconds < 3600) return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
-return `${Math.floor(seconds / 3600)}h${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}m`
-}
+// ActivityCard 接口 / ACTIVITY_EDIT_INTERVAL_MS / ACTIVITY_MAX_BLOCKS /
+// formatElapsed 已迁至 activity-card.ts（Track R 阶段 2：活动卡编排）。
 
 export class TelegramBridge {
   private readonly ctx: Context
@@ -491,8 +444,8 @@ export class TelegramBridge {
    * floods the chat; the announcement waits until the session stays idle.
    */
   private readonly completionNotices = new Map<string, Set<ReturnType<typeof setTimeout>>>()
-  /** The live card per chat: one message the agent's work updates in place. */
-  private readonly activityCards = new Map<number, ActivityCard>()
+  /** 活动卡编排（Track R 阶段 2）：activityCards Map 所有权与三模式发送编排已迁至 ActivityCardBoard。 */
+  private readonly activity: ActivityCardBoard
   /** Sampled `assistant/chunk` shapes, for diagnosing the host's stream format. */
   private readonly chunkShapes = new Set<string>()
   /** How progress and the final answer reach the chat. */
@@ -586,6 +539,15 @@ export class TelegramBridge {
       maxMessageLength: this.maxMessageLength,
       redact: (value) => this.redact(value),
       logger: this.ctx.logger,
+    })
+    // 活动卡收敛（Track R 阶段 2）：activityCards Map 与 pushMode 三模式发送编排
+    // （去抖/消息顺序/去重）迁入 ActivityCardBoard；client / pushMode / logger /
+    // redact 显式注入，行为不变。
+    this.activity = new ActivityCardBoard({
+      client: this.client,
+      pushMode: this.pushMode,
+      warn: (message) => { this.ctx.logger.warn(message) },
+      redact: (value) => this.redact(value),
     })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
@@ -2564,7 +2526,7 @@ export class TelegramBridge {
       this.busySessions.add(id)
       for (const b of targets) {
         // `stream` mode has no card; it sends per-process messages instead.
-        if (this.pushMode !== 'stream') this.startActivity(b.chatId, '⏳ 思考中…')
+        if (this.pushMode !== 'stream') this.activity.startActivity(b.chatId, '⏳ 思考中…')
         this.startTypingHeartbeat(b.chatId)
       }
       return
@@ -2586,10 +2548,10 @@ export class TelegramBridge {
         // Card modes finish here: drop the silent progress card and send the
         // accumulated answer as one notifying message (Markdown rendered).
         if (this.pushMode !== 'stream') {
-          const card = this.activityCards.get(chatId)
+          const card = this.activity.get(chatId)
           if (card !== undefined) {
             const finalText = card.stream
-            await this.disposeCard(chatId)
+            await this.activity.disposeCard(chatId)
             if (finalText.trim().length > 0) await this.deliver(chatId, finalText)
           }
         }
@@ -2641,11 +2603,11 @@ export class TelegramBridge {
           await this.sendHtml(b.chatId, this.spoilerBlock(`🛠 ${String(name)}`, detail))
         } else if (this.pushMode === 'edit') {
           // One line first; the result fills in the summary when it arrives.
-          await this.addActivityBlock(b.chatId, this.spoilerBlock(`🛠 ${String(name)}`, detail), callId, detail)
-          this.activityFor(b.chatId).toolCount += 1
+          await this.activity.addActivityBlock(b.chatId, this.spoilerBlock(`🛠 ${String(name)}`, detail), callId, detail)
+          this.activity.activityFor(b.chatId).toolCount += 1
         } else {
           // result mode: the card stays a single silent status line.
-          const card = this.activityCards.get(b.chatId)
+          const card = this.activity.get(b.chatId)
           if (card !== undefined) card.toolCount += 1
         }
       }
@@ -2667,10 +2629,10 @@ export class TelegramBridge {
           if (this.pushMode === 'stream') {
             await this.sendHtml(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
           } else if (this.pushMode === 'edit') {
-            await this.addActivityBlock(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
-            this.activityFor(b.chatId).reasoningCount += 1
+            await this.activity.addActivityBlock(b.chatId, this.spoilerBlock(MSG.REASONING_TITLE, reasoning))
+            this.activity.activityFor(b.chatId).reasoningCount += 1
           } else {
-            const card = this.activityCards.get(b.chatId)
+            const card = this.activity.get(b.chatId)
             if (card !== undefined) card.reasoningCount += 1
           }
         }
@@ -2684,10 +2646,10 @@ export class TelegramBridge {
       // Card modes: the text rides on the silent card (typewriter in `edit`) and
       // is delivered as a notifying message once the turn ends (see turn/end).
       for (const b of targets) {
-        const card = this.activityCards.get(b.chatId)
+        const card = this.activity.get(b.chatId)
         if (card === undefined) continue
         card.stream = text
-        if (this.pushMode === 'edit') this.scheduleActivity(b.chatId)
+        if (this.pushMode === 'edit') this.activity.scheduleActivity(b.chatId)
       }
       return
     }
@@ -2718,7 +2680,7 @@ export class TelegramBridge {
         }
         if (this.thinkingSessions.get(id) !== true) {
           boundedSet(this.thinkingSessions, id, true, CACHE_LIMIT)
-          for (const b of targets) this.setActivityStatus(b.chatId, '⏳ 思考中…')
+          for (const b of targets) this.activity.setActivityStatus(b.chatId, '⏳ 思考中…')
         }
         return
       }
@@ -2726,10 +2688,10 @@ export class TelegramBridge {
       // `result` keeps the card silent until the final answer, `stream` has none.
       if (delta.length > 0 && this.pushMode === 'edit') {
         for (const b of targets) {
-          const card = this.activityCards.get(b.chatId)
+          const card = this.activity.get(b.chatId)
           if (card === undefined) continue
           card.stream += delta
-          this.scheduleActivity(b.chatId)
+          this.activity.scheduleActivity(b.chatId)
         }
       }
       return
@@ -2743,10 +2705,10 @@ export class TelegramBridge {
       if (SUBAGENT_TOOLS.has(name)) return
       if (data?.error) {
         const outcome = `错误：${String(data.error.name ?? 'Error')}${data.error.code ? `/${String(data.error.code)}` : ''}`
-        for (const b of targets) this.updateActivityTool(b.chatId, callKey, `${name} —— 错误`, outcome)
+        for (const b of targets) this.activity.updateActivityTool(b.chatId, callKey, `${name} —— 错误`, outcome)
       } else {
         // One line is enough: the folded detail keeps the arguments.
-        for (const b of targets) this.updateActivityTool(b.chatId, callKey, `${name} → 完成`, '完成')
+        for (const b of targets) this.activity.updateActivityTool(b.chatId, callKey, `${name} → 完成`, '完成')
       }
       return
     }
@@ -2762,7 +2724,7 @@ export class TelegramBridge {
       const current = todos.find((t) => t?.status === 'in_progress') ?? todos.find((t) => t?.status === 'pending')
       const cur = current ? String(current.content ?? '').slice(0, 50) : ''
       for (const b of targets)
-        this.setActivityStatus(b.chatId, `⏳ 进度 ${done}/${todos.length}${cur ? `：${cur}` : ''}`)
+        this.activity.setActivityStatus(b.chatId, `⏳ 进度 ${done}/${todos.length}${cur ? `：${cur}` : ''}`)
       return
     }
   }
@@ -3822,195 +3784,10 @@ export class TelegramBridge {
   // ── вывод: HTML, спойлеры, архив, история ──
 
   /** Send pre-built HTML; if Telegram rejects the markup, fall back to plain. */
-  // ── The live card: one message per turn, updated in place ──
-
-  /** The card of a chat, created on demand. */
-  private activityFor(chatId: number): ActivityCard {
-    const existing = this.activityCards.get(chatId)
-    if (existing !== undefined) return existing
-    const card: ActivityCard = {
-      status: '⏳ 工作中…',
-      stream: '',
-      blocks: [],
-      lastEditAt: 0,
-      settled: false,
-      toolBlocks: new Map(),
-      lastBody: '',
-      startedAt: Date.now(),
-      toolCount: 0,
-      reasoningCount: 0,
-    }
-    this.activityCards.set(chatId, card)
-    return card
-  }
-
-  /**
-   * Start a fresh card for a new turn. The previous card stays in the chat as
-   * history — one card per turn keeps the thread readable and stops the body
-   * from growing past Telegram's 4096-character limit.
-   */
-  private startActivity(chatId: number, status: string): ActivityCard {
-    const previous = this.activityCards.get(chatId)
-    if (previous !== undefined) {
-      // Flush whatever the previous turn had, then let it be history.
-      void this.flushActivity(chatId)
-      this.activityCards.delete(chatId)
-    }
-    const card = this.activityFor(chatId)
-    card.status = status
-    this.scheduleActivity(chatId)
-    return card
-  }
-
-  /** Render the card body: `result` keeps a bare status line, `edit` shows everything. */
-  private renderActivityBody(card: ActivityCard): string {
-    if (this.pushMode === 'result') return card.status
-    const parts: string[] = [`<b>${escapeHtml(card.status)}</b>`]
-    if (card.stream.length > 0) parts.push(escapeHtml(card.stream))
-    for (const block of card.blocks) parts.push(block)
-    if (card.metrics !== undefined) parts.push(`<i>${escapeHtml(card.metrics)}</i>`)
-    return parts.join('\n\n')
-  }
-
-  /**
-   * Write the card to Telegram, throttled to roughly one edit per second —
-   * that is the practical limit for editing a single message. The newest state
-   * wins: a burst of events coalesces into one write.
-   */
-  private scheduleActivity(chatId: number): void {
-    const card = this.activityCards.get(chatId)
-    if (card === undefined) return
-    const wait = ACTIVITY_EDIT_INTERVAL_MS - (Date.now() - card.lastEditAt)
-    if (wait <= 0) {
-      void this.flushActivity(chatId)
-      return
-    }
-    if (card.timer !== undefined) return
-    card.timer = setTimeout(() => {
-      card.timer = undefined
-      void this.flushActivity(chatId)
-    }, wait)
-    if (typeof (card.timer as { unref?: () => void }).unref === 'function') {
-      (card.timer as { unref: () => void }).unref()
-    }
-  }
-
-  /**
-   * Send or edit the card. A failed edit (the message was deleted, or Telegram
-   * rejected it) falls back to a fresh card so the work is never lost.
-   */
-  private async flushActivity(chatId: number, retried = false): Promise<void> {
-    const card = this.activityCards.get(chatId)
-    if (card === undefined) return
-    if (card.timer !== undefined) {
-      clearTimeout(card.timer)
-      card.timer = undefined
-    }
-    const body = this.renderActivityBody(card)
-    if (body.length === 0 || body === card.lastBody) return
-    const parseMode = 'HTML'
-    try {
-      if (card.messageId === undefined) {
-        // The progress card is silent on purpose: it must not ping the phone.
-        // The final answer is delivered as a notifying message at turn/end.
-        const sent = await this.client.sendMessage(chatId, body, parseMode, undefined, true)
-        const id = sent?.message_id
-        if (typeof id !== 'number') return
-        card.messageId = id
-      } else {
-        const edited = await this.client.editMessageText?.(chatId, card.messageId, body, parseMode)
-        if (edited === false) {
-          // The message is gone (deleted, or too old to edit): start over.
-          card.messageId = undefined
-          if (!retried) {
-            await this.flushActivity(chatId, true)
-            return
-          }
-        }
-      }
-      card.lastBody = body
-      card.lastEditAt = Date.now()
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: activity card update failed: ${this.redact(err)}`)
-    }
-  }
-
-  /** Replace the status line of the card. */
-  private setActivityStatus(chatId: number, status: string): void {
-    const card = this.activityCards.get(chatId)
-    if (card === undefined) return
-    // Only `edit` rewrites the card mid-turn; `result` keeps its first status.
-    if (this.pushMode !== 'edit') return
-    if (card.status === status) return
-    card.status = status
-    this.scheduleActivity(chatId)
-  }
-
-  /**
-   * Append a collapsible block (reasoning, tool call) to the card. The oldest
-   * blocks are dropped when the card would grow too long.
-   */
-  private async addActivityBlock(
-    chatId: number,
-    html: string,
-    callId?: string,
-    args?: string,
-  ): Promise<void> {
-    // A tool call may arrive without a turn/start (a resumed session, a host
-    // quirk): create the card on demand rather than dropping the event.
-    const isNew = this.activityCards.get(chatId) === undefined
-    const card = this.activityFor(chatId)
-    card.blocks.push(html)
-    while (card.blocks.length > ACTIVITY_MAX_BLOCKS) {
-      const dropped = card.blocks.shift()
-      if (dropped === undefined) break
-      for (const [key, entry] of card.toolBlocks) {
-        if (entry.index === 0) card.toolBlocks.delete(key)
-        else card.toolBlocks.set(key, { index: entry.index - 1, args: entry.args })
-      }
-    }
-    if (callId !== undefined) {
-      card.toolBlocks.set(callId, { index: card.blocks.length - 1, args: args ?? '' })
-    }
-    // The first block creates the message: that send is awaited, so the caller
-    // knows the card exists. Later edits are throttled and fire-and-forget.
-    if (isNew) await this.flushActivity(chatId)
-    else this.scheduleActivity(chatId)
-  }
-
-  /**
-   * Update the summary line of a tool call once its result arrives: one line
-   * that says what happened, with the arguments kept in the folded detail.
-   */
-  private updateActivityTool(chatId: number, callId: string, summary: string, outcome: string): void {
-    const card = this.activityCards.get(chatId)
-    if (card === undefined) return
-    const entry = card.toolBlocks.get(callId)
-    if (entry === undefined) return
-    const detail = [entry.args, outcome].filter((part) => part.length > 0).join('\n\n')
-    card.blocks[entry.index] = this.spoilerBlock(`🛠 ${summary}`, detail)
-    this.scheduleActivity(chatId)
-  }
-
-  /** Drop a chat's card (the chat is gone, or the plugin is stopping). */
-  private clearActivity(chatId: number): void {
-    const card = this.activityCards.get(chatId)
-    if (card?.timer !== undefined) clearTimeout(card.timer)
-    this.activityCards.delete(chatId)
-  }
-
-  /** End-of-turn cleanup: forget the card and delete its silent Telegram message. */
-  private async disposeCard(chatId: number): Promise<void> {
-    const card = this.activityCards.get(chatId)
-    this.clearActivity(chatId)
-    if (card?.messageId !== undefined && this.client.deleteMessage !== undefined) {
-      try {
-        await this.client.deleteMessage(chatId, card.messageId)
-      } catch {
-        // The message may already be gone (deleted by the user); nothing to do.
-      }
-    }
-  }
+  // 活动卡编排（activityFor/startActivity/renderActivityBody/scheduleActivity/
+  // flushActivity/setActivityStatus/addActivityBlock/updateActivityTool/
+  // clearActivity/disposeCard 与 activityCards Map）已迁至 activity-card.ts
+  // （Track R 阶段 2）；bridge 经 this.activity（ActivityCardBoard）调用，行为不变。
 
   private async sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
     // 实现已迁至 render.ts（DeliveryLayer.sendHtml）。
@@ -4037,7 +3814,7 @@ export class TelegramBridge {
       if (!this.showReasoning(b.chatId)) continue
       const html = this.spoilerBlock(MSG.REASONING_TITLE, buffered.trim())
       if (this.pushMode === 'stream') await this.sendHtml(b.chatId, html)
-      else if (this.pushMode === 'edit') await this.addActivityBlock(b.chatId, html)
+      else if (this.pushMode === 'edit') await this.activity.addActivityBlock(b.chatId, html)
       // result mode does not surface reasoning during the turn.
     }
   }
