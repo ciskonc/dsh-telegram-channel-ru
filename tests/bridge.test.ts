@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import { TelegramBridge } from '../src/bridge.ts'
+import { TelegramBridge, checkWorkspaceDir, validateWorkspacePathSyntax } from '../src/bridge.ts'
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from '../src/client.ts'
 import { LAST_CB, MSG } from '../src/commands.ts'
 
@@ -610,6 +610,7 @@ function renderHarness(
   sent: SentMessage[],
   rich: string[],
   followups: UserMessage[],
+  maxMessageLength?: number,
 ): {
   bridge: TelegramBridge
   emitAssistant: (text: string) => Promise<void>
@@ -641,6 +642,7 @@ function renderHarness(
     sleep: async () => {},
     // Rendering-mode assertions need the reply delivered per message (`stream`).
     pushMode: 'stream',
+    ...(maxMessageLength === undefined ? {} : { maxMessageLength }),
   })
   bridge.start()
   const emitAssistant = async (text: string): Promise<void> => {
@@ -2972,6 +2974,197 @@ test('H4: default scope is bound — only the bound chat is notified', async () 
   } finally {
     await s.bridge.stop()
   }
+})
+
+// ── M7：bridge deliverHtml 长消息分块送达（先渲染后切分，防 HTML 膨胀超限丢消息）──
+
+test('M7: 长回复被 renderHtmlChunks 切成多个 ≤maxMessageLength 的 HTML 块，全部送达不丢', async () => {
+  const sent: SentMessage[] = []
+  const rich: string[] = []
+  const followups: UserMessage[] = []
+  const id = 'live-m7-long'
+  const maxMessageLength = 64
+  const { bridge, emitAssistant } = renderHarness(id, sent, rich, followups, maxMessageLength)
+  try {
+    bindDirectly(bridge, 10, id)
+    sent.length = 0
+    // 30 行、含加粗与转义字符：渲染后远超 64，必须分块且每块受限
+    const longText = Array.from({ length: 30 }, (_, i) => `第${i}行内容 **加粗** <标签${i}> &`).join('\n')
+    await emitAssistant(longText)
+    await new Promise((r) => setTimeout(r, 100))
+    const htmlMessages = sent.filter((m) => m.parseMode === 'HTML')
+    assert.ok(htmlMessages.length >= 2, `长回复应被切成多块，实际 ${htmlMessages.length} 块`)
+    for (const m of htmlMessages) {
+      assert.ok(m.text.length <= maxMessageLength, `块长度 ${m.text.length} 超过上限 ${maxMessageLength}`)
+    }
+    const joined = htmlMessages.map((m) => m.text).join('')
+    assert.ok(joined.includes('第0行内容'), '首行内容不丢')
+    assert.ok(joined.includes('第29行内容'), '尾行内容不丢')
+  } finally {
+    await bridge.stop()
+  }
+})
+
+// ── M3：/newproject 路径校验（validateWorkspacePathSyntax + checkWorkspaceDir）──
+
+/** 带 workspaceRegistry mock 的 bridge 夹具：记录 create 调用，供路径校验断言。 */
+function newProjectHarness() {
+  const sent: SentMessage[] = []
+  const createCalls: Array<{ path: string; title?: string }> = []
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: { list: () => [], roots: () => [], get: () => undefined },
+    get(name: string) {
+      if (name === 'workspaceRegistry') {
+        return {
+          create: async (path: string, title?: string) => {
+            createCalls.push({ path, title })
+            return { id: 'ws-new', path, title }
+          },
+        }
+      }
+      return undefined
+    },
+    on() { return () => {} },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+  })
+  return { bridge, sent, createCalls }
+}
+
+test('M3: validateWorkspacePathSyntax 拒绝非绝对路径 / .. 段 / 根路径 / 控制字符 / 超长', () => {
+  // 非绝对路径（含盘符无分隔符）
+  assert.equal(validateWorkspacePathSyntax('relative/path').ok, false)
+  assert.equal(validateWorkspacePathSyntax('./x').ok, false)
+  assert.equal(validateWorkspacePathSyntax('C:relative').ok, false)
+  assert.equal(validateWorkspacePathSyntax('').ok, false)
+  assert.equal(validateWorkspacePathSyntax('   ').ok, false)
+  // .. 段：POSIX、Windows、混合分隔符都拒（同时按 / 与 \ 分段）
+  assert.equal(validateWorkspacePathSyntax('/a/../b').ok, false)
+  assert.equal(validateWorkspacePathSyntax('C:\\a\\..\\b').ok, false)
+  assert.equal(validateWorkspacePathSyntax('C:/a\\../b').ok, false)
+  assert.equal(validateWorkspacePathSyntax('/a/..').ok, false)
+  // 根路径
+  assert.equal(validateWorkspacePathSyntax('/').ok, false)
+  assert.equal(validateWorkspacePathSyntax('C:\\').ok, false)
+  assert.equal(validateWorkspacePathSyntax('C:/').ok, false)
+  assert.equal(validateWorkspacePathSyntax('\\\\server\\share').ok, false)
+  // NUL / 控制字符
+  assert.equal(validateWorkspacePathSyntax('/a\u0000b').ok, false)
+  assert.equal(validateWorkspacePathSyntax('/a\nb').ok, false)
+  assert.equal(validateWorkspacePathSyntax('/a\u007fb').ok, false)
+  // 超长（normalize 后 > 4096）
+  assert.equal(validateWorkspacePathSyntax('/' + 'a'.repeat(5000)).ok, false)
+  // 合法：POSIX / Windows 盘符 / 正斜杠盘符 / UNC 子路径
+  assert.equal(validateWorkspacePathSyntax('/home/user/projects').ok, true)
+  assert.equal(validateWorkspacePathSyntax('C:\\Users\\test').ok, true)
+  assert.equal(validateWorkspacePathSyntax('C:/Users/test').ok, true)
+  assert.equal(validateWorkspacePathSyntax('\\\\server\\share\\project').ok, true)
+  // 含 .. 但不是独立段（合法文件名）不应误拒
+  assert.equal(validateWorkspacePathSyntax('/a/a..b/c').ok, true)
+})
+
+test('M3: validateWorkspacePathSyntax 的 detail 说明拒绝原因（绝对路径 / ..）', () => {
+  const rel = validateWorkspacePathSyntax('relative/path')
+  assert.equal(rel.ok, false)
+  if (!rel.ok) assert.ok(rel.detail.includes('绝对路径'), `detail 应说明需绝对路径：${rel.detail}`)
+  const dotdot = validateWorkspacePathSyntax('C:\\a\\..\\b')
+  assert.equal(dotdot.ok, false)
+  if (!dotdot.ok) assert.ok(dotdot.detail.includes('..'), `detail 应说明 .. 非法：${dotdot.detail}`)
+})
+
+test('M3: checkWorkspaceDir 校验目录存在性（mkdtemp 成功，缺失/文件拒绝）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tg-m3-check-'))
+  try {
+    assert.equal(checkWorkspaceDir(dir).ok, true)
+    assert.equal(checkWorkspaceDir(join(dir, 'nonexistent')).ok, false)
+    const file = join(dir, 'afile.txt')
+    writeFileSync(file, 'x')
+    assert.equal(checkWorkspaceDir(file).ok, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('M3: /newproject 拒绝非法路径且不调用 create；合法 mkdtemp 目录成功', async () => {
+  const { bridge, sent, createCalls } = newProjectHarness()
+  // 相对路径 → 拒绝（detail 含「绝对路径」），create 未调用
+  await bridge.processUpdate(messageUpdate(10, 1, '/newproject relative/path', 1))
+  assert.equal(createCalls.length, 0)
+  assert.ok(sent.at(-1)!.text.includes('路径无效'), `应回 NEWPROJECT_INVALID：${sent.at(-1)!.text}`)
+  assert.ok(sent.at(-1)!.text.includes('绝对路径'))
+  // .. 段 → 拒绝
+  await bridge.processUpdate(messageUpdate(10, 1, '/newproject /a/../b', 2))
+  assert.equal(createCalls.length, 0)
+  assert.ok(sent.at(-1)!.text.includes('路径无效'))
+  // 根路径 → 拒绝
+  await bridge.processUpdate(messageUpdate(10, 1, '/newproject /', 3))
+  assert.equal(createCalls.length, 0)
+  assert.ok(sent.at(-1)!.text.includes('路径无效'))
+  // NUL → 拒绝
+  await bridge.processUpdate(messageUpdate(10, 1, '/newproject /a\u0000b', 4))
+  assert.equal(createCalls.length, 0)
+  assert.ok(sent.at(-1)!.text.includes('路径无效'))
+  // 合法 mkdtemp 目录 → create 被调用，回 NEWPROJECT_CREATED
+  const dir = mkdtempSync(join(tmpdir(), 'tg-m3-ok-'))
+  try {
+    await bridge.processUpdate(messageUpdate(10, 1, `/newproject ${dir}`, 5))
+    assert.equal(createCalls.length, 1)
+    assert.equal(createCalls[0]!.path, dir)
+    assert.ok(sent.at(-1)!.text.includes('项目已添加'), `应回 NEWPROJECT_CREATED：${sent.at(-1)!.text}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('M3: 按钮路径（➕ 新建项目）同样校验，/cancel 行为保持', async () => {
+  const sent: SentMessage[] = []
+  const createCalls: Array<{ path: string; title?: string }> = []
+  const agent = makeAgent('live-m3-btn', [], { cwd: '/proj/m3', title: 'M3工作区' })
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: {
+      list: () => [agent],
+      roots: () => [agent],
+      get: (id: ReturnType<typeof SessionId>) => (String(id) === 'live-m3-btn' ? agent : undefined),
+    },
+    get(name: string) {
+      if (name === 'workspaceRegistry') {
+        return {
+          create: async (path: string, title?: string) => {
+            createCalls.push({ path, title })
+            return { id: 'ws-new', path, title }
+          },
+        }
+      }
+      return undefined
+    },
+    on() { return () => {} },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+  })
+  await bridge.processUpdate(messageUpdate(10, 1, '/sessions', 1))
+  // 点击「➕ 新建项目」按钮（callback_data = 'nw'）进入等待路径状态
+  await clickButton(bridge, sent, 10, 1, (b) => b.callback_data === 'nw')
+  assert.ok(sent.at(-1)!.text.includes('请发送项目文件夹路径'))
+  // 发相对路径 → 拒绝，create 未调用
+  await bridge.processUpdate(messageUpdate(10, 1, 'relative/path', 2))
+  assert.equal(createCalls.length, 0)
+  assert.ok(sent.at(-1)!.text.includes('路径无效'))
+  // 重新进入等待状态，/cancel 保持原行为
+  await clickButton(bridge, sent, 10, 1, (b) => b.callback_data === 'nw')
+  await bridge.processUpdate(messageUpdate(10, 1, '/cancel', 3))
+  assert.ok(sent.at(-1)!.text.includes('已取消'), `/cancel 应回 NEWPROJECT_CANCELLED：${sent.at(-1)!.text}`)
 })
 
 test('H4: /notify every notifies unbound chats but their keyboard has no action buttons', async () => {

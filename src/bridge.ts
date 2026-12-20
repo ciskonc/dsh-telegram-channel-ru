@@ -1,8 +1,8 @@
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
@@ -36,7 +36,7 @@ import {
   type TelegramUpdate,
 } from './client.js'
 import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, BIND_CB_PREFIX, parseCommand } from './commands.js'
-import { escapeHtml, markdownToHtml, splitMessage } from './format.js'
+import { escapeHtml, markdownToHtml, renderHtmlChunks } from './format.js'
 import { splitRichMarkdown } from './rich-format.js'
 import { formatLastTurn, loadLastTurn } from './history.js'
 import { describeAgent, displayLabel, isSubagentSession, workspaceName } from './label.js'
@@ -2936,19 +2936,16 @@ export class TelegramBridge {
   }
 
   private async deliverHtml(chatId: number, markdown: string): Promise<void> {
-    const chunks = splitMessage(markdown, this.maxMessageLength)
+    // M7：先渲染后切分。renderHtmlChunks 保证每块 UTF-16 长度 ≤ maxMessageLength，
+    // 避免「先切 markdown 再渲染」时 HTML 转义膨胀超限、被 Telegram 拒收而整条丢失。
+    const chunks = renderHtmlChunks(markdown, this.maxMessageLength)
     for (const chunk of chunks) {
-      let html: string
       try {
-        html = markdownToHtml(chunk)
-      } catch {
-        html = chunk // Pathological markdown input: degrade to plain text instead of dropping.
-      }
-      try {
-        await this.withRetry(() => this.client.sendMessage(chatId, html, 'HTML'))
+        await this.withRetry(() => this.client.sendMessage(chatId, chunk, 'HTML'))
       } catch {
         try {
-          await this.withRetry(() => this.client.sendMessage(chatId, chunk))
+          // HTML 发送失败：去标签降级为纯文本兜底（与 sendHtml 的 fallback 一致），不丢内容。
+          await this.withRetry(() => this.client.sendMessage(chatId, chunk.replace(/<[^>]+>/g, '')))
         } catch (err) {
           this.ctx.logger.error(this.redact(err))
         }
@@ -3790,6 +3787,18 @@ export class TelegramBridge {
     const titlePart = sep >= 0 ? text.slice(sep + 3).trim() : ''
     if (!pathPart) {
       await this.client.sendMessage(chatId, MSG.NEWPROJECT_USAGE)
+      return
+    }
+    // M3：先做路径语法与目录存在性预检（/newproject 参数与 pendingProject 文本输入
+    // 都经此函数，故两处共用同一校验）；宿主 workspaceRegistry 仍是最终把关。
+    const syntax = validateWorkspacePathSyntax(pathPart)
+    if (!syntax.ok) {
+      await this.client.sendMessage(chatId, MSG.NEWPROJECT_INVALID(syntax.detail))
+      return
+    }
+    const dir = checkWorkspaceDir(pathPart)
+    if (!dir.ok) {
+      await this.client.sendMessage(chatId, MSG.NEWPROJECT_INVALID(dir.detail))
       return
     }
     const registry = hostService<{
@@ -4813,5 +4822,77 @@ export class TelegramBridge {
   private redact(value: unknown): string {
     const message = value instanceof Error ? value.message : String(value)
     return message.split(this.token).join('***')
+  }
+}
+
+// ── M3：/newproject 路径校验纯函数 ──
+
+/** 路径校验结果：ok=true 通过；ok=false 时 detail 为拒绝原因。 */
+export type WorkspacePathCheck = { ok: true } | { ok: false; detail: string }
+
+/** normalize 后路径长度上限（UTF-16 字符）。 */
+const MAX_WORKSPACE_PATH_LENGTH = 4096
+
+/** NUL 与控制字符（\u0000-\u001f 及 \u007f）。 */
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/
+
+/** 独立 `..` 段：同时按 `/` 与 `\` 分段判定（前后须为分隔符或字符串边界）。 */
+const DOTDOT_SEGMENT_RE = /(^|[/\\])\.\.([/\\]|$)/
+
+/** Windows 盘符绝对路径（`C:\` 或 `C:/`）。 */
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/
+
+/**
+ * M3：/newproject 路径的语法预检（最终把关仍由宿主 workspaceRegistry 负责，符号链接、
+ * 尾部空格/点、Windows 保留设备名等不在此判定）。拒绝：空、NUL/控制字符、非绝对路径、
+ * `..` 段、根路径、normalize 后超长。绝对路径判定：POSIX `^/`、Windows 盘符
+ * `^[A-Za-z]:[\\/]`、UNC `^\\\\`；normalize 按路径形态选 win32/posix 实现。
+ */
+export function validateWorkspacePathSyntax(raw: string): WorkspacePathCheck {
+  const text = raw.trim()
+  if (text.length === 0) return { ok: false, detail: '路径不能为空' }
+  if (CONTROL_CHARS_RE.test(text)) {
+    return { ok: false, detail: '路径不能包含 NUL 或控制字符' }
+  }
+  const isUnc = text.startsWith('\\\\')
+  const isWindowsDrive = WINDOWS_DRIVE_RE.test(text)
+  const isPosix = text.startsWith('/')
+  if (!isUnc && !isWindowsDrive && !isPosix) {
+    return { ok: false, detail: '路径必须是绝对路径（以 /、盘符如 C:\\ 或 \\\\ 开头）' }
+  }
+  if (DOTDOT_SEGMENT_RE.test(text)) {
+    return { ok: false, detail: '路径不能包含 .. 目录段' }
+  }
+  const useWin32 = isUnc || isWindowsDrive
+  const normalized = useWin32 ? win32.normalize(text) : posix.normalize(text)
+  if (isWindowsDrive) {
+    if (/^[A-Za-z]:\\$/.test(normalized)) {
+      return { ok: false, detail: '路径不能是盘符根目录（如 C:\\）' }
+    }
+  } else if (isUnc) {
+    const parts = normalized.split('\\').filter((p) => p.length > 0)
+    if (parts.length <= 2) {
+      return { ok: false, detail: '路径不能是 UNC 共享根（\\\\server\\share）' }
+    }
+  } else if (normalized.replace(/\/+$/, '') === '') {
+    return { ok: false, detail: '路径不能是根目录 /' }
+  }
+  if (normalized.length > MAX_WORKSPACE_PATH_LENGTH) {
+    return { ok: false, detail: `路径过长（normalize 后上限 ${MAX_WORKSPACE_PATH_LENGTH} 字符）` }
+  }
+  return { ok: true }
+}
+
+/**
+ * M3：目录存在性预检（statSync + isDirectory，try/catch 兜底）。只拦截明显不存在
+ * 或不是目录的路径；最终把关仍由宿主 workspaceRegistry.create 负责。
+ */
+export function checkWorkspaceDir(p: string): WorkspacePathCheck {
+  try {
+    const stats = statSync(p)
+    if (!stats.isDirectory()) return { ok: false, detail: `路径存在但不是目录：${p}` }
+    return { ok: true }
+  } catch {
+    return { ok: false, detail: `目录不存在或无法访问：${p}` }
   }
 }

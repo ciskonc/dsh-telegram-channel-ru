@@ -57,3 +57,14 @@ test('parse /history keeps the whole tail (seq or a tools subcommand)', () => {
   // `/log` is the same command under another name.
   assert.equal(parseCommand('/log tools on').type, 'history')
 })
+
+test('M3: NEWPROJECT_INVALID 附拒绝原因与用法；示例为中性路径（无私人路径）', () => {
+  const msg = MSG.NEWPROJECT_INVALID('路径必须是绝对路径')
+  assert.ok(msg.includes('路径必须是绝对路径'), '应包含拒绝原因')
+  assert.ok(msg.includes('/newproject'), '应附用法')
+  // 消 L1 私人路径：示例改为中性 /path/to/projects/my-game
+  assert.ok(MSG.NEWPROJECT_USAGE.includes('/path/to/projects/my-game'), 'USAGE 示例应为中性路径')
+  assert.ok(!MSG.NEWPROJECT_USAGE.includes('/home/'), 'USAGE 不应含私人路径')
+  assert.ok(MSG.NEWPROJECT_PROMPT.includes('/path/to/projects/my-game'), 'PROMPT 示例应为中性路径')
+  assert.ok(!MSG.NEWPROJECT_PROMPT.includes('/home/'), 'PROMPT 不应含私人路径')
+})

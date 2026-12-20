@@ -1,3 +1,7 @@
+/** /newproject 用法文案（示例用中性路径，不含任何私人路径）。 */
+const NEWPROJECT_USAGE_TEXT =
+  '用法：/newproject <文件夹路径> [ | 名称]\n示例：/newproject /path/to/projects/my-game | My Game'
+
 export const MSG = {
   DENIED: '无访问权限。',
   WELCOME: [
@@ -88,8 +92,8 @@ export const MSG = {
     const human = mode === 'all' ? '所有事件' : mode === 'errors' ? '仅错误' : '已关闭'
     return `完成，通知已设为：${human}。`
   },
-  NEWPROJECT_USAGE: '用法：/newproject <文件夹路径> [ | 名称]\n示例：/newproject /home/alexey/projects/my-game | My Game',
-  NEWPROJECT_PROMPT: '请发送项目文件夹路径。可附带名称：/home/alexey/projects/my-game | My Game',
+  NEWPROJECT_USAGE: NEWPROJECT_USAGE_TEXT,
+  NEWPROJECT_PROMPT: '请发送项目文件夹路径。可附带名称：/path/to/projects/my-game | My Game',
   NEWPROJECT_CREATED(title: string, path: string): string {
     return `项目已添加：${title}\n${path}\n查看其会话：/sessions`
   },
@@ -97,6 +101,10 @@ export const MSG = {
     const tip = '添加项目失败。'
     if (!detail) return tip
     return `${tip}\n详情：${detail}`
+  },
+  /** M3：路径预检失败（detail 为拒绝原因），并附用法。 */
+  NEWPROJECT_INVALID(detail: string): string {
+    return `无法添加项目：路径无效（${detail}）。\n${NEWPROJECT_USAGE_TEXT}`
   },
   NEWPROJECT_CANCELLED: '添加项目已取消。',
   NO_PROJECTS: '注册表中还没有任何工作区。请创建第一个：/newproject <文件夹路径>',

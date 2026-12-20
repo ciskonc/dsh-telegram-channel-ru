@@ -34,10 +34,12 @@ export declare const MSG: {
     readonly NOTIFY_USAGE: "用法：/notify on — 所有事件，/notify errors — 仅错误，/notify off — 关闭";
     readonly NOTIFY_STATE: (mode: "all" | "errors" | "off") => string;
     readonly NOTIFY_SET: (mode: "all" | "errors" | "off") => string;
-    readonly NEWPROJECT_USAGE: "用法：/newproject <文件夹路径> [ | 名称]\n示例：/newproject /home/alexey/projects/my-game | My Game";
-    readonly NEWPROJECT_PROMPT: "请发送项目文件夹路径。可附带名称：/home/alexey/projects/my-game | My Game";
+    readonly NEWPROJECT_USAGE: "用法：/newproject <文件夹路径> [ | 名称]\n示例：/newproject /path/to/projects/my-game | My Game";
+    readonly NEWPROJECT_PROMPT: "请发送项目文件夹路径。可附带名称：/path/to/projects/my-game | My Game";
     readonly NEWPROJECT_CREATED: (title: string, path: string) => string;
     readonly NEWPROJECT_FAILED: (detail?: string) => string;
+    /** M3：路径预检失败（detail 为拒绝原因），并附用法。 */
+    readonly NEWPROJECT_INVALID: (detail: string) => string;
     readonly NEWPROJECT_CANCELLED: "添加项目已取消。";
     readonly NO_PROJECTS: "注册表中还没有任何工作区。请创建第一个：/newproject <文件夹路径>";
     readonly NO_SESSIONS_IN_WS_EMPTY: (title: string) => string;
