@@ -12,16 +12,11 @@ import { DEFAULT_PUSH_MODE, type PushMode } from './config.js'
 import { resolveApiProxy } from './apiproxy.js'
 import {
   catalogFromLiveAgents,
-  isArchived,
   resolveSessionTitle,
-  sessionLogInfo,
-  shortWhen as shortWhenLocal,
   loadCatalog,
   truncateButton,
-  visibleSessionsForWorkspace,
   type CatalogSnapshot,
   type SessionRow,
-  type WorkspaceRow,
 } from './catalog.js'
 import {
   HOST_CALL_TIMEOUT_MS,
@@ -55,6 +50,24 @@ import { DeliveryLayer, redactToken, spoilerBlock as spoilerBlockHtml } from './
 import { PollLoopRunner } from './polling.js'
 import { ActivityCardBoard } from './activity-card.js'
 import { MediaHandler, isImageDocument } from './media.js'
+import {
+  PickersBoard,
+  newPickerToken,
+  parseTokenCallback,
+  parseIndexPayload,
+  WS_CB,
+  SID_CB,
+  BACK_WS_CB,
+  MODEL_CB,
+  EFFORT_CB,
+  BACK_MODEL_CB,
+  ARC_CB,
+  NEW_SID_CB,
+  NEW_WS_CB,
+  UNARC_CB,
+  ARCLIST_CB,
+  BACK_SESS_CB,
+} from './pickers.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -78,12 +91,7 @@ import { escapeHtml, markdownToHtml } from './format.js'
 import { splitRichMarkdown } from './rich-format.js'
 import { formatLastTurn, loadLastTurn } from './history.js'
 import { describeAgent, displayLabel, isSubagentSession, workspaceName } from './label.js'
-import {
-  formatModel,
-  loadSessionModels,
-  selectSessionModel,
-  type ModelOption,
-} from './models.js'
+import { loadSessionModels } from './models.js'
 import {
   formatStatusText,
   type StatusInfo,
@@ -131,17 +139,8 @@ export interface BotIdentity {
 
 // Binding 已迁至 bindings-store.ts（bridge 改为 import 使用）。
 
-interface PickerState {
-  /** M6：快照 token（8 位 hex）。setPicker 每次写入新生成；回调 token 不符即过期。 */
-  token: string
-  workspaces: WorkspaceRow[]
-  /** индекс области, чьи сессии сейчас показаны (для кнопок создания/архива) */
-  workspaceIndex?: number
-  sessions: SessionRow[]
-  catalog?: CatalogSnapshot
-  models?: ModelOption[]
-  pendingModel?: ModelOption
-}
+// PickerState 接口已迁至 pickers.ts（Track R 阶段 2）；bridge 经 PickersBoard.get
+// 读取快照（类型由 PickersBoard 推断，无需显式导入）。
 
 interface SessionLike {
   id: ReturnType<typeof SessionId>
@@ -229,68 +228,15 @@ function translateCompactResult(result: { kind: string; text?: string } | undefi
 
 // HOST_CALL_TIMEOUT_MS 已迁至 host-api.ts（Track R 阶段 2：宿主调用超时，media/history-page 共用）。
 
-const WS_CB = 'ws:'
-const SID_CB = 'sid:'
-const BACK_WS_CB = 'wb'
-const MODEL_CB = 'mdl:'
-/** Use eff: (not me:) — short prefix, no collision with other callbacks. */
-const EFFORT_CB = 'eff:'
-const BACK_MODEL_CB = 'mb'
-/** Архивировать сессию из пикера: arc:<индекс в списке>. */
-const ARC_CB = 'arc:'
-/** Создать сессию в области: ns:<индекс области>. */
-const NEW_SID_CB = 'ns:'
-/** «Новый проект»: плагин ждёт путь следующим сообщением. */
-const NEW_WS_CB = 'nw'
-/** Вернуть сессию из архива: unarc:<индекс в списке архива>. */
-const UNARC_CB = 'unarc:'
+// picker 回调前缀与 M6 token 工具（WS_CB/SID_CB/BACK_WS_CB/MODEL_CB/EFFORT_CB/
+// BACK_MODEL_CB/ARC_CB/NEW_SID_CB/NEW_WS_CB/UNARC_CB/ARCLIST_CB/BACK_SESS_CB/
+// MAX_BUTTONS/newPickerToken/parseTokenCallback/parseIndexPayload/TokenCallback）
+// 已迁至 pickers.ts（Track R 阶段 2）；bridge 的 handleCallback 经 import 使用。
+
 /** Пролистать историю назад: hist:<beforeSeq>. */
 const HIST_CB = 'hist:'
 /** Переключить вызовы инструментов в истории: ht:on | ht:off. */
 const HIST_TOOLS_CB = 'ht:'
-/** Показать архивные сессии области: arcl:<индекс области>. */
-const ARCLIST_CB = 'arcl:'
-/** Вернуться к списку сессий области: bs */
-const BACK_SESS_CB = 'bs'
-const MAX_BUTTONS = 40
-
-/**
- * M6：picker/history 回调的 8 位 hex token。所有有状态按钮携带
- * `<prefix><token>:<payload>`；token 与 bridge 内存中的 picker/historyCursors
- * 快照比对——快照一旦推进（新 picker、新历史页），旧按钮全部按过期处理，
- * 杜绝「列表内容变了但索引没变」的误操作。token 随机不透明，不落日志。
- */
-function newPickerToken(): string {
-  return randomUUID().replace(/-/g, '').slice(0, 8)
-}
-
-/** M6：三段式回调（token + payload）的解析结果。 */
-interface TokenCallback {
-  token: string
-  payload: string
-}
-
-/**
- * M6：解析 `<prefix><token>:<payload>`。token 必须是 8 位小写 hex；旧版无
- * token 格式（eff:0 / sid:0 / me:0 / bind:x …）返回 undefined，调用方一律按
- * 「列表已过期」应答，不执行任何副作用。
- */
-function parseTokenCallback(data: string, prefix: string): TokenCallback | undefined {
-  if (!data.startsWith(prefix)) return undefined
-  const rest = data.slice(prefix.length)
-  const sep = rest.indexOf(':')
-  if (sep <= 0) return undefined
-  const token = rest.slice(0, sep)
-  if (!/^[0-9a-f]{8}$/.test(token)) return undefined
-  return { token, payload: rest.slice(sep + 1) }
-}
-
-/** M6：payload 必须是合法的非负整数字面量（列表索引 / 历史序号）。 */
-function parseIndexPayload(payload: string): number | undefined {
-  if (!/^\d+$/.test(payload)) return undefined
-  const n = Number(payload)
-  return Number.isSafeInteger(n) ? n : undefined
-}
 
 /**
  * Tools whose only job is to run / steer / list subagents. Their calls are the
@@ -379,9 +325,8 @@ export class TelegramBridge {
   private readonly historyToolPrefs = new Map<string, boolean>()
 
   private readonly bindings = new Map<string, Binding>()
-  private readonly pickers = new Map<string, PickerState>()
-  /** Session names fetched from host projections, keyed by id and updatedAt. */
-  private readonly titleCache = new Map<string, { at: number; title: string }>()
+  /** 选择器（Track R 阶段 2）：pickers/pendingModels/titleCache 所有权与选择器发送已迁至 PickersBoard。 */
+  private readonly pickers: PickersBoard
   /** chatId → ждём путь нового проекта следующим сообщением. */
   private readonly pendingProject = new Set<number>()
   /** chatId → какие события присылать: всё, только ошибки или ничего. */
@@ -451,8 +396,7 @@ export class TelegramBridge {
     /** Лог-курсор сессии из snapshot-кадра: `page()` без него отдаёт пустую страницу. */
     cursor?: number
   }>()
-  /** chatId → model awaiting reasoning-effort pick (kept outside picker so list refreshes won't drop it). */
-  private readonly pendingModels = new Map<string, ModelOption>()
+  // pendingModels 已迁至 PickersBoard（Track R 阶段 2）。
   private polling = false
   /** M1: flipped by stop(); entries guarded by this stop side effects and disk writes. */
   private stopped = false
@@ -549,6 +493,21 @@ export class TelegramBridge {
       enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
       redact: (value) => this.redact(value),
       logError: (message) => { this.ctx.logger.error(message) },
+    })
+    // 选择器收敛（Track R 阶段 2）：pickers/pendingModels/titleCache 所有权、M6
+    // token 生命周期与六类选择器的按钮构建/发送迁入 PickersBoard；client / ctx /
+    // resolveCatalog / bindingFor / ensureLiveAgent / projectLabel 显式注入，
+    // 回调的分发与带宿主副作用的动作（绑定/归档/恢复/建会话）仍留在 bridge。
+    this.pickers = new PickersBoard({
+      client: this.client,
+      ctx: this.ctx,
+      resolveCatalog: () => this.resolveCatalog(),
+      projectLabel: (sessionId, cwd) => this.projectLabel(sessionId, cwd),
+      bindingFor: (chatId) => this.bindings.get(String(chatId)),
+      onBindingStale: (chatId) => { this.bindings.delete(String(chatId)) },
+      ensureLiveAgent: (sessionId) => this.ensureLiveAgent(sessionId),
+      warn: (message) => { this.ctx.logger.warn(message) },
+      redact: (value) => this.redact(value),
     })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
@@ -722,7 +681,6 @@ export class TelegramBridge {
     this.reasoningPrefs.clear()
     this.historyToolPrefs.clear()
     this.pickers.clear()
-    this.pendingModels.clear()
     this.stopAllHeartbeats()
     this.busySessions.clear()
     this.delivery.clearNotices()
@@ -988,13 +946,13 @@ export class TelegramBridge {
         await this.client.sendMessage(chatId, MSG.HELP)
         return
       case 'sessions':
-        await this.sendWorkspacePicker(chatId)
+        await this.pickers.sendWorkspacePicker(chatId)
         return
       case 'last':
         await this.sendLastTurn(chatId)
         return
       case 'model':
-        await this.sendModelPicker(chatId)
+        await this.pickers.sendModelPicker(chatId)
         return
       case 'status':
         await this.sendStatus(chatId)
@@ -1010,7 +968,7 @@ export class TelegramBridge {
         return
       case 'unbind':
         this.bindings.delete(String(chatId))
-        this.pickers.delete(String(chatId))
+        this.pickers.deletePicker(chatId)
         this.pendingAsks.delete(String(chatId))
         this.saveBindings()
         await this.client.sendMessage(chatId, MSG.UNBOUND)
@@ -1038,10 +996,10 @@ export class TelegramBridge {
         await this.createWorkspaceFromText(chatId, parsed.arg)
         return
       case 'projects':
-        await this.sendWorkspacePicker(chatId)
+        await this.pickers.sendWorkspacePicker(chatId)
         return
       case 'archived':
-        await this.sendArchivedPicker(chatId)
+        await this.pickers.sendArchivedPicker(chatId)
         return
       case 'history':
         await this.handleHistoryCommand(chatId, parsed.arg)
@@ -1050,7 +1008,7 @@ export class TelegramBridge {
         await this.retryLastPrompt(chatId)
         return
       case 'find':
-        await this.handleFindCommand(chatId, parsed.arg)
+        await this.pickers.sendFindResults(chatId, parsed.arg)
         return
       case 'cancel': {
         // /cancel closes the TG-side answer/approval channel; the UI side stays open.
@@ -1125,7 +1083,7 @@ export class TelegramBridge {
     this.rememberChat(chatId)
     this.rememberPerson(cq.from)
     const data = cq.data ?? ''
-    const picker = this.pickers.get(String(chatId))
+    const picker = this.pickers.get(chatId)
 
     if (data.startsWith(ASK_CB)) {
       await this.handleAskCallback(chatId, cq.id, data)
@@ -1205,12 +1163,12 @@ export class TelegramBridge {
     }
     if (data === BACK_WS_CB) {
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendWorkspacePicker(chatId, picker?.catalog)
+      await this.pickers.sendWorkspacePicker(chatId, picker?.catalog)
       return
     }
     if (data === BACK_MODEL_CB) {
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendModelPicker(chatId)
+      await this.pickers.sendModelPicker(chatId)
       return
     }
     if (data.startsWith(WS_CB)) {
@@ -1221,7 +1179,7 @@ export class TelegramBridge {
         return
       }
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendSessionPicker(chatId, index)
+      await this.pickers.sendSessionPicker(chatId, index)
       return
     }
     if (data.startsWith(SID_CB)) {
@@ -1279,7 +1237,7 @@ export class TelegramBridge {
       }
       await this.client.answerCallbackQuery(cq.id, '正在恢复…')
       const restored = await this.unarchiveSessionById(chatId, row.sessionId, row.title)
-      if (restored) await this.sendArchivedPicker(chatId)
+      if (restored) await this.pickers.sendArchivedPicker(chatId)
       return
     }
     if (data.startsWith(ARCLIST_CB)) {
@@ -1290,13 +1248,13 @@ export class TelegramBridge {
         return
       }
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendArchivedInWorkspace(chatId, index)
+      await this.pickers.sendArchivedInWorkspace(chatId, index)
       return
     }
     if (data === BACK_SESS_CB) {
       const index = picker?.workspaceIndex ?? 0
       await this.client.answerCallbackQuery(cq.id)
-      await this.sendSessionPicker(chatId, index)
+      await this.pickers.sendSessionPicker(chatId, index)
       return
     }
     if (data === NEW_WS_CB) {
@@ -1330,7 +1288,7 @@ export class TelegramBridge {
       const archived = await this.archiveSessionById(chatId, row.sessionId, row.title)
       if (archived) {
         const wsIndex = picker?.workspaceIndex
-        await this.sendSessionPicker(chatId, wsIndex ?? 0)
+        await this.pickers.sendSessionPicker(chatId, wsIndex ?? 0)
       }
       return
     }
@@ -1345,18 +1303,18 @@ export class TelegramBridge {
       const efforts = (option.efforts ?? []).filter((e) => e.id)
       if (efforts.length === 1) {
         // Single effort (often only "off") — apply immediately, no second tap.
-        await this.applyModel(chatId, cq.id, { ...option, efforts }, efforts[0]!.id)
+        await this.pickers.applyModel(chatId, cq.id, { ...option, efforts }, efforts[0]!.id)
         return
       }
       if (efforts.length > 1) {
         const pending = { ...option, efforts }
-        boundedSet(this.pendingModels, String(chatId), pending, CACHE_LIMIT)
-        if (picker) picker.pendingModel = pending
+        // M6：pendingModel 写入 PickersBoard（pendingModels Map + 当前 picker 快照）。
+        this.pickers.setPendingModel(chatId, pending)
         await this.client.answerCallbackQuery(cq.id)
-        await this.sendEffortPicker(chatId, pending)
+        await this.pickers.sendEffortPicker(chatId, pending)
         return
       }
-      await this.applyModel(chatId, cq.id, option)
+      await this.pickers.applyModel(chatId, cq.id, option)
       return
     }
     if (data.startsWith(EFFORT_CB)) {
@@ -1369,7 +1327,7 @@ export class TelegramBridge {
         await this.answerStale(chatId, cq.id)
         return
       }
-      await this.applyModel(chatId, cq.id, pending, effort.id)
+      await this.pickers.applyModel(chatId, cq.id, pending, effort.id)
       return
     }
 
@@ -1391,21 +1349,8 @@ export class TelegramBridge {
     await this.client.sendMessage(chatId, MSG.PICKER_STALE)
   }
 
-  /**
-   * M6：所有 picker 快照写入的唯一入口——每次写入生成新 token，旧按钮全部
-   * 按过期处理。返回写入的快照（生成按钮时用它的 token）。
-   */
-  private setPicker(chatId: number, state: Omit<PickerState, 'token'>): PickerState {
-    const next: PickerState = { ...state, token: newPickerToken() }
-    this.pickers.set(String(chatId), next)
-    return next
-  }
-
-  /** M6：保留内容、刷新 token——模型切换成功后旧 mdl:/eff: 按钮全部失效。 */
-  private invalidatePicker(chatId: number): void {
-    const current = this.pickers.get(String(chatId))
-    if (current) this.setPicker(chatId, current)
-  }
+  // setPicker / invalidatePicker（M6 token 语义）已迁至 PickersBoard
+  // （Track R 阶段 2）；bridge 不再直接写 picker 快照。
 
   private async resolveCatalog(): Promise<CatalogSnapshot> {
     try {
@@ -1632,196 +1577,9 @@ export class TelegramBridge {
     return chats
   }
 
-  private async sendWorkspacePicker(chatId: number, existing?: CatalogSnapshot): Promise<void> {
-    const catalog = existing ?? await this.resolveCatalog()
-    // Все области реестра, включая пустые: в пустой можно сразу создать сессию.
-    const workspaces = catalog.workspaces
-    if (workspaces.length === 0) {
-      this.pickers.delete(String(chatId))
-      await this.client.sendMessage(chatId, MSG.NO_PROJECTS)
-      return
-    }
-    const shown = workspaces.slice(0, MAX_BUTTONS)
-    const state = this.setPicker(chatId, { workspaces: shown, sessions: [], catalog })
-    const keyboard: InlineKeyboardMarkup = {
-      inline_keyboard: [
-        ...shown.map((ws, i) => ([{
-          text: truncateButton(`${i + 1}. ${ws.title}`),
-          callback_data: `${WS_CB}${state.token}:${i}`,
-        }])),
-        [{ text: '➕ 新建项目', callback_data: NEW_WS_CB }],
-      ],
-    }
-    const body = [
-      catalog.complete
-        ? `请选择工作区（${workspaces.length} 个，与 Web 一致；归档会话已隐藏）：`
-        : `请选择工作区（${workspaces.length} 个）⚠️ 宿主未返回目录：只能看到已启动的会话`,
-      '',
-      ...shown.map((ws, i) => {
-        const n = visibleSessionsForWorkspace(catalog, ws).length
-        return `${i + 1}. ${ws.title}${n === 0 ? ' — 无会话' : ''}\n   ${ws.path}\n   会话数：${n}`
-      }),
-      workspaces.length > MAX_BUTTONS ? `\n仅显示前 ${MAX_BUTTONS} 个工作区。` : '',
-      '',
-      '点击工作区按钮可打开其会话；空工作区可直接新建会话。「➕ 新建项目」可将文件夹加入注册表。',
-    ].filter(Boolean).join('\n')
-    await this.client.sendMessage(chatId, body, undefined, keyboard)
-  }
-
-  /**
-   * Button caption for one session: `N. <name> <state>`. The name is the Web
-   * session title (the catalog falls back to `workspace · date`), so the phone
-   * list reads like the desktop sidebar instead of bare numbers.
-   * ▶ = the session is live in memory, ▷ = parked (resumed on attach).
-   */
-  private sessionButtonText(row: SessionRow, index: number): string {
-    const raw = (row.title ?? '').trim() || `会话 …${row.sessionId.slice(-12)}`
-    const name = raw.replace(/…+$/, '').trim() || raw
-    return `${index + 1}. ${name} ${row.running ? '▶' : '▷'}`
-  }
-
-  /**
-   * Fill in real session names for the rows the picker is about to show.
-   * `sessions.list` leaves cold sessions without a projection block, so ask the
-   * host per session (cached by updatedAt) — that is what makes a button read
-   * like the Web sidebar instead of "workspace · date".
-   */
-  private async ensureSessionNames(rows: SessionRow[]): Promise<void> {
-    const pending = rows.filter((row) => !row.named)
-    if (pending.length === 0) return
-    await Promise.all(pending.map(async (row) => {
-      const cached = this.titleCache.get(row.sessionId)
-      if (cached && cached.at === row.updatedAt) {
-        row.title = cached.title
-        row.named = true
-        return
-      }
-      const title = await resolveSessionTitle(this.ctx, row.sessionId, row.cwd)
-      if (!title) {
-        // No name anywhere: a *cold* session whose log carries no user message
-        // is empty — hide it instead of showing an id tail. A running session is
-        // never blank: its log may simply not be on disk yet.
-        if (!row.named && !row.running && !sessionLogInfo(row.sessionId, row.cwd).hasUserMessage) row.blank = true
-        return
-      }
-      boundedSet(this.titleCache, row.sessionId, { at: row.updatedAt, title }, CACHE_LIMIT)
-      row.title = title
-      row.named = true
-    }))
-  }
-
-  private async sendSessionPicker(chatId: number, workspaceIndex: number): Promise<void> {
-    const picker = this.pickers.get(String(chatId))
-    const catalog = picker?.catalog ?? await this.resolveCatalog()
-    const workspaces = picker?.workspaces?.length
-      ? picker.workspaces
-      : catalog.workspaces
-    const workspace = workspaces[workspaceIndex]
-    if (!workspace) {
-      await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-      return
-    }
-    const sessions = visibleSessionsForWorkspace(catalog, workspace)
-      .slice()
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-    const shownRaw = sessions.slice(0, MAX_BUTTONS)
-    await this.ensureSessionNames(shownRaw)
-    const shown = shownRaw.filter((row) => !row.blank)
-    const hiddenEmpty = shownRaw.length - shown.length
-    sessions.length = 0
-    sessions.push(...shown)
-    const state = this.setPicker(chatId, { workspaces, workspaceIndex, sessions: shown, catalog })
-    const archivedCount = workspace.sessionIds
-      .filter((sid) => isArchived(catalog.archivedIds, sid))
-      .length
-    const keyboard: InlineKeyboardMarkup = {
-      inline_keyboard: [
-        ...shown.map((row, i) => ([
-          { text: truncateButton(this.sessionButtonText(row, i)), callback_data: `${SID_CB}${state.token}:${i}` },
-          { text: '🗄', callback_data: `${ARC_CB}${state.token}:${i}` },
-        ])),
-        ...(archivedCount > 0
-          ? [[{ text: `🗂 归档（${archivedCount}）`, callback_data: `${ARCLIST_CB}${state.token}:${workspaceIndex}` }]]
-          : []),
-        [{ text: '➕ 在此新建会话', callback_data: `${NEW_SID_CB}${state.token}:${workspaceIndex}` }],
-        [{ text: '← 返回工作区', callback_data: BACK_WS_CB }],
-      ],
-    }
-    if (sessions.length === 0) {
-      const body = [
-        `工作区：${workspace.title}`,
-        workspace.path,
-        '',
-        MSG.NO_SESSIONS_IN_WS_EMPTY(workspace.title),
-        ...(archivedCount > 0 ? ['', `该工作区的归档中：${this.ruCount(archivedCount, '会话', '会话', '会话')}。`] : []),
-      ].join('\n')
-      await this.client.sendMessage(chatId, body, undefined, keyboard)
-      return
-    }
-    const body = [
-      `工作区：${workspace.title}`,
-      workspace.path,
-      '',
-      `请选择会话：${this.ruCount(sessions.length, '会话', '会话', '会话')}${archivedCount > 0 ? `（归档中 ${archivedCount} 个）` : ''}`,
-      ...shown.map((row, i) => {
-        const when = shortWhenLocal(row.updatedAt)
-        const mark = row.running ? '▶ 会话在内存中' : '▷ 绑定时将拉起'
-        return `${i + 1}. ${row.title}${when ? ` — ${when}` : ''}\n   ${mark} · …${row.sessionId.slice(-8)}`
-      }),
-      sessions.length > MAX_BUTTONS ? `仅显示前 ${MAX_BUTTONS} 条。` : '',
-      hiddenEmpty > 0 ? `已隐藏空会话：${hiddenEmpty} 个。` : '',
-      '',
-      '点击按钮可绑定会话；🗄 将其移入归档。',
-    ].filter(Boolean).join('\n')
-    await this.client.sendMessage(chatId, body, undefined, keyboard)
-  }
-
-  /** Archived sessions of one workspace, each with a restore button. */
-  private async sendArchivedInWorkspace(chatId: number, workspaceIndex: number): Promise<void> {
-    const picker = this.pickers.get(String(chatId))
-    const catalog = picker?.catalog ?? await this.resolveCatalog()
-    const workspaces = picker?.workspaces?.length ? picker.workspaces : catalog.workspaces
-    const workspace = workspaces[workspaceIndex]
-    if (!workspace) {
-      await this.client.sendMessage(chatId, MSG.PICKER_STALE)
-      return
-    }
-    const rows: SessionRow[] = []
-    for (const sid of workspace.sessionIds) {
-      if (!isArchived(catalog.archivedIds, sid)) continue
-      const row = catalog.sessionsById.get(sid)
-      if (row) rows.push(row)
-      else rows.push({ sessionId: sid, title: `会话 …${sid.slice(-8)}`, named: false, blank: false, running: false, updatedAt: 0 })
-    }
-    rows.sort((a, b) => b.updatedAt - a.updatedAt)
-    const shownRaw = rows.slice(0, MAX_BUTTONS)
-    await this.ensureSessionNames(shownRaw)
-    const shown = shownRaw.filter((row) => !row.blank)
-    const state = this.setPicker(chatId, { workspaces, workspaceIndex, sessions: shown, catalog })
-    const keyboard: InlineKeyboardMarkup = {
-      inline_keyboard: [
-        ...shown.map((row, i) => ([
-          { text: truncateButton(`↩ ${i + 1}. ${row.title}`), callback_data: `${UNARC_CB}${state.token}:${i}` },
-        ])),
-        [{ text: '← 返回会话', callback_data: BACK_SESS_CB }],
-      ],
-    }
-    const body = rows.length === 0
-      ? [`工作区：${workspace.title}`, '', '该工作区的归档为空。'].join('\n')
-      : [
-        `工作区归档：${workspace.title}`,
-        workspace.path,
-        '',
-        `${this.ruCount(rows.length, '会话', '会话', '会话')} 在归档中${rows.length > MAX_BUTTONS ? `（显示前 ${MAX_BUTTONS} 条）` : ''}：`,
-        ...shown.map((row, i) => {
-          const when = shortWhenLocal(row.updatedAt)
-          return `${i + 1}. ${row.title}${when ? ` — ${when}` : ''}`
-        }),
-        '',
-        '点击按钮可从归档中恢复会话。',
-      ].join('\n')
-    await this.client.sendMessage(chatId, body, undefined, keyboard)
-  }
+  // 选择器发送（sendWorkspacePicker/sessionButtonText/ensureSessionNames/
+  // sendSessionPicker/sendArchivedInWorkspace）已迁至 PickersBoard
+  // （Track R 阶段 2）；bridge 经 this.pickers 调用，回调动作（bindSession 等）保留。
 
   private async bindSession(chatId: number, callbackId: string, row: SessionRow): Promise<void> {
     const agent = await this.ensureLiveAgent(row.sessionId)
@@ -1862,113 +1620,8 @@ export class TelegramBridge {
     }
   }
 
-  private async sendModelPicker(chatId: number): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    const agent = await this.ensureLiveAgent(binding.sessionId)
-    if (!agent) {
-      this.bindings.delete(String(chatId))
-      await this.client.sendMessage(chatId, MSG.GONE)
-      return
-    }
-    try {
-      const snap = await loadSessionModels(this.ctx, binding.sessionId)
-      if (!snap.routable) {
-        await this.client.sendMessage(chatId, MSG.MODEL_UNROUTABLE(formatModel(snap.current)))
-        return
-      }
-      if (snap.options.length === 0) {
-        await this.client.sendMessage(chatId, MSG.MODEL_EMPTY(formatModel(snap.current)))
-        return
-      }
-      const shown = snap.options.slice(0, MAX_BUTTONS)
-      const prev = this.pickers.get(String(chatId))
-      const state = this.setPicker(chatId, {
-        workspaces: prev?.workspaces ?? [],
-        sessions: prev?.sessions ?? [],
-        catalog: prev?.catalog,
-        models: shown,
-      })
-      const keyboard: InlineKeyboardMarkup = {
-        inline_keyboard: shown.map((opt, i) => ([{
-          text: truncateButton(
-            `${opt.label}${opt.provider === snap.current.provider && opt.model === snap.current.model ? ' ✓' : ''}`,
-          ),
-          callback_data: `${MODEL_CB}${state.token}:${i}`,
-        }])),
-      }
-      const body = [
-        `当前模型：${formatModel(snap.current)}`,
-        `会话：${binding.label}`,
-        '',
-        '请选择模型（从下一轮开始生效）：',
-      ].join('\n')
-      await this.client.sendMessage(chatId, body, undefined, keyboard)
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: /model failed: ${this.redact(err)}`)
-      const detail = err instanceof Error ? err.message : String(err)
-      await this.client.sendMessage(chatId, MSG.MODEL_UNAVAILABLE(detail))
-    }
-  }
-
-  private async sendEffortPicker(chatId: number, option: ModelOption): Promise<void> {
-    const efforts = option.efforts ?? []
-    // M6：effort 按钮沿用当前 picker 的 token——mdl: 点击后 picker 仍是同一快照。
-    const token = this.pickers.get(String(chatId))?.token ?? newPickerToken()
-    const keyboard: InlineKeyboardMarkup = {
-      inline_keyboard: [
-        ...efforts.map((e, i) => ([{
-          text: truncateButton(e.name || e.id),
-          callback_data: `${EFFORT_CB}${token}:${i}`,
-        }])),
-        [{ text: '← 返回模型列表', callback_data: BACK_MODEL_CB }],
-      ],
-    }
-    await this.client.sendMessage(
-      chatId,
-      `已选择：${option.label}\n现在请选择推理深度：`,
-      undefined,
-      keyboard,
-    )
-  }
-
-  private async applyModel(
-    chatId: number,
-    callbackId: string,
-    option: ModelOption,
-    reasoningEffort?: string,
-  ): Promise<void> {
-    const binding = this.bindings.get(String(chatId))
-    if (!binding) {
-      await this.client.answerCallbackQuery(callbackId, '未绑定')
-      await this.client.sendMessage(chatId, MSG.NEED_BIND)
-      return
-    }
-    // Ensure session is live before selectModel (same as followup path).
-    await this.ensureLiveAgent(binding.sessionId)
-    try {
-      const selected = await selectSessionModel(this.ctx, binding.sessionId, {
-        provider: option.provider,
-        model: option.model,
-        reasoningEffort,
-      })
-      this.pendingModels.delete(String(chatId))
-      const picker = this.pickers.get(String(chatId))
-      if (picker) picker.pendingModel = undefined
-      // M6：切换成功后 picker 快照作废——旧 mdl:/eff: token 全部失效。
-      this.invalidatePicker(chatId)
-      await this.client.answerCallbackQuery(callbackId, '已切换')
-      await this.client.sendMessage(chatId, MSG.MODEL_SET(formatModel(selected)))
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: selectModel failed: ${this.redact(err)}`)
-      const detail = err instanceof Error ? err.message : String(err)
-      await this.client.answerCallbackQuery(callbackId, '切换失败')
-      await this.client.sendMessage(chatId, MSG.MODEL_FAILED(detail))
-    }
-  }
+  // 模型/推理深度选择器（sendModelPicker/sendEffortPicker/applyModel）已迁至
+  // PickersBoard（Track R 阶段 2）；bridge 的 handleCallback 经 this.pickers 调用。
 
   private liveAgents(): Agent[] {
     const agents = this.ctx.agents
@@ -3266,39 +2919,8 @@ export class TelegramBridge {
     }
   }
 
-  /** /find <text>: search session titles and folders, then bind with a button. */
-  private async handleFindCommand(chatId: number, query?: string): Promise<void> {
-    const q = (query ?? '').trim()
-    if (q.length === 0) {
-      await this.client.sendMessage(chatId, MSG.FIND_USAGE)
-      return
-    }
-    const catalog = await this.resolveCatalog()
-    const needle = q.toLowerCase()
-    const rows = [...catalog.sessionsById.values()]
-      .filter((row) => !isArchived(catalog.archivedIds, row.sessionId) && !row.blank)
-      .filter((row) => (row.title ?? '').toLowerCase().includes(needle)
-        || (row.cwd ?? '').toLowerCase().includes(needle))
-      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-      .slice(0, MAX_BUTTONS)
-    if (rows.length === 0) {
-      await this.client.sendMessage(chatId, MSG.FIND_NONE(q))
-      return
-    }
-    const state = this.setPicker(chatId, { workspaces: [], sessions: rows, catalog })
-    const keyboard: InlineKeyboardMarkup = {
-      inline_keyboard: rows.map((row, i) => ([{
-        text: truncateButton(this.sessionButtonText(row, i)),
-        callback_data: `${SID_CB}${state.token}:${i}`,
-      }])),
-    }
-    const body = [
-      MSG.FIND_HEADER(q, rows.length),
-      '',
-      ...rows.map((row, i) => `${i + 1}. ${row.title ?? row.sessionId}\n   ${row.cwd ?? ''}`),
-    ].join('\n')
-    await this.client.sendMessage(chatId, body, undefined, keyboard)
-  }
+  // /find 选择器（handleFindCommand）已迁至 PickersBoard.sendFindResults
+  // （Track R 阶段 2）；processUpdate 的 'find' 分支经 this.pickers 调用。
 
   /** /new: create a session in the bound session's workspace and attach to it. */
   private async newSessionHere(chatId: number): Promise<void> {
@@ -3375,7 +2997,7 @@ export class TelegramBridge {
     const stale = this.pendingAsks.get(String(chatId))
     if (stale && stale.sessionId !== String(newId)) this.pendingAsks.delete(String(chatId))
     const label = target.workspaceId !== undefined
-      ? (this.pickers.get(String(chatId))?.workspaces.find((w) => w.id === target.workspaceId)?.title ?? '新会话')
+      ? (this.pickers.get(chatId)?.workspaces.find((w) => w.id === target.workspaceId)?.title ?? '新会话')
       : (target.cwd ?? '新会话')
     this.bindings.set(String(chatId), { chatId, sessionId: String(newId), label })
     this.saveBindings()
@@ -3421,7 +3043,7 @@ export class TelegramBridge {
     }
     try {
       const created = await registry.create.call(registry, pathPart, titlePart || undefined)
-      this.pickers.delete(String(chatId))
+      this.pickers.deletePicker(chatId)
       await this.client.sendMessage(
         chatId,
         MSG.NEWPROJECT_CREATED(created?.title ?? titlePart ?? pathPart, created?.path ?? pathPart),
@@ -3543,17 +3165,7 @@ export class TelegramBridge {
     return `⚠️ 会话失败：${head}${tail ? `\n${tail}` : ''}`
   }
 
-  /** «1 сессия / 2 сессии / 5 сессий» */
-  private ruCount(n: number, one: string, few: string, many: string): string {
-    const mod10 = n % 10
-    const mod100 = n % 100
-    const word = mod10 === 1 && mod100 !== 11
-      ? one
-      : mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)
-        ? few
-        : many
-    return `${n} ${word}`
-  }
+  // ruCount（俄语复数文案辅助）已迁至 pickers.ts（Track R 阶段 2）。
 
   // ── вывод: HTML, спойлеры, архив, история ──
 
@@ -3626,47 +3238,8 @@ export class TelegramBridge {
     }
   }
 
-  /** List archived sessions with one-tap restore. */
-  private async sendArchivedPicker(chatId: number): Promise<void> {
-    const catalog = await this.resolveCatalog()
-    const rows: SessionRow[] = []
-    for (const rawId of catalog.archivedIds) {
-      const row = catalog.sessionsById.get(rawId)
-      if (row) rows.push(row)
-      else rows.push({
-        sessionId: rawId,
-        title: `会话 …${String(rawId).slice(-8)}`,
-        named: false,
-        blank: false,
-        running: false,
-        updatedAt: 0,
-      })
-    }
-    rows.sort((a, b) => b.updatedAt - a.updatedAt)
-    if (rows.length === 0) {
-      await this.client.sendMessage(chatId, '归档为空。')
-      return
-    }
-    const shown = rows.slice(0, MAX_BUTTONS)
-    const state = this.setPicker(chatId, { workspaces: [], sessions: shown, catalog })
-    const keyboard: InlineKeyboardMarkup = {
-      inline_keyboard: shown.map((row, i) => ([{
-        text: truncateButton(`↩ ${i + 1}. ${row.title}`),
-        callback_data: `${UNARC_CB}${state.token}:${i}`,
-      }])),
-    }
-    const body = [
-      `归档：${this.ruCount(rows.length, '会话', '会话', '会话')}${rows.length > MAX_BUTTONS ? `（显示前 ${MAX_BUTTONS} 条）` : ''}。`,
-      '',
-      ...shown.map((row, i) => {
-        const project = this.projectLabel(row.sessionId, row.cwd)
-        return `${i + 1}. ${row.title}${project ? ` · 项目 ${project}` : ''}`
-      }),
-      '',
-      '点击按钮可从归档中恢复会话。',
-    ].join('\n')
-    await this.client.sendMessage(chatId, body, undefined, keyboard)
-  }
+  // 归档选择器（sendArchivedPicker）已迁至 PickersBoard（Track R 阶段 2）；
+  // processUpdate 的 'archived' 分支与 UNARC_CB 恢复后的重绘经 this.pickers 调用。
 
   /** Restore one session from the archive (host registry, DSH 0.2). */
   private async unarchiveSessionById(chatId: number, sessionId: string, label?: string): Promise<boolean> {
