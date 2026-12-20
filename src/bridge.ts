@@ -51,6 +51,7 @@ import {
   type StoreLog,
 } from './bindings-store.js'
 import { DeliveryLayer, redactToken, spoilerBlock as spoilerBlockHtml } from './render.js'
+import { PollLoopRunner } from './polling.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -568,6 +569,8 @@ export class TelegramBridge {
   private offset: number | undefined
   private pollPromise: Promise<void> | undefined
   private pollAbort: AbortController | undefined
+  /** 轮询循环运行器（Track R 阶段 1）：pollLoop/interruptibleDelay/Sleep 已迁至 polling.ts。 */
+  private readonly pollRunner: PollLoopRunner
   private disposeSessionListener: (() => void) | undefined
   private disposeQuestionHook: (() => void) | undefined
 
@@ -625,6 +628,25 @@ export class TelegramBridge {
       maxMessageLength: this.maxMessageLength,
       redact: (value) => this.redact(value),
       logger: this.ctx.logger,
+    })
+    // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
+    // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
+    // currentOffset 交接语义、H2 毒丸与 B2 stopped/超时行为由这些回调原样保留。
+    this.pollRunner = new PollLoopRunner({
+      client: this.client,
+      getOffset: () => this.offset,
+      setOffset: (offset) => { this.offset = offset },
+      shouldRun: () => this.polling,
+      processUpdate: (update) => this.processUpdate(update),
+      onPoison: (err, update) => {
+        this.ctx.logger.error(
+          `dsh-telegram-channel: update ${update.update_id} failed: ${this.redact(err)}`,
+        )
+      },
+      onError: (err) => {
+        this.ctx.logger.error(this.redact(err))
+      },
+      sleep: this.sleep,
     })
   }
 
@@ -2549,64 +2571,10 @@ export class TelegramBridge {
     }
   }
 
-  private async pollLoop(): Promise<void> {
-    const signal = this.pollAbort?.signal
-    let errorCount = 0
-    while (this.polling) {
-      try {
-        const updates = await this.client.getUpdates(this.offset, signal)
-        if (!this.polling) break
-        errorCount = 0
-        if (updates.length === 0) {
-          await this.interruptibleDelay(50, signal)
-          continue
-        }
-        for (const update of updates) {
-          if (!this.polling) break
-          try {
-            await this.processUpdate(update)
-          } catch (err) {
-            // One poisoned update must not block every later message: log it and
-            // keep going. The offset still advances, so Telegram does not redeliver
-            // the same update forever (which used to freeze the whole bot).
-            this.ctx.logger.error(
-              `dsh-telegram-channel: update ${update.update_id} failed: ${this.redact(err)}`,
-            )
-          }
-          this.offset = update.update_id + 1
-        }
-      } catch (err) {
-        if (!this.polling) break
-        errorCount += 1
-        this.ctx.logger.error(this.redact(err))
-        await this.interruptibleSleep(Math.min(1000 * errorCount, 10_000), signal)
-      }
-    }
-  }
-
-  private interruptibleDelay(ms: number, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted || !this.polling) return Promise.resolve()
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, ms)
-      signal?.addEventListener('abort', () => {
-        clearTimeout(timer)
-        resolve()
-      }, { once: true })
-    })
-  }
-
-  private async interruptibleSleep(ms: number, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted || !this.polling) return
-    await Promise.race([
-      this.sleep(ms),
-      new Promise<void>((resolve) => {
-        if (signal?.aborted) {
-          resolve()
-          return
-        }
-        signal?.addEventListener('abort', () => resolve(), { once: true })
-      }),
-    ])
+  private pollLoop(): Promise<void> {
+    // 实现已迁至 polling.ts（PollLoopRunner.run）；offset 经 getOffset/setOffset 回调显式交接，
+    // H2 毒丸与 B2 stopped/超时行为由 bridge 注入的回调原样保留。
+    return this.pollRunner.run(this.pollAbort?.signal)
   }
 
   private async onSessionEvent(session: SessionLike, event: SessionEvent): Promise<void> {
