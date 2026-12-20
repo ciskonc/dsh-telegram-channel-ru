@@ -1,8 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join, posix, win32 } from 'node:path'
+import { statSync } from 'node:fs'
+import { posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
@@ -40,6 +39,21 @@ import {
   type WireContentPart,
   type WorkspaceRegistryHost,
 } from './host-api.js'
+import {
+  isPersonFresh,
+  loadBindingsFile,
+  prunePeople,
+  resolveBindingsPath,
+  saveBindingsFile,
+  type Binding,
+  type BindingsState,
+  type KnownPerson,
+  type StoreLog,
+} from './bindings-store.js'
+// PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
+// 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
+export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
+export type { KnownPerson } from './bindings-store.js'
 import {
   TelegramClient,
   type InlineKeyboardButton,
@@ -95,14 +109,7 @@ export interface TelegramBridgeOptions {
   stopTimeoutMs?: number
 }
 
-/** One person the bot has seen in an update (kept for the Web settings page). */
-export interface KnownPerson {
-  id: number
-  name?: string
-  username?: string
-  /** Unix ms of the last update from this person. */
-  at: number
-}
+// KnownPerson 已迁至 bindings-store.ts（文件顶部 re-export，公共导出路径不变）。
 
 /** Bot identity reported by `getMe`, cached for the Web settings page. */
 export interface BotIdentity {
@@ -111,12 +118,7 @@ export interface BotIdentity {
   name?: string
 }
 
-/** chatId → bound live session id (string form of SessionId) */
-interface Binding {
-  chatId: number
-  sessionId: string
-  label: string
-}
+// Binding 已迁至 bindings-store.ts（bridge 改为 import 使用）。
 
 interface PickerState {
   /** M6：快照 token（8 位 hex）。setPicker 每次写入新生成；回调 token 不符即过期。 */
@@ -363,16 +365,7 @@ function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
   }
 }
 
-/**
- * M5：联系人（people）保留策略。超过 30 天没再出现的联系人视为过期，加载、
- * 写入、响应与序列化都不再保留；总量超过上限时按 at 最旧淘汰。导出供
- * tests/bindings-store.test.ts 直接引用，避免测试硬编码阈值。
- */
-export const PEOPLE_TTL_MS = 30 * 24 * 60 * 60 * 1000
-export const PEOPLE_MAX = 200
-
-/** M5 原子写：同进程内临时文件序号，保证 `${path}.tmp-${pid}-${seq}` 唯一。 */
-let bindingsSaveSeq = 0
+// PEOPLE_TTL_MS / PEOPLE_MAX / bindingsSaveSeq 已迁至 bindings-store.ts（文件顶部 re-export）。
 
 function lastContextKeyboard(): InlineKeyboardMarkup {
   return {
@@ -4489,240 +4482,59 @@ export class TelegramBridge {
     return this.historyToolPrefs.get(String(chatId)) !== false
   }
 
+  /** 持久化状态视图：把 bridge 各字段聚合为 bindings-store 的容器（offset 用回调显式交接）。 */
+  private persistView(): BindingsState {
+    return {
+      bindings: this.bindings,
+      renderPrefs: this.renderPrefs,
+      reasoningPrefs: this.reasoningPrefs,
+      historyToolPrefs: this.historyToolPrefs,
+      notifyPrefs: this.notifyPrefs,
+      notifyScope: this.notifyScope,
+      knownChats: this.knownChats,
+      people: this.people,
+      getOffset: () => this.offset,
+      setOffset: (offset) => { this.offset = offset },
+    }
+  }
+
+  /** 日志 + 脱敏缝隙：bindings-store 通过它输出已脱敏的诊断。 */
+  private storeLog(): StoreLog {
+    return {
+      info: (message) => { this.ctx.logger.info(message) },
+      warn: (message) => { this.ctx.logger.warn(message) },
+      redact: (value) => this.redact(value),
+    }
+  }
+
   private bindingsPath(): string {
-    // DSH_TELEGRAM_BINDINGS_FILE overrides the location (tests must isolate
-    // from the real profile data — parallel test files share this file).
-    const override = process.env.DSH_TELEGRAM_BINDINGS_FILE
-    if (override) return override
-    const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
-    return join(home, 'telegram-channel-bindings.json')
+    return resolveBindingsPath()
   }
 
   /**
-   * M5：持久化绑定与联系人状态——原子写。先写临时文件再 rename 替换，写一半
-   * 失败也不会截断旧文件；旧版先备份为 .bak（备份失败不致命，丢备份好过不保存）；
-   * POSIX 上权限收紧到 0600（Windows 上 chmod 不保证生效，失败仅 warn）。
-   * people 只序列化未过期项，与加载/响应裁剪共用 PEOPLE_TTL_MS。
+   * M5：持久化绑定与联系人状态——原子写、.bak 备份、0600、people 裁剪全部在
+   * bindings-store。bridge 仅保留 stopped 守卫：stop() 之后的 saveBindings() 不落盘。
    */
   private saveBindings(): void {
     if (this.stopped) return
-    const path = this.bindingsPath()
-    const tmpPath = `${path}.tmp-${process.pid}-${(bindingsSaveSeq += 1)}`
-    try {
-      const obj = {
-        bindings: Object.fromEntries(this.bindings),
-        renderPrefs: Object.fromEntries(this.renderPrefs),
-        reasoningPrefs: Object.fromEntries([...this.reasoningPrefs].map(([chatId, on]) => [chatId, on ? 'on' : 'off'])),
-        historyTools: Object.fromEntries([...this.historyToolPrefs].map(([chatId, on]) => [chatId, on ? 'on' : 'off'])),
-        notifyPrefs: Object.fromEntries(this.notifyPrefs),
-        notifyScope: Object.fromEntries(this.notifyScope),
-        knownChats: [...this.knownChats],
-        // Names for the Web settings page (who wrote to the bot) and the last
-        // confirmed update offset, so a restart does not answer old updates twice.
-        // M5：过期联系人不序列化（与加载/响应裁剪同一 TTL）。
-        people: Object.fromEntries(
-          [...this.people]
-            .filter(([, person]) => this.isPersonFresh(person))
-            .map(([id, person]) => [String(id), person]),
-        ),
-        ...(this.offset === undefined ? {} : { offset: this.offset }),
-      }
-      mkdirSync(dirname(path), { recursive: true })
-      // 旧版备份：失败只 warn，不阻断保存（备份丢失好过不保存）。
-      if (existsSync(path)) {
-        try {
-          copyFileSync(path, `${path}.bak`)
-          this.tightenPermissions(`${path}.bak`)
-        } catch (err) {
-          this.ctx.logger.warn(`dsh-telegram-channel: bindings backup failed: ${this.redact(err)}`)
-        }
-      }
-      // 先写临时文件（0600）再原子 rename：中途失败旧文件保持完整。
-      writeFileSync(tmpPath, JSON.stringify(obj, null, 2), { mode: 0o600 })
-      renameSync(tmpPath, path)
-      // M5：权限收紧。POSIX 生效；Windows 上 chmod 不保证权限位，失败仅 warn。
-      this.tightenPermissions(path)
-    } catch (err) {
-      // 失败路径清理临时文件；rename 未发生，旧文件保持完整。
-      try {
-        if (existsSync(tmpPath)) unlinkSync(tmpPath)
-      } catch {
-        // 清理失败只意味着残留一个 tmp 文件，不叠加 warn。
-      }
-      this.ctx.logger.warn(`dsh-telegram-channel: saveBindings failed: ${this.redact(err)}`)
-    }
+    saveBindingsFile(this.bindingsPath(), this.persistView(), this.storeLog())
   }
 
-  /** M5：把文件权限收紧到 0600。Windows 上 chmod 不保证生效，失败仅 warn。 */
-  private tightenPermissions(filePath: string): void {
-    try {
-      chmodSync(filePath, 0o600)
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: bindings permission tightening failed: ${this.redact(err)}`)
-    }
-  }
-
-  /** M5：联系人是否在 TTL 内（at 非有限按过期处理）。 */
+  /** M5：联系人是否在 TTL 内（委托 bindings-store）。 */
   private isPersonFresh(person: KnownPerson): boolean {
-    return Number.isFinite(person.at) && person.at >= Date.now() - PEOPLE_TTL_MS
+    return isPersonFresh(person)
   }
 
-  /** M5：写入后裁剪 people——过期项删除，超上限按 at 最旧淘汰，防止无界增长。 */
+  /** M5：写入后裁剪 people（委托 bindings-store）。 */
   private prunePeople(): void {
-    for (const [id, person] of this.people) {
-      if (!this.isPersonFresh(person)) this.people.delete(id)
-    }
-    if (this.people.size > PEOPLE_MAX) {
-      // at 升序（最旧在前）；V8 的 sort 稳定，at 相同时保持插入序。
-      const ordered = [...this.people.entries()].sort((a, b) => a[1].at - b[1].at)
-      const excess = this.people.size - PEOPLE_MAX
-      for (let i = 0; i < excess; i += 1) this.people.delete(ordered[i][0])
-    }
+    prunePeople(this.persistView())
   }
 
   /**
-   * M5：加载持久化状态。首次运行（ENOENT）静默；其他读取/解析错误 warn 后尝试
-   * .bak 恢复——备份可解析则加载、warn 已从备份恢复，并把损坏文件改名
-   * .corrupt-<ts> 保留证据；备份也无效则 warn 后以空状态启动（不立刻写盘覆盖
-   * 损坏文件，留待人工处理）。
+   * M5：加载持久化状态——ENOENT 静默、.bak 恢复、损坏文件隔离全部在 bindings-store。
    */
   private loadBindings(): void {
-    const path = this.bindingsPath()
-    let raw: string
-    try {
-      raw = readFileSync(path, 'utf8')
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return // 首次运行：还没有文件。
-      this.ctx.logger.warn(`dsh-telegram-channel: bindings file unreadable (${this.redact(err)}), trying backup`)
-      this.loadBindingsFromBackup(path, err)
-      return
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw) as unknown
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: bindings file is not valid JSON (${this.redact(err)}), trying backup`)
-      this.loadBindingsFromBackup(path, err)
-      return
-    }
-    try {
-      this.applyBindingsData(parsed)
-    } catch (err) {
-      // 结构异常（如顶层不是对象）同样视为损坏，走备份回退。
-      this.ctx.logger.warn(`dsh-telegram-channel: bindings file is malformed (${this.redact(err)}), trying backup`)
-      this.loadBindingsFromBackup(path, err)
-    }
-  }
-
-  /** M5：主文件不可用时尝试 .bak。备份可解析则加载并隔离损坏文件；否则空状态启动。 */
-  private loadBindingsFromBackup(path: string, cause: unknown): void {
-    const bakPath = `${path}.bak`
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(readFileSync(bakPath, 'utf8')) as unknown
-    } catch {
-      // 备份不存在或同样损坏：warn 后以空状态启动，不动损坏文件（保留证据）。
-      this.ctx.logger.warn(`dsh-telegram-channel: no usable bindings backup (${this.redact(cause)}); starting with empty state`)
-      return
-    }
-    try {
-      this.applyBindingsData(parsed)
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: bindings backup is also malformed (${this.redact(err)}); starting with empty state`)
-      return
-    }
-    this.ctx.logger.warn(`dsh-telegram-channel: restored bindings from backup ${bakPath}`)
-    // 损坏文件改名保留证据（不覆盖）；改名失败仅 warn。
-    try {
-      renameSync(path, `${path}.corrupt-${Date.now()}`)
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: failed to quarantine corrupt bindings file: ${this.redact(err)}`)
-    }
-  }
-
-  /** 把解析后的持久化数据应用到内存状态（loadBindings 的主文件与 .bak 共用）。 */
-  private applyBindingsData(parsed: unknown): void {
-    const data = parsed as {
-      bindings?: Record<string, { chatId?: number; sessionId?: string; label?: string }>
-      renderPrefs?: Record<string, string>
-      reasoningPrefs?: Record<string, string>
-      historyTools?: Record<string, string>
-      notifyPrefs?: Record<string, string>
-      notifyScope?: Record<string, string>
-      knownChats?: number[]
-      people?: Record<string, { id?: number; name?: string; username?: string; at?: number }>
-      offset?: number
-    }
-    // Legacy files (pre-renderPrefs) stored the bindings flat at the top level.
-    const flat = parsed as Record<string, { chatId?: number; sessionId?: string; label?: string }>
-    const bindingEntries = data.bindings ?? flat
-    let n = 0
-    for (const [chatId, b] of Object.entries(bindingEntries ?? {})) {
-      if (!b || !b.sessionId) continue
-      // H5: a non-positive chat id can never be a real private chat; skip it
-      // instead of restoring a binding that could never receive a reply.
-      const resolvedChatId = b.chatId ?? Number(chatId)
-      if (!Number.isFinite(resolvedChatId) || resolvedChatId <= 0) continue
-      this.bindings.set(String(chatId), {
-        chatId: resolvedChatId,
-        sessionId: String(b.sessionId),
-        label: b.label ?? String(b.sessionId),
-      })
-      n += 1
-    }
-    for (const [chatId, mode] of Object.entries(data.renderPrefs ?? {})) {
-      if (mode === 'rich' || mode === 'html') {
-        this.renderPrefs.set(String(chatId), mode)
-      }
-    }
-    for (const [chatId, mode] of Object.entries(data.reasoningPrefs ?? {})) {
-      if (mode === 'on') this.reasoningPrefs.set(String(chatId), true)
-      else if (mode === 'off') this.reasoningPrefs.set(String(chatId), false)
-    }
-    for (const [chatId, mode] of Object.entries(data.historyTools ?? {})) {
-      if (mode === 'on') this.historyToolPrefs.set(String(chatId), true)
-      else if (mode === 'off') this.historyToolPrefs.set(String(chatId), false)
-    }
-    for (const [chatId, mode] of Object.entries(data.notifyPrefs ?? {})) {
-      if (mode === 'all' || mode === 'errors' || mode === 'off') {
-        this.notifyPrefs.set(String(chatId), mode)
-      }
-    }
-    for (const [chatId, scope] of Object.entries(data.notifyScope ?? {})) {
-      if (scope === 'every' || scope === 'bound') {
-        this.notifyScope.set(String(chatId), scope)
-      }
-    }
-    for (const chatId of data.knownChats ?? []) {
-      // H5: skip non-positive chat ids (groups are not served).
-      if (Number.isFinite(chatId) && chatId > 0) this.knownChats.add(Number(chatId))
-    }
-    // M5：people 加载裁剪——at 非有限按过期处理；过期丢弃；超上限按 at 最旧淘汰。
-    const cutoff = Date.now() - PEOPLE_TTL_MS
-    const candidates: KnownPerson[] = []
-    for (const [key, person] of Object.entries(data.people ?? {})) {
-      const id = Number(person?.id ?? key)
-      if (!Number.isFinite(id) || id <= 0) continue
-      const at = typeof person?.at === 'number' && Number.isFinite(person.at) ? person.at : Number.NaN
-      if (!Number.isFinite(at) || at < cutoff) continue
-      candidates.push({
-        id,
-        at,
-        ...(typeof person?.name === 'string' && person.name.length > 0 ? { name: person.name } : {}),
-        ...(typeof person?.username === 'string' && person.username.length > 0 ? { username: person.username } : {}),
-      })
-    }
-    candidates.sort((a, b) => b.at - a.at)
-    for (const person of candidates.slice(0, PEOPLE_MAX)) {
-      this.people.set(person.id, person)
-    }
-    if (typeof data.offset === 'number' && Number.isFinite(data.offset) && data.offset > 0) {
-      // Constructor-provided offset wins: a live config reload passes the
-      // offset of the bridge it replaces, which is newer than the file.
-      this.offset = this.offset ?? data.offset
-    }
-    if (n > 0)
-      this.ctx.logger.info(`dsh-telegram-channel: restored ${n} binding(s) from disk`)
+    loadBindingsFile(this.bindingsPath(), this.persistView(), this.storeLog())
   }
 
 
