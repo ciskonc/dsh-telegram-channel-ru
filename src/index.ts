@@ -79,6 +79,9 @@ interface WebServerLike {
   register(route: {
     kind: 'exact' | 'prefix'
     path: string
+    /** Host-side auth gate. DSH 0.3 reads it and applies session/Peer auth;
+     *  0.2 ignores the unknown field. Always sent, never capability-probed. */
+    auth?: 'required'
     handler: (
       req: import('node:http').IncomingMessage,
       res: import('node:http').ServerResponse,
@@ -91,6 +94,30 @@ interface TokenProbe {
   at: number
   bot?: { id: number; username?: string; name?: string }
   error?: string
+}
+
+/**
+ * Parse `DSH_TELEGRAM_SETTINGS_HOSTS` (comma-separated) into the explicit
+ * Host names the settings routes accept besides `localhost` and IP literals
+ * (H3). Each item is trimmed; items containing `/`, `:`, `*`, whitespace or
+ * uppercase letters are rejected, and valid items are kept lowercased. This
+ * is an environment variable, deliberately not a Config field.
+ */
+function parseAllowedHostNames(raw: string | undefined): string[] {
+  if (raw === undefined) return []
+  const out: string[] = []
+  for (const item of raw.split(',')) {
+    const trimmed = item.trim()
+    if (trimmed.length === 0) continue
+    if (/[/:*\s]/.test(trimmed)) continue
+    if (trimmed !== trimmed.toLowerCase()) continue
+    if (!/^[a-z0-9.-]+$/.test(trimmed)) continue
+    if (trimmed.includes('..')) continue
+    if (trimmed.startsWith('.') || trimmed.endsWith('.')) continue
+    if (trimmed.startsWith('-') || trimmed.endsWith('-')) continue
+    if (!out.includes(trimmed)) out.push(trimmed)
+  }
+  return out
 }
 
 /** Extra seams for tests: none of these are part of the plugin contract. */
@@ -137,9 +164,13 @@ export function applyWith(
   const probes = new Map<string, TokenProbe>()
 
   const describeFailure = (err: unknown): string => {
-    const message = err instanceof Error ? err.message : String(err)
-    const token = resolved.token
-    return token.length > 0 ? message.split(token).join('***') : message
+    let message = err instanceof Error ? err.message : String(err)
+    // Scrub BOTH the freshly resolved token and the one the running bridge
+    // polls with: a hot-reloaded config could still leak the previous token.
+    for (const token of [resolved.token, runningToken]) {
+      if (token.length > 0) message = message.split(token).join('***')
+    }
+    return message
   }
 
   /** Build and start a bridge from the current resolution. */
@@ -293,13 +324,18 @@ export function applyWith(
       describe: describeSettings,
       resolve: resolvePerson,
       logger: { warn: (message: string) => ctx.logger.warn(message) },
+      redact: describeFailure,
+      allowedHostNames: parseAllowedHostNames(process.env.DSH_TELEGRAM_SETTINGS_HOSTS),
     })
+    // Always pass `auth: 'required'`: DSH 0.3 reads it (session/Peer auth,
+    // 401 when unauthenticated); 0.2 ignores the unknown field. Never
+    // capability-probed (hard constraint 10).
     ctx.effect(
-      () => webServer.register({ kind: 'exact', path: SETTINGS_INFO_PATH, handler: api.info }),
+      () => webServer.register({ kind: 'exact', path: SETTINGS_INFO_PATH, auth: 'required', handler: api.info }),
       'dsh-telegram-channel.settings-info',
     )
     ctx.effect(
-      () => webServer.register({ kind: 'exact', path: SETTINGS_RESOLVE_PATH, handler: api.resolve }),
+      () => webServer.register({ kind: 'exact', path: SETTINGS_RESOLVE_PATH, auth: 'required', handler: api.resolve }),
       'dsh-telegram-channel.settings-resolve',
     )
   })

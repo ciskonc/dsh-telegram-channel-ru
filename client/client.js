@@ -65,7 +65,7 @@ window.__ModuleLoader__.load({
       check: 'Проверить',
       users: 'Пользователи',
       usersHint:
-        'Кому бот отвечает. Каждый человек видит те же сессии, что и остальные: бот не разделяет доступ между пользователями.',
+        'Бот отвечает только пользователям из этого списка. Уведомления и кнопки действий по умолчанию приходят только в чаты, привязанные к сессии (/notify every подписывает на уведомления всех сессий, без кнопок ответа и действий). Пользователи из списка по-прежнему видят список сессий этого хоста.',
       emptyUsers: 'Пока никого. Добавьте свой Telegram ID — тогда бот начнёт отвечать вам.',
       add: 'Добавить',
       addPlaceholder: 'ID или @username',
@@ -84,7 +84,13 @@ window.__ModuleLoader__.load({
       access: 'Доступ',
       allowAll: 'Разрешить всем',
       allowAllHint:
-        'Опасно: любой, кто найдёт бота, получит доступ к вашим сессиям. Оставьте выключенным, если не уверены.',
+        'Опасно: любой, кто найдёт бота, получит доступ к вашим сессиям (анонимные сообщения по-прежнему отклоняются). Оставьте выключенным, если не уверены.',
+      allowAllConfirm:
+        'Вы собираетесь разрешить всем пользоваться ботом. Любой, кто его найдёт, сможет работать с вашими сессиями. Включить?',
+      allowAllConfirmYes: 'Да, включить',
+      allowAllConfirmNo: 'Отмена',
+      allowAllActive:
+        'Внимание: режим «разрешить всем» ВКЛЮЧЁН — любой, кто найдёт бота, получит доступ к вашим сессиям (анонимные сообщения по-прежнему отклоняются).',
       appearance: 'Оформление',
       rendering: 'Формат сообщений',
       renderingHtml: 'HTML — работает в любом клиенте Telegram',
@@ -133,7 +139,7 @@ window.__ModuleLoader__.load({
       check: 'Check',
       users: 'Users',
       usersHint:
-        'Who the bot answers. Everyone in this list sees the same sessions: the bot does not separate access between users.',
+        'The bot answers only the users in this list. Notifications and action buttons go by default only to chats bound to a session (/notify every subscribes to notifications for all sessions, without answerable or action buttons). Users in the list can still view the session list of this host.',
       emptyUsers: 'Nobody yet. Add your Telegram id and the bot will start answering you.',
       add: 'Add',
       addPlaceholder: 'id or @username',
@@ -152,7 +158,13 @@ window.__ModuleLoader__.load({
       access: 'Access',
       allowAll: 'Allow everyone',
       allowAllHint:
-        'Dangerous: anyone who finds the bot gets access to your sessions. Leave it off unless you mean it.',
+        'Dangerous: anyone who finds the bot gets access to your sessions (anonymous messages are still rejected). Leave it off unless you mean it.',
+      allowAllConfirm:
+        'You are about to allow everyone to use the bot. Anyone who finds it will be able to interact with your sessions. Enable it?',
+      allowAllConfirmYes: 'Yes, enable',
+      allowAllConfirmNo: 'Cancel',
+      allowAllActive:
+        'Warning: allow-everyone is ON — anyone who finds the bot can access your sessions (anonymous messages are still rejected).',
       appearance: 'Appearance',
       rendering: 'Message format',
       renderingHtml: 'HTML — renders in any Telegram client',
@@ -201,7 +213,7 @@ window.__ModuleLoader__.load({
       check: '检查',
       users: '用户',
       usersHint:
-        '机器人应答的对象。列表中的每个人看到的会话都相同：机器人不在用户之间区分访问权限。',
+        '机器人只应答名单内的用户；通知与操作按钮默认只发给已绑定该会话的聊天（/notify every 可订阅所有会话的通知，但不含可作答与操作按钮）；名单内用户仍可查看同一宿主的会话列表。',
       emptyUsers: '还没有用户。添加你的 Telegram ID 后，机器人就会开始应答你。',
       add: '添加',
       addPlaceholder: 'ID 或 @username',
@@ -220,7 +232,11 @@ window.__ModuleLoader__.load({
       access: '访问控制',
       allowAll: '允许所有人',
       allowAllHint:
-        '危险：任何找到该机器人的人都能访问你的会话。不确定时请保持关闭。',
+        '危险：任何找到该机器人的人都能访问你的会话（匿名消息仍会被拒绝）。不确定时请保持关闭。',
+      allowAllConfirm: '你即将允许所有人使用机器人。任何找到该机器人都能与你的会话交互。确认开启吗？',
+      allowAllConfirmYes: '确认开启',
+      allowAllConfirmNo: '取消',
+      allowAllActive: '警告：「允许所有人」已开启——任何找到该机器人的人都能访问你的会话（匿名消息仍会被拒绝）。',
       appearance: '外观',
       rendering: '消息格式',
       renderingHtml: 'HTML——在任何 Telegram 客户端都能显示',
@@ -293,6 +309,7 @@ window.__ModuleLoader__.load({
       '.tgch-chip:hover:not(:disabled){border-style:solid;color:var(--dsw-alias-label-primary)}',
       '.tgch-check{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary);cursor:pointer}',
       '.tgch-check input{margin:2px 0 0}',
+      '.tgch-confirm{display:flex;flex-direction:column;gap:8px;margin-top:8px;padding:10px 12px;border:1px solid var(--dsw-alias-label-error);border-radius:var(--dsw-radius-md)}',
       '.tgch-field{display:flex;flex-direction:column;gap:6px}',
       '.tgch-details{display:flex;flex-direction:column;gap:10px}',
       '.tgch-summary{font-size:12.5px;line-height:1.5;color:var(--dsw-alias-label-secondary);cursor:pointer}',
@@ -369,6 +386,8 @@ window.__ModuleLoader__.load({
         const [addName, setAddName] = React.useState('')
         const [adding, setAdding] = React.useState(false)
         const [addError, setAddError] = React.useState('')
+        // M10：勾选 allowAllUsers 时的应用内二次确认开关（不依赖 window.confirm）。
+        const [confirmAllowAll, setConfirmAllowAll] = React.useState(false)
 
         const subscribe = React.useMemo(() => (listener) => scope.subscribe(listener), [scope])
         const read = React.useMemo(() => () => scope.getSnapshot(), [scope])
@@ -379,7 +398,8 @@ window.__ModuleLoader__.load({
         const loadInfo = React.useCallback(async () => {
           try {
             const response = await fetch(INFO_URL, {
-              headers: { accept: 'application/json' },
+              // H3：自定义头是门禁在无 Origin/Referer 时的放行凭证。
+              headers: { accept: 'application/json', 'x-dsh-telegram-settings': '1' },
               cache: 'no-store',
               credentials: 'same-origin',
             })
@@ -514,7 +534,8 @@ window.__ModuleLoader__.load({
             try {
               const response = await fetch(RESOLVE_URL, {
                 method: 'POST',
-                headers: { 'content-type': 'application/json', accept: 'application/json' },
+                // H3：自定义头是门禁在无 Origin/Referer 时的放行凭证。
+                headers: { 'content-type': 'application/json', accept: 'application/json', 'x-dsh-telegram-settings': '1' },
                 credentials: 'same-origin',
                 body: JSON.stringify({ query }),
               })
@@ -744,10 +765,58 @@ window.__ModuleLoader__.load({
                 checked: draft.allowAllUsers,
                 'aria-label': t('allowAll'),
                 disabled: !writable || busy,
-                onChange: (event) => setDraft({ ...draft, allowAllUsers: event.target.checked }),
+                onChange: (event) => {
+                  // M10：false → true 需要应用内二次确认；确认前 draft 保持 false。
+                  if (event.target.checked && !draft.allowAllUsers) {
+                    setConfirmAllowAll(true)
+                    return
+                  }
+                  setDraft({ ...draft, allowAllUsers: event.target.checked })
+                },
               }),
               h('span', null, t('allowAll')),
             ),
+            // M10：二次确认区（三语警告 + 确认/取消），确认前不写入 draft。
+            confirmAllowAll
+              ? h(
+                'div',
+                { className: 'tgch-confirm', id: 'tgch-allow-all-confirm', role: 'alert' },
+                h('p', { className: 'tgch-warn' }, t('allowAllConfirm')),
+                h(
+                  'div',
+                  { className: 'tgch-add' },
+                  h(
+                    'button',
+                    {
+                      id: 'tgch-allow-all-yes',
+                      type: 'button',
+                      className: 'tgch-save',
+                      disabled: !writable || busy,
+                      onClick: () => {
+                        setConfirmAllowAll(false)
+                        setDraft({ ...draft, allowAllUsers: true })
+                      },
+                    },
+                    t('allowAllConfirmYes'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      id: 'tgch-allow-all-no',
+                      type: 'button',
+                      className: 'tgch-mini',
+                      disabled: !writable || busy,
+                      onClick: () => setConfirmAllowAll(false),
+                    },
+                    t('allowAllConfirmNo'),
+                  ),
+                ),
+              )
+              : null,
+            // M10：已开启（含回显）时在访问控制区显示红色警示横幅。
+            draft.allowAllUsers
+              ? h('p', { className: 'tgch-warn', id: 'tgch-allow-all-active', role: 'alert' }, t('allowAllActive'))
+              : null,
             h('p', { className: draft.allowAllUsers ? 'tgch-warn' : 'tgch-hint' }, t('allowAllHint')),
           ),
           // ── appearance ──

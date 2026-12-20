@@ -68,9 +68,15 @@ window.onerror = (message, source, line, column, error) => {
   const RESOLVED = { ok: true, user: { id: 777000888, name: '妈妈', username: 'mama' } }
   const requests = []
   window.fetch = async (url, init = {}) => {
-    requests.push({ url: String(url), method: init.method || 'GET', body: init.body })
+    requests.push({ url: String(url), method: init.method || 'GET', body: init.body, headers: init.headers || {} })
     if (String(url).endsWith('/settings/info')) return { ok: true, status: 200, json: async () => INFO }
-    if (String(url).endsWith('/settings/resolve')) return { ok: true, status: 200, json: async () => RESOLVED }
+    if (String(url).endsWith('/settings/resolve')) {
+      let parsed = {}
+      try { parsed = JSON.parse(init.body || '{}') } catch { parsed = {} }
+      // M11 回归：上游失败时宿主返回 502 + JSON 错误文案（不再是 200 回显）。
+      if (parsed.query === '@broken') return { ok: false, status: 502, json: async () => ({ ok: false, error: '上游解析失败' }) }
+      return { ok: true, status: 200, json: async () => RESOLVED }
+    }
     return { ok: false, status: 404, json: async () => ({ ok: false, error: 'not found' }) }
   }
 
@@ -173,6 +179,16 @@ window.onerror = (message, source, line, column, error) => {
   check('settings tab label follows the active locale', section.entry.label() === 'Telegram', section.entry.label())
   check('settings tab carries a locale namespace for its `t`', section.entry.locale === 'telegramChannelRu')
 
+  // ── 三语字典：键集合严格一致 + M10 新键 + usersHint 改写 ──
+  const dicts = dictionaries.telegramChannelRu
+  const keySet = (loc) => Object.keys(dicts[loc]).sort().join('')
+  check('ru/en/zh dictionaries share one key set', keySet('ru') === keySet('en') && keySet('en') === keySet('zh'))
+  const m10Keys = ['allowAllConfirm', 'allowAllConfirmYes', 'allowAllConfirmNo', 'allowAllActive']
+  check('M10 confirmation keys exist in all three locales',
+    m10Keys.every((key) => ['ru', 'en', 'zh'].every((loc) => typeof dicts[loc][key] === 'string' && dicts[loc][key].length > 0)))
+  check('usersHint restated in all three locales (mentions /notify every)',
+    ['ru', 'en', 'zh'].every((loc) => typeof dicts[loc].usersHint === 'string' && dicts[loc].usersHint.includes('/notify every')))
+
   const dict = dictionaries.telegramChannelRu.zh
   const t = (key, params) => {
     let text = dict[key] !== undefined ? dict[key] : key
@@ -202,6 +218,8 @@ window.onerror = (message, source, line, column, error) => {
   check('existing user listed with its label', text().includes('阿列克谢') && text().includes('333041652'))
   check('recent stranger offered as a chip', text().includes('访客'))
   check('save is disabled until something changes', $('button#tgch-save').disabled === true)
+  const infoCall = requests.find((request) => request.url.endsWith('/settings/info'))
+  check('info GET carries the settings custom header', !!infoCall && infoCall.headers['x-dsh-telegram-settings'] === '1')
 
   // ── add a user by @username ──
   setValue($('input#tgch-add-query'), '@mama')
@@ -210,7 +228,15 @@ window.onerror = (message, source, line, column, error) => {
   await tick(120)
   const resolveCall = requests.find((request) => request.url.endsWith('/settings/resolve'))
   check('resolving @username called the host route', !!resolveCall && JSON.parse(resolveCall.body).query === '@mama')
+  check('resolve POST carries the settings custom header', !!resolveCall && resolveCall.headers['x-dsh-telegram-settings'] === '1')
   check('resolved person appeared in the list', text().includes('777000888'))
+
+  // ── M11：resolve 502 时错误文案显示给用户 ──
+  setValue($('input#tgch-add-query'), '@broken')
+  await tick()
+  click($('button#tgch-add'))
+  await tick(120)
+  check('resolve 502 error text is shown to the user', text().includes('上游解析失败'))
 
   // ── toggle the new user off and save ──
   const toggles = container.querySelectorAll('.tgch-row input[type="checkbox"]')
@@ -256,10 +282,27 @@ window.onerror = (message, source, line, column, error) => {
   await tick()
   check('removing a user drops it from the list', !text().includes('777000888'))
 
-  // ── allow-all warning appears with the toggle ──
+  // ── M10：allowAllUsers 二次确认 + 红色警示横幅 ──
   click($('input#tgch-allow-all'))
   await tick()
-  check('allow-everyone warning is shown', text().includes('危险'))
+  check('allow-all toggle opens a confirmation panel before enabling', $('div#tgch-allow-all-confirm') !== null && text().includes('确认开启吗'))
+  check('allow-all stays unchecked until confirmed', $('input#tgch-allow-all').checked === false)
+  click($('button#tgch-allow-all-no'))
+  await tick()
+  check('cancelling the confirmation keeps allow-all off', $('div#tgch-allow-all-confirm') === null && $('input#tgch-allow-all').checked === false)
+  click($('input#tgch-allow-all'))
+  await tick()
+  click($('button#tgch-allow-all-yes'))
+  await tick()
+  check('confirming enables allow-all', $('input#tgch-allow-all').checked === true)
+  const activeBanner = $('p#tgch-allow-all-active')
+  check('active allow-all shows a red role=alert banner', activeBanner !== null && activeBanner.getAttribute('role') === 'alert' && activeBanner.className.includes('tgch-warn') && text().includes('警告'))
+  click($('button#tgch-save'))
+  await tick(160)
+  const allowMutation = requests.filter((request) => request.method === 'MUTATE').at(-1)
+  let allowOps = []
+  try { allowOps = JSON.parse(allowMutation.body) } catch { allowOps = [] }
+  check('confirmed allow-all is saved as true', allowOps.some((op) => Array.isArray(op.path) && op.path[0] === 'allowAllUsers' && op.value === true))
 
   const failed = results.filter((result) => !result.ok)
   document.title = failed.length === 0 ? 'HARNESS OK' : 'HARNESS FAILED'
