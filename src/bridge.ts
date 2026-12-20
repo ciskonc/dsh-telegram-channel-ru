@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { randomUUID } from 'node:crypto'
+// randomUUID 已随 issueNoticeNonce 迁至 notice-actions.ts（Track R 阶段 3）。
 import { statSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -65,6 +65,7 @@ import {
 } from './pickers.js'
 import { HistoryPages, HIST_CB, HIST_TOOLS_CB } from './history-page.js'
 import { EventMirror } from './event-mirror.js'
+import { NoticeActions } from './notice-actions.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -239,13 +240,7 @@ const SUBAGENT_CACHE_LIMIT = 500
  */
 const COMPLETION_NOTICE_DELAY_MS = 60_000
 
-/**
- * H4：通知操作按钮（nt:act:<nonce>）的 nonce 表策略。nonce 不透明、不内嵌
- * sessionId；24 小时过期；表上限 500（超限先清过期再按插入序淘汰最旧）。
- * 重启/热重载后表清空，旧 nonce 查表失败 → 按 PICKER_STALE 处理。
- */
-const NOTICE_ACTIONS_TTL_MS = 24 * 60 * 60 * 1000
-const NOTICE_ACTIONS_MAX = 500
+// NOTICE_ACTIONS_TTL_MS / NOTICE_ACTIONS_MAX 已迁至 notice-actions.ts（Track R 阶段 3）。
 
 // CACHE_LIMIT / boundedSet 已迁至 bounded.ts（Track R 阶段 2）；CACHE_LIMIT 经
 // 文件顶部 re-export 保持公共导出键集合不变。
@@ -310,17 +305,7 @@ export class TelegramBridge {
   private readonly notifyPrefs = new Map<string, 'all' | 'errors' | 'off'>()
   /** chatId → за какими сессиями следить: только за привязанной или за всеми. */
   private readonly notifyScope = new Map<string, 'bound' | 'every'>()
-  /**
-   * H4：nonce → 通知按钮承诺的动作。按钮只携带不透明 nonce，归属（chatId）、
-   * 目标会话（sessionId）与动作类型（kind）都记在这里；点击时查表校验归属与
-   * 有效期。重启/热重载后表清空，旧 nonce 必然查表失败。
-   */
-  private readonly noticeActions = new Map<string, {
-    chatId: number
-    sessionId: string
-    kind: 'retry' | 'continue' | 'hist'
-    expiresAt: number
-  }>()
+  // noticeActions（H4 nonce 表）已迁至 NoticeActions（Track R 阶段 3）。
   /** Чаты, которые вообще писали боту: им можно присылать уведомления. */
   private readonly knownChats = new Set<number>()
   /** People seen in updates: filled for the Web settings page (names, usernames). */
@@ -343,12 +328,9 @@ export class TelegramBridge {
   private readonly subagentSessions = new Set<string>()
   /** Session ids already inspected for a subagent marker (diagnostics only). */
   private readonly probedOrigins = new Set<string>()
-  /**
-   * Pending "session completed" announcements, per session. A session that
-   * keeps working produces one turn/end per turn, and announcing each of them
-   * floods the chat; the announcement waits until the session stays idle.
-   */
-  private readonly completionNotices = new Map<string, Set<ReturnType<typeof setTimeout>>>()
+  // completionNotices（完成通知调度）已迁至 NoticeActions（Track R 阶段 3）。
+  /** 通知动作（Track R 阶段 3）：nonce 表、完成通知调度、生命周期目标已迁至 NoticeActions。 */
+  private readonly notice: NoticeActions
   /** 活动卡编排（Track R 阶段 2）：activityCards Map 所有权与三模式发送编排已迁至 ActivityCardBoard。 */
   private readonly activity: ActivityCardBoard
   // chunkShapes 已迁至 EventMirror（Track R 阶段 2：事件镜像内部状态）。
@@ -486,11 +468,25 @@ export class TelegramBridge {
       redact: (value) => this.redact(value),
       warn: (message) => { this.ctx.logger.warn(message) },
     })
+    // 通知动作收敛（Track R 阶段 3）：H4 nonce 表、完成通知调度、生命周期目标
+    // 计算迁入 NoticeActions；noticeActions/completionNotices 两张表所有权随迁，
+    // bindings/knownChats/notifyPrefs/notifyScope/turnCounters/lastPromptBySession
+    // 以 bridge 拥有的引用显式注入。行为不变。
+    this.notice = new NoticeActions({
+      bindings: this.bindings,
+      knownChats: this.knownChats,
+      notifyPrefs: this.notifyPrefs,
+      notifyScope: this.notifyScope,
+      turnCounters: this.turnCounters,
+      lastPromptBySession: this.lastPromptBySession,
+      completionNoticeDelayMs: this.completionNoticeDelayMs,
+      isSubagentSession: (sessionId) => this.isSubagentSessionId(sessionId),
+      enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
+    })
     // 事件镜像收敛（Track R 阶段 2）：onSessionEvent 归一化与生命周期/工具/推理
     // 镜像迁入 EventMirror；reasoningBuffers/thinkingSessions/callNames/chunkShapes
     // 状态随迁；turnCounters/busySessions/lastTodos 以 bridge 拥有的引用显式注入；
-    // 通知触发（scheduleCompletionNotice/turnNoticeKeyboard）经回调注入（阶段 3
-    // notice-actions 范围）。行为不变。
+    // 通知触发经 NoticeActions 注入（Track R 阶段 3）。行为不变。
     this.eventMirror = new EventMirror({
       pushMode: this.pushMode,
       activity: this.activity,
@@ -500,13 +496,13 @@ export class TelegramBridge {
       isStopped: () => this.stopped,
       isSubagentSession: (sessionId, session) => this.isSubagentSessionId(sessionId, session),
       targetsFor: (sessionId) => [...this.bindings.values()].filter((b) => b.sessionId === sessionId),
-      lifecycleTargetsFor: (sessionId) => this.lifecycleTargets(sessionId),
+      lifecycleTargetsFor: (sessionId) => this.notice.lifecycleTargets(sessionId),
       startTypingHeartbeat: (chatId) => this.startTypingHeartbeat(chatId),
       stopTypingHeartbeat: (chatId) => this.stopTypingHeartbeat(chatId),
       showReasoning: (chatId) => this.showReasoning(chatId),
       notificationMode: (chatId) => this.notificationMode(chatId),
-      scheduleCompletionNotice: (sessionId, chatId, label, startsAtSchedule) => this.scheduleCompletionNotice(sessionId, chatId, label, startsAtSchedule),
-      turnNoticeKeyboard: (sessionId, kind, chatId) => this.turnNoticeKeyboard(sessionId, kind, chatId),
+      scheduleCompletionNotice: (sessionId, chatId, label, startsAtSchedule) => this.notice.scheduleCompletionNotice(sessionId, chatId, label, startsAtSchedule),
+      turnNoticeKeyboard: (sessionId, kind, chatId) => this.notice.turnNoticeKeyboard(sessionId, kind, chatId),
       sessionLabelFor: (sessionId) => this.sessionLabelFor(sessionId),
       catalogHasSession: (sessionId) => Boolean(this.lastCatalog?.sessionsById.has(sessionId)),
       prefetchCatalog: () => this.prefetchCatalog(),
@@ -674,10 +670,8 @@ export class TelegramBridge {
     //    currentOffset stays readable for the successor bridge.
     this.disposeSessionListener?.()
     this.disposeSessionListener = undefined
-    for (const pendingNotices of this.completionNotices.values()) {
-      for (const timer of pendingNotices) clearTimeout(timer)
-    }
-    this.completionNotices.clear()
+    // 完成通知 timer 与 H4 nonce 表清理委托 NoticeActions（Track R 阶段 3）。
+    this.notice.clearNotices()
     this.disposeQuestionHook?.()
     this.disposeQuestionHook = undefined
     // Never dispose host agents — only clear remote bindings.
@@ -691,9 +685,7 @@ export class TelegramBridge {
     this.delivery.clearNotices()
     this.pendingAsks.clear()
     this.pendingApprovalsTG.clear()
-    // H4: the nonce table dies with the bridge — buttons from a previous
-    // instance resolve to nothing and are answered with PICKER_STALE.
-    this.noticeActions.clear()
+    // H4 nonce 表清理已并入 this.notice.clearNotices()（Track R 阶段 3）。
     // thinkingSessions / callNames 清理委托 EventMirror（Track R 阶段 2）。
     this.eventMirror.clearEventMirrors()
     this.lastTodos.clear()
@@ -1104,8 +1096,8 @@ export class TelegramBridge {
     // old button from a previous bridge instance lands here and goes stale.
     if (data.startsWith(NOTICE_ACT_CB)) {
       const nonce = data.slice(NOTICE_ACT_CB.length)
-      this.pruneNoticeActions()
-      const entry = this.noticeActions.get(nonce)
+      // H4：查表（先清过期）委托 NoticeActions（Track R 阶段 3）。
+      const entry = this.notice.resolveNonce(nonce)
       if (entry === undefined || entry.chatId !== chatId) {
         await this.client.answerCallbackQuery(cq.id)
         await this.client.sendMessage(chatId, MSG.PICKER_STALE)
@@ -1396,11 +1388,7 @@ export class TelegramBridge {
     this.saveBindings()
   }
 
-  private notifyScopeFor(chatId: number): 'bound' | 'every' {
-    // H4: default is bound-only — a chat only hears about sessions it is
-    // bound to. `/notify every` is an explicit opt-in to broadcasts.
-    return this.notifyScope.get(String(chatId)) ?? 'bound'
-  }
+  // notifyScopeFor 已迁至 NoticeActions（Track R 阶段 3）。
 
   /**
    * H4: does this chat actually own (is bound to) this session? The single
@@ -1411,44 +1399,8 @@ export class TelegramBridge {
     return this.bindings.get(String(chatId))?.sessionId === sessionId
   }
 
-  /** Cancel a pending "session completed" announcement — the session kept working. */
-  private cancelCompletionNotice(sessionId: string): void {
-    const pending = this.completionNotices.get(sessionId)
-    if (pending === undefined) return
-    for (const timer of pending) clearTimeout(timer)
-    pending.clear()
-    this.completionNotices.delete(sessionId)
-  }
-
-  /**
-   * Announce "session completed" only once the session stays idle.
-   *
-   * A session that runs several turns — or a sweep of subagent sessions —
-   * produces one turn/end per turn, and announcing each of them floods the
-   * chat with the same line. The announcement waits for an idle window; if a
-   * new turn started in the meantime (`starts` moved past `startsAtSchedule`),
-   * the session was not finished after all and nothing is announced.
-   */
-  private scheduleCompletionNotice(
-    sessionId: string,
-    chatId: number,
-    label: string,
-    startsAtSchedule: number,
-  ): void {
-    const pending = this.completionNotices.get(sessionId) ?? new Set<ReturnType<typeof setTimeout>>()
-    this.completionNotices.set(sessionId, pending)
-    const timer = setTimeout(() => {
-      pending.delete(timer)
-      if (pending.size === 0) this.completionNotices.delete(sessionId)
-      const counter = this.turnCounters.get(sessionId)
-      if (counter !== undefined && counter.starts > startsAtSchedule) return
-      this.enqueueNotice(chatId, `✅ 会话已完成 — ${label}`, this.turnNoticeKeyboard(sessionId, 'completed', chatId))
-    }, this.completionNoticeDelayMs)
-    if (typeof (timer as { unref?: () => void }).unref === 'function') {
-      (timer as { unref: () => void }).unref()
-    }
-    pending.add(timer)
-  }
+  // cancelCompletionNotice / scheduleCompletionNotice（完成通知调度）已迁至
+  // NoticeActions（Track R 阶段 3）。
 
   /** Human name of a session for lifecycle notifications. */
   /**
@@ -1543,30 +1495,7 @@ export class TelegramBridge {
     return true
   }
 
-  /**
-   * Chats that must hear about lifecycle events of this session: those bound
-   * to it, plus every chat that explicitly follows "every session"
-   * (`/notify every`), so a task started on the desktop still pings the phone.
-   * H4: broadcasts carry read-only notices — the actionable buttons are only
-   * issued to bound chats (see turnNoticeKeyboard). "Every session" means
-   * every *conversation*: a subagent's session only ever reaches a chat that
-   * is explicitly bound to it (which the bot never creates), so subagents stay
-   * invisible on the phone.
-   */
-  private lifecycleTargets(sessionId: string): number[] {
-    const chats = new Set<number>()
-    for (const b of this.bindings.values()) {
-      // H5: never notify a non-positive chat id.
-      if (b.sessionId === sessionId && b.chatId > 0) chats.add(b.chatId)
-    }
-    const broadcast = !this.isSubagentSessionId(sessionId)
-    for (const chatId of this.knownChats) {
-      if (chatId <= 0) continue
-      if (this.notifyPrefs.get(String(chatId)) === 'off') continue
-      if (broadcast && this.notifyScopeFor(chatId) === 'every') chats.add(chatId)
-    }
-    return [...chats]
-  }
+  // lifecycleTargets（生命周期目标计算）已迁至 NoticeActions（Track R 阶段 3）。
 
   /**
    * H4: chats actually bound to this session — the answer surface for
@@ -2910,7 +2839,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.NOTIFY_SET('off'))
       return
     }
-    const scope = this.notifyScopeFor(chatId) === 'every' ? '所有会话' : '仅已绑定会话'
+    const scope = this.notice.notifyScopeFor(chatId) === 'every' ? '所有会话' : '仅已绑定会话'
     await this.client.sendMessage(chatId, `${MSG.NOTIFY_STATE(current)}\n范围：${scope}。\n切换：/notify every | bound`)
   }
 
@@ -3066,55 +2995,8 @@ export class TelegramBridge {
 
 
 
-  /** H4: lazily drop expired nonce entries (called on every write and read). */
-  private pruneNoticeActions(): void {
-    const now = Date.now()
-    for (const [nonce, entry] of this.noticeActions) {
-      if (entry.expiresAt <= now) this.noticeActions.delete(nonce)
-    }
-  }
-
-  /**
-   * H4: issue an opaque nonce for a notification action button. The button
-   * carries only this token; owner chat, target session and kind live in the
-   * table. TTL 24h; the table is capped (expired entries are pruned first,
-   * then the oldest inserted entry is evicted).
-   */
-  private issueNoticeNonce(chatId: number, sessionId: string, kind: 'retry' | 'continue' | 'hist'): string {
-    this.pruneNoticeActions()
-    while (this.noticeActions.size >= NOTICE_ACTIONS_MAX) {
-      const oldest = this.noticeActions.keys().next().value
-      if (oldest === undefined) break
-      this.noticeActions.delete(oldest)
-    }
-    const nonce = randomUUID().replace(/-/g, '').slice(0, 12)
-    this.noticeActions.set(nonce, { chatId, sessionId, kind, expiresAt: Date.now() + NOTICE_ACTIONS_TTL_MS })
-    return nonce
-  }
-
-  private turnNoticeKeyboard(
-    sessionId: string,
-    kind: 'error' | 'completed' | 'max-tokens',
-    chatId: number,
-  ): InlineKeyboardMarkup | undefined {
-    const rows: Array<Array<{ text: string; callback_data: string }>> = []
-    // H4: actionable buttons are only issued to the chat actually bound to the
-    // session. Broadcast observers (/notify every) get the read-only
-    // "last answer" button and nothing that could act on a session they do
-    // not own. Buttons carry an opaque nonce, never the raw sessionId.
-    const owns = this.ownsSession(chatId, sessionId)
-    if (kind === 'error' && owns && this.lastPromptBySession.has(sessionId)) {
-      rows.push([{ text: MSG.RETRY_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'retry')}` }])
-    }
-    if (kind === 'max-tokens' && owns) {
-      rows.push([{ text: MSG.CONTINUE_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'continue')}` }])
-    }
-    rows.push([{ text: MSG.NTF_LAST_BUTTON, callback_data: LAST_CB }])
-    if (kind === 'completed' && owns) {
-      rows.push([{ text: MSG.NTF_HIST_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'hist')}` }])
-    }
-    return { inline_keyboard: rows }
-  }
+  // pruneNoticeActions / issueNoticeNonce / turnNoticeKeyboard（H4 nonce 表与
+  // 通知键盘）已迁至 NoticeActions（Track R 阶段 3）。
 
   private redact(value: unknown): string {
     // 脱敏实现已迁至 render.ts（redactToken）；bridge 注入 token。

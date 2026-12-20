@@ -72,12 +72,6 @@ export declare class TelegramBridge {
     private readonly notifyPrefs;
     /** chatId → за какими сессиями следить: только за привязанной или за всеми. */
     private readonly notifyScope;
-    /**
-     * H4：nonce → 通知按钮承诺的动作。按钮只携带不透明 nonce，归属（chatId）、
-     * 目标会话（sessionId）与动作类型（kind）都记在这里；点击时查表校验归属与
-     * 有效期。重启/热重载后表清空，旧 nonce 必然查表失败。
-     */
-    private readonly noticeActions;
     /** Чаты, которые вообще писали боту: им можно присылать уведомления. */
     private readonly knownChats;
     /** People seen in updates: filled for the Web settings page (names, usernames). */
@@ -100,12 +94,8 @@ export declare class TelegramBridge {
     private readonly subagentSessions;
     /** Session ids already inspected for a subagent marker (diagnostics only). */
     private readonly probedOrigins;
-    /**
-     * Pending "session completed" announcements, per session. A session that
-     * keeps working produces one turn/end per turn, and announcing each of them
-     * floods the chat; the announcement waits until the session stays idle.
-     */
-    private readonly completionNotices;
+    /** 通知动作（Track R 阶段 3）：nonce 表、完成通知调度、生命周期目标已迁至 NoticeActions。 */
+    private readonly notice;
     /** 活动卡编排（Track R 阶段 2）：activityCards Map 所有权与三模式发送编排已迁至 ActivityCardBoard。 */
     private readonly activity;
     /** How progress and the final answer reach the chat. */
@@ -233,25 +223,12 @@ export declare class TelegramBridge {
     private resolveCatalog;
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;
-    private notifyScopeFor;
     /**
      * H4: does this chat actually own (is bound to) this session? The single
      * ownership predicate every notification action is checked against —
      * callback buttons, entry-point guards and the nonce table alike.
      */
     private ownsSession;
-    /** Cancel a pending "session completed" announcement — the session kept working. */
-    private cancelCompletionNotice;
-    /**
-     * Announce "session completed" only once the session stays idle.
-     *
-     * A session that runs several turns — or a sweep of subagent sessions —
-     * produces one turn/end per turn, and announcing each of them floods the
-     * chat with the same line. The announcement waits for an idle window; if a
-     * new turn started in the meantime (`starts` moved past `startsAtSchedule`),
-     * the session was not finished after all and nothing is announced.
-     */
-    private scheduleCompletionNotice;
     /** Human name of a session for lifecycle notifications. */
     /**
      * Async label for notifications: when the catalog row has no real title yet
@@ -275,17 +252,6 @@ export declare class TelegramBridge {
      * picker already hides these) covers an id seen only on disk.
      */
     private isSubagentSessionId;
-    /**
-     * Chats that must hear about lifecycle events of this session: those bound
-     * to it, plus every chat that explicitly follows "every session"
-     * (`/notify every`), so a task started on the desktop still pings the phone.
-     * H4: broadcasts carry read-only notices — the actionable buttons are only
-     * issued to bound chats (see turnNoticeKeyboard). "Every session" means
-     * every *conversation*: a subagent's session only ever reaches a chat that
-     * is explicitly bound to it (which the bot never creates), so subagents stay
-     * invisible on the phone.
-     */
-    private lifecycleTargets;
     /**
      * H4: chats actually bound to this session — the answer surface for
      * ask_user_question and approvals. Broadcast observers (/notify every) are
@@ -423,16 +389,6 @@ export declare class TelegramBridge {
      * M5：加载持久化状态——ENOENT 静默、.bak 恢复、损坏文件隔离全部在 bindings-store。
      */
     private loadBindings;
-    /** H4: lazily drop expired nonce entries (called on every write and read). */
-    private pruneNoticeActions;
-    /**
-     * H4: issue an opaque nonce for a notification action button. The button
-     * carries only this token; owner chat, target session and kind live in the
-     * table. TTL 24h; the table is capped (expired entries are pruned first,
-     * then the oldest inserted entry is evicted).
-     */
-    private issueNoticeNonce;
-    private turnNoticeKeyboard;
     private redact;
 }
 /** 路径校验结果：ok=true 通过；ok=false 时 detail 为拒绝原因。 */
