@@ -51,9 +51,12 @@ npm run check        # typecheck → build → test → test:lib（提交前跑�
 npm run test:browser # headless Chrome 中的设置页面检查：真实 React
 ```
 
-当前基线（main @ `5e3de38`）：`npm test` **327 个测试 = 326 通过 + 1 跳过**
+当前基线（main @ `edbf436`）：`npm test` **330 个测试 = 329 通过 + 1 跳过**
 （zstd 原生模块不可用时的回退用例）；`npm run test:browser` **38 项**。
-已知 flaky：「H4 nonce replayed from another chat」用例偶发失败，重跑即过。
+`npm run typecheck` 串接 `tsconfig.json` 与 `tsconfig.test.json`——tests 也
+纳入 strict 校验（P2）。原「H4 nonce replayed from another chat」flaky 已
+消除根因（P2-4：固定 sleep 改为 sink 静默轮询）；如仍偶发时序失败，先重跑
+再判断。
 
 `test:browser` 用真实 React（devDependencies，`node_modules/react/umd` 的
 UMD 构建）在 `google-chrome --headless` 中渲染 `client/client.js`，并像人一样
@@ -126,7 +129,7 @@ dsh plugin --profile web allow-version dsh-telegram-channel-zh@<version> \
 
 ## 发布
 
-> **当前状态（2026-12-21）**：`main` @ `5e3de38` 上的全部变更**尚未发版**。
+> **当前状态（2026-12-21）**：`main` @ `edbf436` 上的全部变更**尚未发版**。
 > 版本号（0.14.1 还是 0.15.0）待用户决策；发版前需同步 `package.json` /
 > `package-lock.json` 版本与 CHANGELOG，并打 tag——这些动作一律先取得用户
 > 同意，本文档轨道不代为修改版本号、不打 tag。

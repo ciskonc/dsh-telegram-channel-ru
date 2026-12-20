@@ -110,7 +110,7 @@ checkout → setup-node → npm ci → npm run check → 版本/注册表检查 
 - 修复安装脚本默认源指向错误插件的问题
 - 修复 Windows 上的行尾断言失败（`\n` → `\r?\n`）
 
-### 已完成（0.14.0 之后、未发版；main @ `5e3de38`）
+### 已完成（0.14.0 之后、未发版；main @ `edbf436`）
 
 推送链路修复与体验（pushMode 轮次）：
 
@@ -136,6 +136,7 @@ checkout → setup-node → npm ci → npm run check → 版本/注册表检查 
 - **M7** HTML 先渲染后分块
 - **M3** `/newproject` 路径语法与目录预检（宿主仍最终把关）
 - 发布门槛源码项：configSignature 去明文 token、spoilerBlock 转义、无界 Map 加上限
+- **P2 终审**：resolve 限速桶表有界化（`boundedSet` 按 `CACHE_LIMIT` 裁剪，抽公开纯函数 `createResolveRateLimiter`）；群聊丢弃改一次性去重 warn 日志（H5 静默行为不变）
 
 测试与维护（Track C/E/F）：
 
@@ -145,6 +146,11 @@ checkout → setup-node → npm ci → npm run check → 版本/注册表检查 
 架构（Track R）：
 
 - `bridge.ts` 三阶段拆分：4319 → **1100 行**（其中非空行 980），拆出 18 个职责模块（行为不变、导出键集合不变）
+
+终审小修（P2，merge `edbf436`）：
+
+- tests 纳入 strict typecheck（新增 `tsconfig.test.json`，`npm run typecheck` 串接双 tsconfig）；H4 测试固定 sleep 改 sink 静默轮询（消除 flaky 根因）；approvals GUI 失败分支补 abort 监听器 detach；README `/notify` 措辞与实际过滤行为对齐
+- 测试基线：**330 = 329 通过 + 1 跳过**；新增公开纯函数 `createResolveRateLimiter` 后入口导出共 **50 键**（Track R 拆分本身键集不变）
 
 ### 待办
 
