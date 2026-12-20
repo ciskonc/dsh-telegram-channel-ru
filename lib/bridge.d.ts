@@ -50,6 +50,13 @@ export declare const MAX_TEXT_FILE_BYTES: number;
 export declare const MAX_MEDIA_BYTES: number;
 /** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
 export declare const ASK_REMINDER_MS: number;
+/**
+ * M5：联系人（people）保留策略。超过 30 天没再出现的联系人视为过期，加载、
+ * 写入、响应与序列化都不再保留；总量超过上限时按 at 最旧淘汰。导出供
+ * tests/bindings-store.test.ts 直接引用，避免测试硬编码阈值。
+ */
+export declare const PEOPLE_TTL_MS: number;
+export declare const PEOPLE_MAX = 200;
 export declare class TelegramBridge {
     private readonly ctx;
     private readonly token;
@@ -519,8 +526,30 @@ export declare class TelegramBridge {
     /** Whether this chat wants tool calls in /history (default: yes). */
     private showHistoryTools;
     private bindingsPath;
+    /**
+     * M5：持久化绑定与联系人状态——原子写。先写临时文件再 rename 替换，写一半
+     * 失败也不会截断旧文件；旧版先备份为 .bak（备份失败不致命，丢备份好过不保存）；
+     * POSIX 上权限收紧到 0600（Windows 上 chmod 不保证生效，失败仅 warn）。
+     * people 只序列化未过期项，与加载/响应裁剪共用 PEOPLE_TTL_MS。
+     */
     private saveBindings;
+    /** M5：把文件权限收紧到 0600。Windows 上 chmod 不保证生效，失败仅 warn。 */
+    private tightenPermissions;
+    /** M5：联系人是否在 TTL 内（at 非有限按过期处理）。 */
+    private isPersonFresh;
+    /** M5：写入后裁剪 people——过期项删除，超上限按 at 最旧淘汰，防止无界增长。 */
+    private prunePeople;
+    /**
+     * M5：加载持久化状态。首次运行（ENOENT）静默；其他读取/解析错误 warn 后尝试
+     * .bak 恢复——备份可解析则加载、warn 已从备份恢复，并把损坏文件改名
+     * .corrupt-<ts> 保留证据；备份也无效则 warn 后以空状态启动（不立刻写盘覆盖
+     * 损坏文件，留待人工处理）。
+     */
     private loadBindings;
+    /** M5：主文件不可用时尝试 .bak。备份可解析则加载并隔离损坏文件；否则空状态启动。 */
+    private loadBindingsFromBackup;
+    /** 把解析后的持久化数据应用到内存状态（loadBindings 的主文件与 .bak 共用）。 */
+    private applyBindingsData;
     private turnNoticeKeyboard;
     private redact;
 }
