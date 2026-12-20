@@ -101,17 +101,26 @@ checkout → setup-node → npm ci → npm run check → 版本/注册表检查 
 - 修复安装脚本默认源指向错误插件的问题
 - 修复 Windows 上的行尾断言失败（`\n` → `\r?\n`）
 
+### 已完成（0.14.0 之后、未发版）
+
+- 修复 Windows 上 `npm run clean`（改为跨平台 `node:fs.rmSync`）
+- 新增 `baseUrl` 配置（Cloudflare 反代）
+- 长轮询毒丸（一条失败更新卡死后续消息）+ 网络重试
+- 子代理识别改用 `delegationDepth`（重复推送根因）
+- 历史页 markdown 渲染、表格支持、完成通知去抖
+- 磁盘目录加载不再被 `agents.get` 拖垮（125s → <1s）
+- 活动卡改造 → **pushMode 三模式**（`result` / `edit` / `stream`，默认 `edit`；`cardStyle` 已删除）
+- `markdownToHtml` 补标题与列表渲染
+
 ### 待办
 
-- [ ] 修长轮询毒丸（一条失败更新卡死后续全部消息）
 - [ ] 给 `settings/info` 加同源校验，裁剪返回体
 - [ ] 通知回调加 sessionId 归属校验，默认 `notifyScope` 改为 `bound`
 - [ ] 拒绝非私聊（`chat.type !== 'private'`）
 - [ ] `/newproject` 加路径约束与二次确认
-- [ ] `npm run clean` 改跨平台写法
 - [ ] 仓库加 `.gitattributes`（`* text=auto eol=lf`）
 - [ ] 为 `catalog.ts` / `status.ts` / `models.ts` 补单元测试
 - [ ] CI 增加 `pull_request` 触发
-- [ ] 拆分 `bridge.ts`（3879 行，见审查报告的路线图）
+- [ ] 拆分 `bridge.ts`（4319 行，见审查报告的路线图）
 
 完整的缺陷清单与严重级别见项目审查报告。

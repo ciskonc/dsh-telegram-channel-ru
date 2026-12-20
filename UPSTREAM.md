@@ -63,7 +63,7 @@ upstream  https://github.com/hi-wenw/dsh-telegram-channel.git
 
 ```bash
 npm install      # tsc、tsx、@types/node + 用于类型的 DSH peer 包
-npm run check    # typecheck → build → 128 个测试 → 构建新鲜度检查
+npm run check    # typecheck → build → 测试 → 构建新鲜度检查
 ```
 
 细节与发布见 [BUILD.md](BUILD.md)。

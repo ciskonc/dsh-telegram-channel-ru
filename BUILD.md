@@ -45,10 +45,10 @@ npm run typecheck    # 仅类型检查，不写文件
 ## 检查
 
 ```bash
-npm test             # 针对 src/ 的 128 个测试（tsx + node:test）
-npm run test:lib     # 3 个测试：lib/ 由当前 src/ 构建（导出与文案一致性）
+npm test             # 针对 src/ 的测试（tsx + node:test）
+npm run test:lib     # lib/ 由当前 src/ 构建（导出与文案一致性）
 npm run check        # typecheck → build → test → test:lib（提交前跑的就是它）
-npm run test:browser # headless Chrome 中的设置页面：真实 React，19 项检查
+npm run test:browser # headless Chrome 中的设置页面检查：真实 React
 ```
 
 `test:browser` 用真实 React（devDependencies，`node_modules/react/umd` 的

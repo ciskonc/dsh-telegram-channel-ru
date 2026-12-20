@@ -1,165 +1,89 @@
 # 交接文档 — DSH-telegram 插件改造
 
-> **本文档随本仓库一起分发**（GitHub ciskonc/dsh-telegram-channel-ru，分支 main）。
-> 另一台电脑直接 clone 即可拿到，无需 AOS 本地文件：
->
-> `ash
-> git clone https://github.com/ciskonc/dsh-telegram-channel-ru.git
-> cd dsh-telegram-channel-ru
-> # 交接文档：docs/HANDOFF.md
-> `
->
-> 交接时的代码基线：活动卡改造 `1a79627`；本交接文档随其后的提交分发。
-> **实际基线以 `git log -1 origin/main` 为准**（撰写时为 `1bddc9c`，之后可能只有文档提交）。
-> 其后的修复请在基线之上叠加。
-
-
-**撰写时间**：2026-12-19 15:57 +08:00（本机 `Get-Date` 实测；会话消息头显示的日期与本机时钟不一致，以本机为准）
+**撰写时间**：2026-12-20 16:49 +08:00
 
 > **时效声明**：文中每一条断言在撰写时为真，此后可能已变化。接手后**任何状态（分支、提交、运行中的实例、npm 包、GitHub 仓库）都应先核查再行动**，不要把本文当作事实来源直接照做。
+>
+> 本文随仓库分发（`ciskonc/dsh-telegram-channel-ru`，`main`）：`git clone` 后路径为 `docs/HANDOFF.md`（AOS 本机为 `01_PROJECTS/DSH-telegram/src/docs/HANDOFF.md`）。**实际基线以 `git log -1 origin/main` 为准**（撰写时为 `434f7c7`）。成果细节以 `STATUS.md`、`CHANGELOG.md` 与提交历史为准，本文不重复。
 
 ---
 
 ## 一、这是什么项目
 
-`dsh-telegram-channel-zh` —— DeepSeek Harness（DSH）的 Telegram 遥控插件，简体中文独立版。本会话在已有成果（代码审查 + 中文化 + 独立发布改造）之上，**新做了「活动卡」交互改造**（一轮一条消息就地更新），尚未收尾。
+`dsh-telegram-channel-zh` —— DeepSeek Harness（DSH）的 Telegram 遥控插件，简体中文独立版。
 
 | 项 | 值（撰写时） |
 |----|-----|
-| 项目目录 | `D:\libraries\Desktop\agent\01_PROJECTS\DSH-telegram\` |
-| 代码副本 | `D:\libraries\Desktop\agent\01_PROJECTS\DSH-telegram\src\`（git 工作副本） |
-| 分支 | `main`（**注意**：早期用过的 `feature/zh-cn` 已合并进 main，工作在 main 上） |
-| 最新提交 | 代码基线 `1a79627` feat: 活动卡 —— 一轮一条消息就地更新（cardStyle 三档）；交接文档随其后的提交分发，**实际 HEAD 见 `git log -1 origin/main`** |
-| 工作区 | 干净（0 行未提交）；**已全部推送到 GitHub `origin/main`** |
-| npm 包 / 插件 id | `dsh-telegram-channel-zh` |
-| GitHub 仓库 | `ciskonc/dsh-telegram-channel-ru`（仓库名带 `-ru`，包名带 `-zh`，**刻意不同**，勿混用） |
-| 本机安装方式 | `link:` 指向 AOS 工作副本，DSH profile `web`（`C:\Users\Gamer\.dsh\profiles\web`） |
+| 代码副本（AOS） | `01_PROJECTS/DSH-telegram/src/`（git 工作副本） |
+| 分支 / HEAD | `main` @ `434f7c7`，已推送到 `origin/main`，工作区干净 |
+| npm 包 / 插件 id | `dsh-telegram-channel-zh` v0.14.0（版本号未随 0.14.0 后提交递增） |
+| GitHub 仓库 | `ciskonc/dsh-telegram-channel-ru`（仓库名 `-ru`、包名 `-zh`，**不可混用**） |
+| 当前部署 | 101（Manjaro）web profile，`github:` 安装，bot `@gamerwechat_bot`，`pushMode: edit` |
+| 门禁 | typecheck / build / **142** 测试 / test:lib 3 项 / test:browser **27** 项 全绿 |
 
-**GitHub 同步状态（撰写时）**：上述全部提交均已推送到 `origin/main`（`ciskonc/dsh-telegram-channel-ru`），另一台电脑 clone 即可获得同一份代码与本文档；**只有 AOS 本地文件（记忆、凭据库、导出目录）不同步**。
-
-**已有产物（不要重写，直接引用）**：
-- 代码合规审查报告：`07_EXPORTS/DSH-telegram/DSH-telegram 代码合规审查报告.md`（含 5 高危 / 11 中危 / 架构评估 / 行动清单）
-- 中文译本交付说明：`07_EXPORTS/DSH-telegram/中文译本交付说明.md`
-- 术语对照表：`07_EXPORTS/DSH-telegram/中文译本交付说明/术语对照表.md`
-- CF 反代改造记录（含部署踩坑）：`02_SANDBOX/DSH-telegram/worker/README.md`
-- 审查证据脚本与日志：`01_PROJECTS/DSH-telegram/docs/reviews/`
+部署与 hosts 绑定的完整事实见 `01_PROJECTS/DSH-telegram/STATUS.md`「当前部署（101）」。
 
 ---
 
-## 二、当前卡在哪（最重要）
+## 二、上一轮（2026-12-19 ~ 12-20）做完的事
 
-### 2.1 两个测试失败，且会让整个测试进程挂死
-
-`tests/bridge.test.ts` 里两个用例失败：
-
-```
-✖ subagent spawn / steer tool calls are not mirrored, other tools are
-✖ a subagent error result is not reported as a tool failure
-```
-
-**原因**（已定位，尚未修）：这两个用例断言"普通工具调用会发出一条消息"。活动卡改造后，工具调用改为**收进卡片**，而卡片需要 `turn/start` 才会建卡——虽然已给 `addActivityBlock` 加了"没有卡片就自动建卡"的兜底，且首次建卡是 `await` 的，但断言仍不通过。
-
-**下一步要查的**：
-1. 实际 `sent.length` 是多少（1？2？0？）—— 失败详情在测试输出里，**在 101 上重跑一次**拿到（见 §四）
-2. 可能原因：测试里 `listener!` 是**同步调用** `onSessionEvent`（async），而 `addActivityBlock` 现在是 async 且被 `await` —— 调用点 `this.addActivityBlock(...)`（在 `tool/call` 分支里）**没有 await**（我只在 `assistant/message` 分支加了 await）。这很可能是根因。
-
-**挂死机制（必须知道）**：这两个用例失败后，`await bridge.stop()` 不会执行 → bridge 的 `pollLoop` 无限循环 → **整个 `npm test` 永不退出**。所以每次跑测试都要带超时保护（如 `Start-Process` + `WaitForExit(150000)`），否则会卡死。
-
-### 2.2 测试执行位置已迁移（本机不再跑）
-
-`system_info.md` 已更新：**自动化测试 / 构建 / 门禁在 192.168.92.101（用户 gamer）上执行**，本机仅做编辑、只读查看与代码审查。
-
-- 该机与 `192.168.5.101` 是**同一台机器的两个地址**（EasyTier 漂移）
-- 已保存的 SSH 资源名：`192.168.5.101` → `gamer@192.168.5.101:22`（用 `ssh_connect_profile` 连接）
-- 凭据条目 `ssh_101_gamer_password` 在 `04_MEMORY/credentials.json`（**含口令，勿外泄**）
-- 本机没有 SSH 私钥（`~/.ssh` 只有 known_hosts），所以 `ssh_connect` 走 key 会失败
-- 上一次 `ssh_connect_profile` 调用被中断，**连接是否已建立需先 `ssh_list` / `ssh_inspect` 核查**
-
-**在 101 上跑测试的步骤**（该机是 Linux）：
-```bash
-git clone https://github.com/ciskonc/dsh-telegram-channel-ru.git   # 或从别处取代码
-cd dsh-telegram-channel-ru
-git apply <从本机导出的 patch>          # 本机 git diff main > /tmp/x.patch
-npm install
-npm run check                          # typecheck → build → test → test:lib
-```
-本机→101 传文件可用 `scp`（密码在凭据库）或先在本机 `git diff main > patch` 再传。
-
-### 2.3 未完成的功能项
-
-| 项 | 状态 |
-|----|------|
-| `client/client.js` 的设置页加 `cardStyle` 下拉 | **未做**（子 Agent 失败，无改动）。需三语字典各加 5 个键（`cardStyle` / `cardStyleHint` / `cardStyleFull` / `cardStyleCompact` / `cardStyleMinimal`）+ `baselineOf` / `dirty` / 保存三处接入。照抄现有 `rendering` 的 select 写法 |
-| 活动卡的新测试 | **未写**（ponytail 规则要求新逻辑留小测试） |
-| `cardStyle` 配置的单元测试 | 未写（`tests/config.test.ts` 里 `Config` 字段集合断言需加 `cardStyle`，见 §五） |
-| 全量门禁复跑 | 未跑（须在 101 上） |
-
----
-
-## 三、已完成、不必重做的东西
-
-按提交引用，不重复内容：
+按提交引用，不重述内容：
 
 | 提交 | 内容 |
 |------|------|
-| `1a79627` | 活动卡机制（三档 cardStyle、打字机流式、工具摘要、指标行） |
-| `36ea0fb` | 子代理识别改用 `delegationDepth`（重复推送的真正根因） |
-| `2e0248b` | 历史页 markdown 渲染、表格支持、完成通知去抖 |
-| `e6ea9d1` | P1 轮询毒丸 + 网络重试 |
-| `2c4ef83` | 磁盘目录加载不再被 `agents.get` 拖垮（125s → <1s） |
-| `ef676e4` | 独立发布改造（包名 `dsh-telegram-channel-zh`） |
-| `868d6eb` | 中文化（界面文案 + 客户端 zh 字典 + 全部文档 + 121 处测试断言） |
+| `01f46e3` | 修复无 `turn/start` 时工具调用与推理被丢弃；补活动卡与 `pushMode` 前身的测试 |
+| `b5b54e3` | 设置页加 `cardStyle` 下拉（**已被 `434f7c7` 的 `pushMode` 取代**） |
+| `434f7c7` | **pushMode 三模式重构**：修复重复推送 / 工具调用乱序 / Markdown 原样上屏 |
+| `1a79627`（更早） | 活动卡改造（打字机、`cardStyle` 三档）——本轮已改造成三模式 |
 
-**CF Worker `tg-proxy` 已线上生效**（`https://tg.tan0.me`，getUpdates timeout 压到 10s）。原版备份与部署踩坑见 `02_SANDBOX/DSH-telegram/worker/README.md`。
+**pushMode 三模式（配置键，取代 `cardStyle`）**：
 
----
+- `edit`（默认）：`turn/start` 发一条**静音**过程卡并就地编辑；`turn/end` 发一条**通知**消息放最终结果（Markdown 渲染），然后**删除**过程卡
+- `result`：过程卡只挂一行状态，结束才发结果
+- `stream`：不发卡；每个工具调用 / 推理各一条独立消息，结果单独一条
 
-## 四、接手后的第一步（按顺序）
-
-1. **核查状态**：`git -C 01_PROJECTS/DSH-telegram/src log --oneline -3`、`git status`、`ssh_list`（连接是否存在）、DSH 实例数（`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | ? { $_.CommandLine -match 'dsh/lib/bin.js web' }`）
-2. **拿到测试失败详情**：在 101 上跑 `npm test`（带超时保护），看两个失败用例的实际 `sent.length`
-3. **修 `tool/call` 分支的 await**：`this.addActivityBlock(...)` → `await this.addActivityBlock(...)`（`onSessionEvent` 是 async，应该能 await）
-4. **补 `client/client.js` 的设置页**（§2.3）
-5. **补测试**：活动卡行为（建卡/节流/编辑失败降级/三档渲染）+ `cardStyle` 配置解析 + `tests/config.test.ts` 的 Config 字段集合加 `cardStyle`
-6. **在 101 上跑全量门禁**：`npm run check` + `npm run test:browser`
-7. **提交**，然后**让用户自己重启 DSH**（见 §五）
+其他同轮变更：`markdownToHtml` 补标题（→粗体）与列表（→圆点）；`client.ts` 的 `sendMessage` 加 `disableNotification`、新增 `deleteMessage`；设置页「推送方式」下拉（三语字典各 5 键）。
 
 ---
 
-## 五、环境约束与陷阱（血泪，务必遵守）
+## 三、尚未完成 / 下一步
 
-### 5.1 不得擅自重启现网 DSH
+1. **用户实测 pushMode 三档**：部署到 101 后只发过通知（message_id 224），**尚未收到用户反馈**；`edit` 的过程消息删除时机、`stream` 是否太刷屏待观察。
+2. **安全缺陷 H3–H5 未修**（H1 安装源、H2 轮询毒丸已修）：见 `07_EXPORTS/DSH-telegram/` 审查报告与 `docs/PROJECT-NOTES.md` §5。
+3. **npm 首包未发布**（2026-12-12 起：npm 账号暂不可发布新包）；GitHub 安装可用。见 `docs/PROJECT-NOTES.md` §3。
+4. `bridge.ts` 拆分为 4319 行（2026-12-20 实测）、`status.ts` / `models.ts` / `catalog.ts` 磁盘路径单测。
+5. 101 的 hosts 优选 IP 绑定「有合规风险、无故障转移」：见 `STATUS.md` 的同名小节（含回滚命令与风险）。
+6. 仓库 `package-lock.json` 版本号仍为 0.13.2（`package.json` 0.14.0）——既有不一致，未修。
+7. `docs/PROJECT-NOTES.md` §5 待办里 `settings/info` 同源校验：`resolve` 已有同源校验，`info` 仍无鉴权（H3 未修）。
 
-用户已两次为此纠正（已记入 `04_MEMORY/user/user_corrections.md`）：
-- 「你为啥老把你自己杀掉 你测试要用独立环境」
-- 「你又把自己的dsh干没了」
+---
 
-**规则**：现网 3080 实例与其 profile **只读**。需要重启时**只给命令让用户自己执行**。已备好幂等脚本：
+## 四、接手后第一步（按顺序）
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Gamer\.dsh\restart-dsh.ps1
-```
+1. **核查状态**：
+   ```powershell
+   git -C 01_PROJECTS/DSH-telegram/src log --oneline -3
+   git -C 01_PROJECTS/DSH-telegram/src status --porcelain=v1 -b
+   ```
+   `ssh_list` 查 101 连接；101 上 `systemctl --user is-active dsh-web.service`；`curl -s http://127.0.0.1:3080/plugins/dsh-telegram-channel-zh/settings/info` 确认 `running: true` 与 bot 身份。
+2. 读 `STATUS.md` 的「当前部署（101）」与「待办」，确认用户要做的下一项。
+3. 若要改代码：先读 `src/AGENTS.md`（仓库规则）与 `docs/PROJECT-NOTES.md`（发布/维护）；改完 `npm run check`（本机）+ `npm run test:browser`（设 `CHROME_PATH`）。
+4. 若要部署：**先征得用户同意推送** `origin/main`；101 上 `GIT_CONFIG_GLOBAL=/dev/null dsh plugin --profile web remove dsh-telegram-channel-zh` 再 `add github:ciskonc/dsh-telegram-channel-ru`；`systemctl --user restart dsh-web.service`（需用户同意）。
+5. 若配置里仍有 `cardStyle` 字段：它已从 `Config` Schema 删除，**改为 `pushMode`**（101 已改为 `edit`）。
 
-它做：停掉**所有** dsh web 实例 → 等 3080 释放（**多等 3 秒**，端口刚释放就绑定会失败）→ 起一个新实例 → 把 stdout/stderr 写到 `~/.dsh/dsh-web.log` → 打印实例数。
+---
 
-### 5.2 多个 dsh 实例会抢同一个 Telegram bot
+## 五、环境约束与陷阱（务必遵守）
 
-起第二个实例时，若 3080 被占用，新进程**虽绑不上端口，仍会加载插件并轮询同一个 bot** → 两个实例 offset 互相回退 → 同一条更新被处理两次 → **重复推送 + 消息被抢**。这是本次会话最顽固的问题之一。**任何时候只应有一个 dsh 实例。**
-
-### 5.3 `read` 工具会吞字符
-
-`read` 显示 `>`、`&&`、`}` 等字符时可能失真（本次会话因此误判了好几处代码"被破坏"，实际文件是好的）。**判断代码是否真的坏了，用 `node` 读文件打印 JSON.stringify**，不要只信 `read` 的渲染。
-
-### 5.4 本机已知不适配项
-
-- `npm run clean` 在 Windows 失败（脚本是 Unix 的 `rm -rf lib`）→ 手工删 `lib/`
-- `npm run test:browser` 在 Windows 需设 `$env:CHROME_PATH`（Playwright chromium 路径），否则**静默跳过**（退出码 0 但没跑）
-- 本机 `git` 的 `core.autocrlf=true`（系统级）→ 工作区行尾是 CRLF，`lib/` 会出现大量 stat 噪音（内容其实一致）
-
-### 5.5 DSH 0.2.2-rc.5 的两个关键事实（实测得出）
-
-1. **`assistant/chunk` 事件运行时存在，但类型联合 `@deepseek-ai/dsh-session` 里没有** —— 它携带文本增量，是"打字机"效果的数据来源（插件原本只处理推理增量、丢弃文本增量）。本会话已改为累积文本增量，并加了 `debugLog` 采样 chunk 形状（`ctype`/`btype`），**首次运行后应去 `~/.dsh/telegram-channel-debug.log` 确认 chunk 的真实形状**。
-2. **实时 session 视图里没有 `origin` 字段，只有 `delegationDepth`**（`origin:'subagent'` 只存在于磁盘会话记录）。上游只认 `origin` → 169 个子代理全漏判 → 重复推送。已改为双判。
+1. **不得擅自重启现网 DSH**（用户两次纠正）。101 的 DSH 由 systemd user unit `dsh-web.service` 管理；重启前先征得用户同意。本机（GAMER_WORK，Windows）未装该插件，**不要重启本机 DSH**。
+2. **101 的 git 全局配置把 `github.com` 重写到 `gitclone.com`（502）**：安装/重装插件必须 `GIT_CONFIG_GLOBAL=/dev/null dsh plugin --profile web add github:ciskonc/dsh-telegram-channel-ru`。
+3. **同一个 bot 只能有一个 `getUpdates` 轮询方**：多实例会 409 / 重复推送。当前 101 是唯一 poller；上一台 Windows 电脑若也装了该插件，先停掉。
+4. **测试执行位置**：2026-12-19 用户裁决，自动化测试 / 构建 / 门禁可在**本机（GAMER_WORK，Windows）**执行；101 方案已作废（`system_info.md`）。`npm test` 必须看退出码；`npm run test:browser` 在 Windows **必须设 `$env:CHROME_PATH`**，否则静默跳过（退出码 0 但没跑）；若 headless chrome 泄漏占满导致 `spawnSync ETIMEDOUT`，清掉 `HeadlessChrome` 残留进程再跑。
+5. **行尾**：仓库无 `.gitattributes`，`core.autocrlf=true` → 检出为 CRLF，`lib/` 有大量 stat 噪音；内容是否一致用 `git hash-object` / `git diff --ignore-cr-at-eol` 判定。
+6. **101 hosts 绑定**：`/etc/hosts` 有 `104.21.42.212 tg.tan0.me`（落 SIN）；备份 `/etc/hosts.bak-20261219-2315`；改 hosts 或回滚需 sudo，重启 `dsh-web.service` 后再验证。⚠️ 违反 Cloudflare ToS §2.2.1(b)，账号级风险自担。
+7. **101 插件配置**：`~/.dsh/profiles/web/cordis.patch.yml` 的 `dsh-telegram-channel-zh` 条目（token / baseUrl `https://tg.tan0.me` / users `575885664` / `pushMode: edit`）；备份 `.bak-pre-telegram-20261219`、`.bak-pre-token-20261219`、`.bak-pre-pushmode-20261220`。
+8. **DSH 0.2.2-rc.5 两个实测事实**：`assistant/chunk` 运行时存在但不在 `@deepseek-ai/dsh-session` 类型联合里；实时 session 视图只有 `delegationDepth`、没有 `origin`（子代理判断用双判）。
+9. **`pushMode` 语义**：`stream` 模式回复立刻发送（不经卡片）；`result` / `edit` 在 `turn/end` 才发结果。测试断言「assistant 消息立即出现」时必须显式传 `pushMode: 'stream'`（示例见 `tests/bridge.test.ts`、`tests/reasoning.test.ts`）。
 
 ---
 
@@ -169,16 +93,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Gamer\.dsh\restart-
 
 | 技能 | 何时用 |
 |------|--------|
-| `ponytail` | 继续做活动卡/设置页/测试时保持"最小完整改动"，不要过度设计（本项目已有两处 `ponytail` 风格的取舍记录） |
-| `ponytail-review` | 活动卡改造提交后做一次质量审查（节流、错误路径、并发） |
-| `dsh-doc` | 需要查 DSH 插件/slot/`@deepseek-ai/dsh-session` 事件契约时 |
-| `webapp-testing` / `playwright-cli` | 需要在浏览器里验证 Web 设置页的 `cardStyle` 下拉时 |
-| `client-doc-guidelines` | 若要为本次改造写对外说明文档 |
+| `ponytail` | 改插件代码时保持最小完整改动 |
+| `ponytail-review` | 改动提交后做质量审查（并发 / 节流 / 错误路径） |
+| `dsh-doc` | 查 DSH 插件 / slot / `@deepseek-ai/dsh-session` 事件契约 |
+| `webapp-testing` / `playwright-cli` | 在浏览器里验证设置页（`pushMode` 下拉等） |
+| `client-doc-guidelines` | 写对外说明文档 |
+| `no-prose` | 整理或新增 Agent 面向文档时 |
 
 ---
 
 ## 七、敏感信息（已脱敏，不要写进任何文件）
 
-- Telegram bot token、npm token、SSH 口令：均在 `04_MEMORY/credentials.json`（唯一存储点）与 `~/.dsh/.credentials.yaml`，**不得**写入仓库、文档、日志或提交信息
-- CF API Token：同在凭据库；`tg-proxy` 的部署命令见 `02_SANDBOX/DSH-telegram/worker/README.md`（里面不含 token）
-- `~/.dsh/profiles/web/cordis.patch.yml` 里有明文 token（DSH 的 `role('secret')` 只保护浏览器读取，不保护磁盘）
+- Telegram bot token、npm token、SSH 口令：均在 `04_MEMORY/credentials.json`（AOS 唯一凭据库，**不在仓库同步范围**）与 101 的 `~/.dsh/profiles/web/cordis.patch.yml`（token 明文，DSH 的 `role('secret')` 只保护浏览器读取，不保护磁盘）。
+- Cloudflare API Token：同在凭据库；`tg-proxy` 部署见 `02_SANDBOX/DSH-telegram/worker/README.md`（**该文件仅在上游电脑的 AOS 本地**，AOS `.stignore` 排除 `02_SANDBOX`，本机/101 看不到）。
+- 任何文档、日志、提交信息中**不得**出现真实 token。
+
+---
+
+## 附：相关产物（路径引用）
+
+- 状态与部署：`01_PROJECTS/DSH-telegram/STATUS.md`
+- 项目规则（AOS）：`01_PROJECTS/DSH-telegram/AGENTS.md`；仓库规则：`src/AGENTS.md`
+- 发布与维护：`src/docs/PROJECT-NOTES.md`；构建测试：`src/BUILD.md`；版本历史：`src/CHANGELOG.md`
+- 代码合规审查报告：`07_EXPORTS/DSH-telegram/`（含 5 高危 / 11 中危 / 行动清单）
+- 审查证据脚本与日志：`01_PROJECTS/DSH-telegram/docs/reviews/`
+- 术语表：`01_PROJECTS/DSH-telegram/solution/术语表.md`
