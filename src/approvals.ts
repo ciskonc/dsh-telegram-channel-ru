@@ -133,6 +133,10 @@ export class ApprovalsBoard {
       for (const [chatId, p] of [...this.pendingApprovalsTG]) {
         if (p.ask !== ask) continue
         this.pendingApprovalsTG.delete(chatId)
+        // P2-2（审查）：GUI 路径失败时 TG 侧 ask 尚未 settle，abort 监听器仍挂在
+        // 宿主 signal 上——对齐 questions.ts 的 discardTgAsk/settleGuiSide 补 detach，
+        // 避免宿主复用 signal 时监听器累积（detach 幂等）。
+        p.ask.detach?.()
         this.clearApprovalKeyboard(Number(chatId), p)
       }
     })
