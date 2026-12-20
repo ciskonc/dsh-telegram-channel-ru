@@ -9,20 +9,12 @@ import { isAuthorized } from './auth.js'
 import type { TelegramUserEntry } from './config.js'
 import { DEFAULT_PUSH_MODE, type PushMode } from './config.js'
 import { resolveApiProxy } from './apiproxy.js'
+import { type SessionRow } from './catalog.js'
 import {
-  catalogFromLiveAgents,
-  resolveSessionTitle,
-  loadCatalog,
-  type CatalogSnapshot,
-  type SessionRow,
-} from './catalog.js'
-import {
-  debugLog,
   hostService,
   serviceOf,
   type ApprovalRequest,
   type CommandsRuntimeHost,
-  type ProjectionRegistryHost,
   type SessionControllerHost,
   type UserQuestionRequest,
   type WorkspaceRegistryHost,
@@ -65,6 +57,7 @@ import { EventMirror } from './event-mirror.js'
 import { NoticeActions } from './notice-actions.js'
 import { QuestionsBoard } from './questions.js'
 import { ApprovalsBoard } from './approvals.js'
+import { SessionOps } from './session-ops.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -91,14 +84,9 @@ import {
 import { MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, BIND_CB_PREFIX, parseCommand } from './commands.js'
 import { splitRichMarkdown } from './rich-format.js'
 import { formatLastTurn, loadLastTurn } from './history.js'
-import { describeAgent, displayLabel, isSubagentSession, workspaceName } from './label.js'
+import { describeAgent, displayLabel } from './label.js'
 import { loadSessionModels } from './models.js'
-import {
-  formatStatusText,
-  type StatusInfo,
-  type StatusRuntime,
-  type StatusWorkspace,
-} from './status.js'
+import { formatStatusText, type StatusInfo } from './status.js'
 
 export interface TelegramBridgeOptions {
   token: string
@@ -206,8 +194,7 @@ function translateCompactResult(result: { kind: string; text?: string } | undefi
 
 // SUBAGENT_TOOLS 已迁至 event-mirror.ts（Track R 阶段 2：子代理 bookkeeping 不上手机）。
 
-/** Cap for the learned subagent-session ids; a session list, not a log. */
-const SUBAGENT_CACHE_LIMIT = 500
+// SUBAGENT_CACHE_LIMIT 已迁至 session-ops.ts（Track R 阶段 3）。
 
 /**
  * How long a finished session must stay idle before the bot announces it.
@@ -288,16 +275,9 @@ export class TelegramBridge {
   private botCheckedAt = 0
   /** id → ms of a failed `getChat`, so a settings page refresh cannot hammer the API. */
   private readonly chatLookupFailed = new Map<number, number>()
-  /** Последний загруженный каталог — источник имён сессий для уведомлений. */
-  private lastCatalog?: CatalogSnapshot
-  /**
-   * Session ids the bridge has learned are a subagent's own log. `session.header.origin`
-   * answers this synchronously for a live session; the catalog's `origin` is the
-   * fallback for an id seen only on disk. Remembered so one look suffices.
-   */
-  private readonly subagentSessions = new Set<string>()
-  /** Session ids already inspected for a subagent marker (diagnostics only). */
-  private readonly probedOrigins = new Set<string>()
+  // lastCatalog / subagentSessions / probedOrigins 已迁至 SessionOps（Track R 阶段 3）。
+  /** 会话操作（Track R 阶段 3）：agent/目录辅助与 lastCatalog/subagentSessions/probedOrigins 状态已迁至 SessionOps。 */
+  private readonly sessionOps: SessionOps
   // completionNotices（完成通知调度）已迁至 NoticeActions（Track R 阶段 3）。
   /** 通知动作（Track R 阶段 3）：nonce 表、完成通知调度、生命周期目标已迁至 NoticeActions。 */
   private readonly notice: NoticeActions
@@ -377,6 +357,24 @@ export class TelegramBridge {
     this.pushMode = options.pushMode ?? DEFAULT_PUSH_MODE
     // Bounded stop wait (M1/M2); a test seam, not a Config field.
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5000
+    // 会话操作收敛（Track R 阶段 3）：agent/目录辅助与 lastCatalog/subagentSessions/
+    // probedOrigins 状态迁入 SessionOps；bindings 以 bridge 拥有的引用注入，redact
+    // 经回调注入。pickers/media/questions/approvals/event-mirror/notice 的注入回调
+    // 与命令处理经此访问。行为不变。
+    this.sessionOps = new SessionOps({
+      ctx: this.ctx,
+      bindings: this.bindings,
+      redact: (value) => this.redact(value),
+    })
+    // 会话操作收敛（Track R 阶段 3）：agent/目录辅助与 lastCatalog/subagentSessions/
+    // probedOrigins 状态迁入 SessionOps；bindings 以 bridge 拥有的引用注入，redact
+    // 经回调注入。pickers/media/questions/approvals/event-mirror/notice 的注入回调
+    // 与命令处理经此访问。行为不变。
+    this.sessionOps = new SessionOps({
+      ctx: this.ctx,
+      bindings: this.bindings,
+      redact: (value) => this.redact(value),
+    })
     // 发送层收敛（Track R 阶段 1）：client / sleep / 长度上限 / 脱敏 / logger 注入 DeliveryLayer。
     this.delivery = new DeliveryLayer({
       client: this.client,
@@ -403,7 +401,7 @@ export class TelegramBridge {
       ctx: this.ctx,
       bindingFor: (chatId) => this.bindings.get(String(chatId)),
       onBindingStale: (chatId) => { this.bindings.delete(String(chatId)) },
-      ensureLiveAgent: (sessionId) => this.ensureLiveAgent(sessionId),
+      ensureLiveAgent: (sessionId) => this.sessionOps.ensureLiveAgent(sessionId),
       isBusy: (sessionId, agent) => this.busySessions.has(sessionId)
         || Boolean((agent as { phase?: { kind?: string } })?.phase?.kind
           && (agent as { phase?: { kind?: string } })?.phase?.kind !== 'idle'),
@@ -419,11 +417,11 @@ export class TelegramBridge {
     this.pickers = new PickersBoard({
       client: this.client,
       ctx: this.ctx,
-      resolveCatalog: () => this.resolveCatalog(),
-      projectLabel: (sessionId, cwd) => this.projectLabel(sessionId, cwd),
+      resolveCatalog: () => this.sessionOps.resolveCatalog(),
+      projectLabel: (sessionId, cwd) => this.sessionOps.projectLabel(sessionId, cwd),
       bindingFor: (chatId) => this.bindings.get(String(chatId)),
       onBindingStale: (chatId) => { this.bindings.delete(String(chatId)) },
-      ensureLiveAgent: (sessionId) => this.ensureLiveAgent(sessionId),
+      ensureLiveAgent: (sessionId) => this.sessionOps.ensureLiveAgent(sessionId),
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
     })
@@ -452,7 +450,7 @@ export class TelegramBridge {
       turnCounters: this.turnCounters,
       lastPromptBySession: this.lastPromptBySession,
       completionNoticeDelayMs: this.completionNoticeDelayMs,
-      isSubagentSession: (sessionId) => this.isSubagentSessionId(sessionId),
+      isSubagentSession: (sessionId) => this.sessionOps.isSubagentSessionId(sessionId),
       enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
     })
     // 事件镜像收敛（Track R 阶段 2）：onSessionEvent 归一化与生命周期/工具/推理
@@ -466,7 +464,7 @@ export class TelegramBridge {
       busySessions: this.busySessions,
       lastTodos: this.lastTodos,
       isStopped: () => this.stopped,
-      isSubagentSession: (sessionId, session) => this.isSubagentSessionId(sessionId, session),
+      isSubagentSession: (sessionId, session) => this.sessionOps.isSubagentSessionId(sessionId, session),
       targetsFor: (sessionId) => [...this.bindings.values()].filter((b) => b.sessionId === sessionId),
       lifecycleTargetsFor: (sessionId) => this.notice.lifecycleTargets(sessionId),
       startTypingHeartbeat: (chatId) => this.startTypingHeartbeat(chatId),
@@ -475,9 +473,9 @@ export class TelegramBridge {
       notificationMode: (chatId) => this.notificationMode(chatId),
       scheduleCompletionNotice: (sessionId, chatId, label, startsAtSchedule) => this.notice.scheduleCompletionNotice(sessionId, chatId, label, startsAtSchedule),
       turnNoticeKeyboard: (sessionId, kind, chatId) => this.notice.turnNoticeKeyboard(sessionId, kind, chatId),
-      sessionLabelFor: (sessionId) => this.sessionLabelFor(sessionId),
-      catalogHasSession: (sessionId) => Boolean(this.lastCatalog?.sessionsById.has(sessionId)),
-      prefetchCatalog: () => this.prefetchCatalog(),
+      sessionLabelFor: (sessionId) => this.sessionOps.sessionLabelFor(sessionId),
+      catalogHasSession: (sessionId) => this.sessionOps.catalogHasSession(sessionId),
+      prefetchCatalog: () => this.sessionOps.prefetchCatalog(),
       enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
       deliver: (chatId, markdown) => this.deliver(chatId, markdown),
       sendHtml: (chatId, html) => this.sendHtml(chatId, html),
@@ -488,10 +486,10 @@ export class TelegramBridge {
     // 行为不变（abort 监听器生命周期的修复在后续单独 commit）。
     this.questions = new QuestionsBoard({
       client: this.client,
-      isSubagentSession: (sessionId, session) => this.isSubagentSessionId(sessionId, session),
-      boundChatsFor: (sessionId) => this.boundChatsFor(sessionId),
+      isSubagentSession: (sessionId, session) => this.sessionOps.isSubagentSessionId(sessionId, session),
+      boundChatsFor: (sessionId) => this.sessionOps.boundChatsFor(sessionId),
       notificationMode: (chatId) => this.notificationMode(chatId),
-      sessionLabel: (sessionId) => this.sessionLabel(sessionId),
+      sessionLabel: (sessionId) => this.sessionOps.sessionLabel(sessionId),
       enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
@@ -610,8 +608,8 @@ export class TelegramBridge {
     // At this instant the host services are not registered yet (the plugin
     // mounts first), so warm again shortly after — that pass sees the services
     // and every stored session with its projection.
-    this.prefetchCatalog()
-    const reWarm = setTimeout(() => this.prefetchCatalog(), 4000)
+    this.sessionOps.prefetchCatalog()
+    const reWarm = setTimeout(() => this.sessionOps.prefetchCatalog(), 4000)
     if (typeof (reWarm as { unref?: () => void }).unref === 'function') (reWarm as { unref: () => void }).unref()
     if (!this.polling) {
       this.polling = true
@@ -1326,34 +1324,7 @@ export class TelegramBridge {
   // setPicker / invalidatePicker（M6 token 语义）已迁至 PickersBoard
   // （Track R 阶段 2）；bridge 不再直接写 picker 快照。
 
-  private async resolveCatalog(): Promise<CatalogSnapshot> {
-    try {
-      const fromApi = await loadCatalog(this.ctx)
-      if (fromApi) {
-        this.lastCatalog = fromApi
-        return fromApi
-      }
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: catalog via apiProxy failed: ${this.redact(err)}`)
-    }
-    try {
-      const fallback = catalogFromLiveAgents(this.liveAgents(), this.ctx)
-      this.lastCatalog = fallback
-      return fallback
-    } catch (err) {
-      // The fallback is the last resort; if it fails too, answer with an empty
-      // catalog instead of letting the exception escape and freeze the bot.
-      this.ctx.logger.warn(`dsh-telegram-channel: catalog fallback failed: ${this.redact(err)}`)
-      const empty: CatalogSnapshot = {
-        workspaces: [],
-        sessionsById: new Map(),
-        archivedIds: new Set(),
-        complete: false,
-      }
-      this.lastCatalog = empty
-      return empty
-    }
-  }
+  // resolveCatalog 已迁至 SessionOps（Track R 阶段 3）。
 
   /** Chat remembering: any authorized contact may receive notifications. */
   private rememberChat(chatId: number): void {
@@ -1379,121 +1350,15 @@ export class TelegramBridge {
   // cancelCompletionNotice / scheduleCompletionNotice（完成通知调度）已迁至
   // NoticeActions（Track R 阶段 3）。
 
-  /** Human name of a session for lifecycle notifications. */
-  /**
-   * Async label for notifications: when the catalog row has no real title yet
-   * (`named === false`), ask the host for the session projections — that yields
-   * the session title or its first message instead of an id tail. The result is
-   * cached back into the catalog row so later events are cheap.
-   */
-  private async sessionLabelFor(sessionId: string): Promise<string> {
-    const row = this.lastCatalog?.sessionsById.get(sessionId)
-    let name = row?.title
-    if (!name || row?.named === false) {
-      const fresh = await resolveSessionTitle(this.ctx, sessionId, row?.cwd).catch(() => undefined)
-      if (fresh) {
-        name = fresh
-        if (row) {
-          row.title = fresh
-          row.named = true
-        }
-      }
-    }
-    if (!name) {
-      const bound = [...this.bindings.values()].find((b) => b.sessionId === sessionId)
-      name = bound?.label ?? `…${sessionId.slice(-8)}`
-    }
-    const project = this.projectLabel(sessionId, row?.cwd)
-    return project ? `${name} · 项目 ${project}` : name
-  }
-
-  private sessionLabel(sessionId: string): string {
-    const row = this.lastCatalog?.sessionsById.get(sessionId)
-    const bound = [...this.bindings.values()].find((b) => b.sessionId === sessionId)
-    const name = row?.title || bound?.label || `…${sessionId.slice(-8)}`
-    const project = this.projectLabel(sessionId, row?.cwd)
-    return project ? `${name} · 项目 ${project}` : name
-  }
-
-  /** Project (workspace) a session belongs to: registry match, else cwd basename. */
-  private projectLabel(sessionId: string, cwd?: string): string | undefined {
-    const catalog = this.lastCatalog
-    const workspace = catalog?.workspaces.find(
-      (w) => (w.sessionIds ?? []).includes(sessionId) || (cwd !== undefined && w.path === cwd),
-    )
-    if (workspace?.title) return workspace.title
-    return workspaceName(cwd ?? undefined)
-  }
-
-  /** Warm the catalog so notifications can name sessions and projects. */
-  private prefetchCatalog(): void {
-    void this.resolveCatalog().catch((err) => {
-      this.ctx.logger.warn(`dsh-telegram-channel: catalog prefetch failed: ${this.redact(err)}`)
-    })
-  }
-
-  /**
-   * Is this the log of a subagent's own run? Such a session is real and durable
-   * but it is *not* a conversation: nothing is ever bound to it, nobody asks it
-   * questions from Telegram, and its lifecycle ("started / running / finished")
-   * is exactly the noise the owner does not want on the phone — the parent's
-   * turn already reports the outcome. The header is authoritative for a live
-   * session; the catalog row (filled from `sessionController.list()`, where the
-   * picker already hides these) covers an id seen only on disk.
-   */
-  private isSubagentSessionId(sessionId: string, session?: unknown): boolean {
-    if (this.subagentSessions.has(sessionId)) return true
-    const origin = isSubagentSession(session)
-      || this.lastCatalog?.sessionsById.get(sessionId)?.origin === 'subagent'
-    if (!origin) {
-      // Which marker does this DSH build actually use for subagent sessions?
-      // The upstream check only knows `header.origin === 'subagent'`, and a
-      // newer host may spell it differently — a missed check floods the chat
-      // with "session completed" for every subagent turn. Log it once per id so
-      // the right marker can be identified from real data instead of a guess.
-      if (session !== undefined && !this.probedOrigins.has(sessionId)) {
-        this.probedOrigins.add(sessionId)
-        const header = (session as { header?: Record<string, unknown> } | undefined)?.header
-        if (header !== undefined && header.origin === undefined) {
-          debugLog(`subagent probe: session ${sessionId} header keys = ${Object.keys(header).join(',')}`)
-        }
-        if (this.probedOrigins.size > 200) {
-          const first = this.probedOrigins.keys().next().value
-          if (first !== undefined) this.probedOrigins.delete(first)
-        }
-      }
-      return false
-    }
-    if (this.subagentSessions.size >= SUBAGENT_CACHE_LIMIT) {
-      const first = this.subagentSessions.keys().next().value
-      if (first !== undefined) this.subagentSessions.delete(first)
-    }
-    this.subagentSessions.add(sessionId)
-    return true
-  }
-
-  // lifecycleTargets（生命周期目标计算）已迁至 NoticeActions（Track R 阶段 3）。
-
-  /**
-   * H4: chats actually bound to this session — the answer surface for
-   * ask_user_question and approvals. Broadcast observers (/notify every) are
-   * deliberately excluded: answerable buttons must never reach a chat that
-   * does not own the session.
-   */
-  private boundChatsFor(sessionId: string): number[] {
-    const chats: number[] = []
-    for (const b of this.bindings.values()) {
-      if (b.sessionId === sessionId && b.chatId > 0) chats.push(b.chatId)
-    }
-    return chats
-  }
+  // sessionLabelFor/sessionLabel/projectLabel/prefetchCatalog/isSubagentSessionId/
+  // boundChatsFor 已迁至 SessionOps（Track R 阶段 3）。
 
   // 选择器发送（sendWorkspacePicker/sessionButtonText/ensureSessionNames/
   // sendSessionPicker/sendArchivedInWorkspace）已迁至 PickersBoard
   // （Track R 阶段 2）；bridge 经 this.pickers 调用，回调动作（bindSession 等）保留。
 
   private async bindSession(chatId: number, callbackId: string, row: SessionRow): Promise<void> {
-    const agent = await this.ensureLiveAgent(row.sessionId)
+    const agent = await this.sessionOps.ensureLiveAgent(row.sessionId)
     if (!agent) {
       await this.client.answerCallbackQuery(callbackId, '绑定失败')
       await this.client.sendMessage(chatId, MSG.RESUME_FAILED)
@@ -1519,7 +1384,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.NEED_BIND)
       return
     }
-    const agent = await this.ensureLiveAgent(binding.sessionId)
+    const agent = await this.sessionOps.ensureLiveAgent(binding.sessionId)
     try {
       const turn = await loadLastTurn(this.ctx, binding.sessionId, agent)
       const text = formatLastTurn(turn)
@@ -1533,43 +1398,7 @@ export class TelegramBridge {
   // 模型/推理深度选择器（sendModelPicker/sendEffortPicker/applyModel）已迁至
   // PickersBoard（Track R 阶段 2）；bridge 的 handleCallback 经 this.pickers 调用。
 
-  private liveAgents(): Agent[] {
-    const agents = this.ctx.agents
-    if (typeof agents.roots === 'function') {
-      const roots = agents.roots()
-      if (roots.length > 0) return roots
-    }
-    if (typeof agents.list === 'function') return agents.list()
-    return []
-  }
-
-  private findLiveAgent(sessionId: string): Agent | undefined {
-    const agents = this.ctx.agents
-    if (typeof agents.get === 'function') {
-      try {
-        const found = agents.get(SessionId(sessionId))
-        if (found) return found
-      } catch {
-        // fall through to list scan
-      }
-    }
-    return this.liveAgents().find((a) => String(a.id) === sessionId)
-  }
-
-  /** Resume cold sessions when needed; never dispose the returned handle. */
-  private async ensureLiveAgent(sessionId: string): Promise<Agent | undefined> {
-    const live = this.findLiveAgent(sessionId)
-    if (live) return live
-    const agents = this.ctx.agents as { resume?: (opts: { resumeSessionId: ReturnType<typeof SessionId> }) => Promise<{ agent: Agent }> }
-    if (typeof agents.resume !== 'function') return undefined
-    try {
-      const handle = await agents.resume({ resumeSessionId: SessionId(sessionId) })
-      return handle.agent
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: resume failed for ${sessionId}: ${this.redact(err)}`)
-      return undefined
-    }
-  }
+  // liveAgents/findLiveAgent/ensureLiveAgent 已迁至 SessionOps（Track R 阶段 3）。
 
   private async sendStatus(chatId: number): Promise<void> {
     const binding = this.bindings.get(String(chatId))
@@ -1582,15 +1411,15 @@ export class TelegramBridge {
       sessionId: binding.sessionId,
     }
     // 冷会话：不强制 resume（只读查询），给出可用的绑定/工作区信息即可。
-    const agent = this.findLiveAgent(binding.sessionId)
+    const agent = this.sessionOps.findLiveAgent(binding.sessionId)
     if (!agent) {
       info.live = false
-      info.workspace = await this.workspaceOf(binding.sessionId, undefined)
+      info.workspace = await this.sessionOps.workspaceOf(binding.sessionId, undefined)
       await this.client.sendMessage(chatId, formatStatusText(info))
       return
     }
     info.live = true
-    info.workspace = await this.workspaceOf(binding.sessionId, agent)
+    info.workspace = await this.sessionOps.workspaceOf(binding.sessionId, agent)
     try {
       const snap = await loadSessionModels(this.ctx, binding.sessionId)
       if (snap.current) {
@@ -1603,73 +1432,11 @@ export class TelegramBridge {
     } catch (err) {
       this.ctx.logger.warn(`dsh-telegram-channel: /status model read failed: ${this.redact(err)}`)
     }
-    info.runtime = this.readRuntimeValues(agent)
+    info.runtime = this.sessionOps.readRuntimeValues(agent)
     await this.client.sendMessage(chatId, formatStatusText(info))
   }
 
-  /** 按 sessionId 解析工作区：apiProxy 目录优先，冷/热会话均可用；退化为 agent cwd。 */
-  private async workspaceOf(sessionId: string, agent: Agent | undefined): Promise<StatusWorkspace | undefined> {
-    try {
-      const catalog = await this.resolveCatalog()
-      const ws = (catalog?.workspaces ?? []).find((w) => (w.sessionIds ?? []).includes(sessionId))
-      if (ws) {
-        return { title: ws.title || undefined, path: ws.path || undefined }
-      }
-      const row = catalog?.sessionsById?.get(sessionId)
-      if (row?.cwd) {
-        return { title: workspaceName(row.cwd) || undefined, path: row.cwd }
-      }
-    } catch {
-      // 目录不可用 → 继续走 agent 侧兜底
-    }
-    if (agent) {
-      const parts = describeAgent(agent, 0, this.ctx)
-      if (parts.cwd) {
-        return { title: parts.workspace || undefined, path: parts.cwd }
-      }
-    }
-    return undefined
-  }
-
-  /** 从 sessionProjections 快照读 Web 底部同款统计（sessionStats/tokenUsage/contextPressure）。 */
-  private readRuntimeValues(agent: Agent): StatusRuntime | undefined {
-    const registry = serviceOf<ProjectionRegistryHost>(this.ctx, 'sessionProjections')
-    let values: Record<string, unknown> | undefined
-    if (registry?.snapshot) {
-      try {
-        values = registry.snapshot(agent.session)?.values
-      } catch (err) {
-        this.ctx.logger.warn(`dsh-telegram-channel: projection snapshot failed: ${this.redact(err)}`)
-      }
-    }
-    if (!values) return undefined
-
-    const num = (v: unknown): number | undefined =>
-      typeof v === 'number' && Number.isFinite(v) ? v : undefined
-    const stats = (values['sessionStats'] ?? {}) as Record<string, unknown>
-    const usage = (values['tokenUsage'] ?? {}) as Record<string, unknown>
-    const pressure = (values['contextPressure'] ?? {}) as Record<string, unknown>
-
-    const runtime: StatusRuntime = {
-      turns: num(stats.turns),
-      steps: num(stats.steps),
-      llmMs: num(stats.llmMs),
-      toolMs: num(stats.toolMs),
-      ttftMs: num(stats.ttftMs),
-      ttftSteps: num(stats.ttftSteps),
-      decodeMs: num(stats.decodeMs),
-      decodeTokens: num(stats.decodeTokens),
-      uncachedInputTokens: num(usage.uncachedInputTokens),
-      cacheReadTokens: num(usage.cacheReadTokens),
-      cacheWriteTokens: num(usage.cacheWriteTokens),
-      outputTokens: num(usage.outputTokens),
-      contextUsed: num(pressure.projectedTokens) ?? num(pressure.pressureTokens),
-      contextWindow: num(pressure.contextWindow),
-    }
-    // 完全无数据时视为无统计块。
-    const hasAny = Object.values(runtime).some((v) => v !== undefined)
-    return hasAny ? runtime : undefined
-  }
+  // workspaceOf/readRuntimeValues 已迁至 SessionOps（Track R 阶段 3）。
 
   // serviceOf 已迁至 host-api.ts（Track R 阶段 1：统一宿主服务解析）；调用点改为导入的模块函数。
 
@@ -1690,7 +1457,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.COMPACT_INFLIGHT)
       return
     }
-    const agent = await this.ensureLiveAgent(binding.sessionId)
+    const agent = await this.sessionOps.ensureLiveAgent(binding.sessionId)
     if (!agent) {
       this.bindings.delete(String(chatId))
       await this.client.sendMessage(chatId, MSG.GONE)
@@ -1761,7 +1528,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.NEED_BIND)
       return
     }
-    const agent = await this.ensureLiveAgent(binding.sessionId)
+    const agent = await this.sessionOps.ensureLiveAgent(binding.sessionId)
     if (!agent) {
       this.bindings.delete(String(chatId))
       await this.client.sendMessage(chatId, MSG.GONE)
@@ -1778,7 +1545,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.PICKER_STALE)
       return
     }
-    const agent = await this.ensureLiveAgent(sessionId)
+    const agent = await this.sessionOps.ensureLiveAgent(sessionId)
     if (!agent) {
       await this.client.sendMessage(chatId, MSG.GONE)
       return
@@ -1982,7 +1749,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, MSG.NEED_BIND)
       return
     }
-    const agent = this.findLiveAgent(binding.sessionId)
+    const agent = this.sessionOps.findLiveAgent(binding.sessionId)
     if (!agent) {
       await this.client.sendMessage(chatId, '会话中没有正在执行的任务')
       return
@@ -2077,7 +1844,7 @@ export class TelegramBridge {
     let workspaceId: string | undefined
     let fallbackCwd: string | undefined
     try {
-      const catalog = await this.resolveCatalog()
+      const catalog = await this.sessionOps.resolveCatalog()
       for (const ws of catalog?.workspaces ?? []) {
         if ((ws.sessionIds ?? []).includes(binding.sessionId)) {
           workspaceId = ws.id
@@ -2362,7 +2129,7 @@ export class TelegramBridge {
       await this.client.sendMessage(chatId, `从归档恢复失败：${this.redact(err)}`)
       return false
     }
-    this.lastCatalog = undefined
+    this.sessionOps.invalidateCatalog()
     await this.client.sendMessage(chatId, `↩ 会话已从归档恢复：${label ?? `…${sessionId.slice(-8)}`}`)
     return true
   }

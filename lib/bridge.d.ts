@@ -85,16 +85,8 @@ export declare class TelegramBridge {
     private botCheckedAt;
     /** id → ms of a failed `getChat`, so a settings page refresh cannot hammer the API. */
     private readonly chatLookupFailed;
-    /** Последний загруженный каталог — источник имён сессий для уведомлений. */
-    private lastCatalog?;
-    /**
-     * Session ids the bridge has learned are a subagent's own log. `session.header.origin`
-     * answers this synchronously for a live session; the catalog's `origin` is the
-     * fallback for an id seen only on disk. Remembered so one look suffices.
-     */
-    private readonly subagentSessions;
-    /** Session ids already inspected for a subagent marker (diagnostics only). */
-    private readonly probedOrigins;
+    /** 会话操作（Track R 阶段 3）：agent/目录辅助与 lastCatalog/subagentSessions/probedOrigins 状态已迁至 SessionOps。 */
+    private readonly sessionOps;
     /** 通知动作（Track R 阶段 3）：nonce 表、完成通知调度、生命周期目标已迁至 NoticeActions。 */
     private readonly notice;
     /** 活动卡编排（Track R 阶段 2）：activityCards Map 所有权与三模式发送编排已迁至 ActivityCardBoard。 */
@@ -223,7 +215,6 @@ export declare class TelegramBridge {
      * （不绑定、不归档、不翻页、不写状态），只告诉用户列表已过期。
      */
     private answerStale;
-    private resolveCatalog;
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;
     /**
@@ -232,47 +223,9 @@ export declare class TelegramBridge {
      * callback buttons, entry-point guards and the nonce table alike.
      */
     private ownsSession;
-    /** Human name of a session for lifecycle notifications. */
-    /**
-     * Async label for notifications: when the catalog row has no real title yet
-     * (`named === false`), ask the host for the session projections — that yields
-     * the session title or its first message instead of an id tail. The result is
-     * cached back into the catalog row so later events are cheap.
-     */
-    private sessionLabelFor;
-    private sessionLabel;
-    /** Project (workspace) a session belongs to: registry match, else cwd basename. */
-    private projectLabel;
-    /** Warm the catalog so notifications can name sessions and projects. */
-    private prefetchCatalog;
-    /**
-     * Is this the log of a subagent's own run? Such a session is real and durable
-     * but it is *not* a conversation: nothing is ever bound to it, nobody asks it
-     * questions from Telegram, and its lifecycle ("started / running / finished")
-     * is exactly the noise the owner does not want on the phone — the parent's
-     * turn already reports the outcome. The header is authoritative for a live
-     * session; the catalog row (filled from `sessionController.list()`, where the
-     * picker already hides these) covers an id seen only on disk.
-     */
-    private isSubagentSessionId;
-    /**
-     * H4: chats actually bound to this session — the answer surface for
-     * ask_user_question and approvals. Broadcast observers (/notify every) are
-     * deliberately excluded: answerable buttons must never reach a chat that
-     * does not own the session.
-     */
-    private boundChatsFor;
     private bindSession;
     private sendLastTurn;
-    private liveAgents;
-    private findLiveAgent;
-    /** Resume cold sessions when needed; never dispose the returned handle. */
-    private ensureLiveAgent;
     private sendStatus;
-    /** 按 sessionId 解析工作区：apiProxy 目录优先，冷/热会话均可用；退化为 agent cwd。 */
-    private workspaceOf;
-    /** 从 sessionProjections 快照读 Web 底部同款统计（sessionStats/tokenUsage/contextPressure）。 */
-    private readRuntimeValues;
     private requestCompact;
     /** 等待压缩落定并汇报结果（不阻塞轮询循环）。 */
     private runCompaction;
