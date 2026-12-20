@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
@@ -14,7 +14,9 @@ import { BIND_CB_PREFIX, LAST_CB, MSG } from '../src/commands.ts'
 // into the assertions (and a machine with no sessions cannot reproduce a bug).
 const TEST_HOME = mkdtempSync(join(tmpdir(), 'tg-bridge-test-'))
 process.env.DSH_HOME = TEST_HOME
-process.env.DSH_TELEGRAM_BINDINGS_FILE ??= join(TEST_HOME, 'bindings.json')
+// Unconditional assignment: this file must always isolate its bindings store,
+// even when the variable was inherited from the environment or another runner.
+process.env.DSH_TELEGRAM_BINDINGS_FILE = join(TEST_HOME, 'bindings.json')
 process.on('exit', () => {
   try { rmSync(TEST_HOME, { recursive: true, force: true }) } catch {}
 })
@@ -2547,4 +2549,138 @@ test('a subagent question is never offered to Telegram', async () => {
   assert.equal(answer, 'gui-answer')
   assert.deepEqual(sent, [], 'the phone is never asked on a subagent\'s behalf')
   await bridge.stop()
+})
+
+// ── H5: the bot only serves private chats ──
+
+test('H5: non-private chat updates are dropped before auth and state', async () => {
+  const sent: SentMessage[] = []
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: { list: () => [], roots: () => [], get: () => undefined },
+    on() { return () => {} },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [10],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+  })
+  // An allowlisted user posting in a supergroup / group / channel: every update
+  // must be dropped silently — no reply, no remembered chat, no remembered person.
+  await bridge.processUpdate({
+    update_id: 1,
+    message: { message_id: 1, date: 0, chat: { id: -100123, type: 'supergroup' }, from: { id: 10 }, text: '/help' },
+  })
+  await bridge.processUpdate({
+    update_id: 2,
+    message: { message_id: 2, date: 0, chat: { id: -100456, type: 'group' }, from: { id: 10 }, text: '/help' },
+  })
+  await bridge.processUpdate({
+    update_id: 3,
+    message: { message_id: 3, date: 0, chat: { id: -100789, type: 'channel' }, from: { id: 10 }, text: '/help' },
+  })
+  assert.deepEqual(sent, [], 'a group update must never trigger sendMessage')
+  const state = bridge as unknown as { knownChats: Set<number>; people: Map<number, unknown> }
+  assert.equal(state.knownChats.size, 0, 'a group chat must not enter knownChats')
+  assert.equal(state.people.size, 0, 'a group member must not enter people')
+  const info = await bridge.describeSettings()
+  assert.deepEqual(info.people, [], 'settings people must not reflect a group member')
+  assert.deepEqual(info.bindings, [], 'settings bindings must not reflect a group chat')
+})
+
+test('H5: a private chat from an allowlisted user is still served (control)', async () => {
+  const sent: SentMessage[] = []
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: { list: () => [], roots: () => [], get: () => undefined },
+    on() { return () => {} },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [10],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+  })
+  await bridge.processUpdate(messageUpdate(10, 10, '/help'))
+  assert.equal(sent.length, 1, 'the private-chat control must receive exactly one reply')
+  assert.equal(sent[0].text, MSG.HELP)
+  const state = bridge as unknown as { knownChats: Set<number> }
+  assert.equal(state.knownChats.has(10), true, 'a private chat is remembered as usual')
+})
+
+test('H5: a callback from a non-private chat is only answered, never executed', async () => {
+  const sent: SentMessage[] = []
+  let answerCount = 0
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: { list: () => [], roots: () => [], get: () => undefined },
+    on() { return () => {} },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [10],
+    allowAllUsers: false,
+    client: fakeClient(sent, { answerCallbackQuery: async () => { answerCount += 1; return true } }),
+    sleep: async () => {},
+  })
+  await bridge.processUpdate({
+    update_id: 2,
+    callback_query: {
+      id: 'cq-group',
+      from: { id: 10 },
+      message: { message_id: 1, date: 0, chat: { id: -100123, type: 'supergroup' } },
+      data: 'sid:0',
+    },
+  })
+  assert.equal(answerCount, 1, 'a group callback must be answered exactly once')
+  assert.deepEqual(sent, [], 'a group callback must never send a message')
+  const state = bridge as unknown as { knownChats: Set<number>; people: Map<number, unknown> }
+  assert.equal(state.knownChats.size, 0, 'a group callback must not write knownChats')
+  assert.equal(state.people.size, 0, 'a group callback must not write people')
+})
+
+test('H5: bindings and knownChats with a non-positive chat id are ignored on load', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tg-neg-chat-'))
+  const file = join(dir, 'bindings.json')
+  writeFileSync(file, JSON.stringify({
+    bindings: {
+      '-5': { chatId: -5, sessionId: 'sess-bad', label: 'bad' },
+      '0': { chatId: 0, sessionId: 'sess-zero', label: 'zero' },
+      '10': { chatId: 10, sessionId: 'sess-good', label: 'good' },
+    },
+    knownChats: [-5, 0, 10],
+  }))
+  const prev = process.env.DSH_TELEGRAM_BINDINGS_FILE
+  process.env.DSH_TELEGRAM_BINDINGS_FILE = file
+  try {
+    const sent: SentMessage[] = []
+    const ctx = {
+      logger: { info() {}, warn() {}, error() {} },
+      agents: { list: () => [], roots: () => [], get: () => undefined },
+      on() { return () => {} },
+    }
+    const bridge = new TelegramBridge(ctx as any, {
+      token: 't',
+      allowedUserIds: [10],
+      allowAllUsers: false,
+      client: fakeClient(sent),
+      sleep: async () => {},
+    })
+    const state = bridge as unknown as {
+      loadBindings: () => void
+      bindings: Map<string, { sessionId: string }>
+      knownChats: Set<number>
+    }
+    state.loadBindings()
+    assert.deepEqual([...state.bindings.keys()], ['10'], 'only the positive chat id survives')
+    assert.equal(state.bindings.get('10')?.sessionId, 'sess-good')
+    assert.deepEqual([...state.knownChats], [10], 'only the positive chat id survives in knownChats')
+  } finally {
+    if (prev === undefined) delete process.env.DSH_TELEGRAM_BINDINGS_FILE
+    else process.env.DSH_TELEGRAM_BINDINGS_FILE = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

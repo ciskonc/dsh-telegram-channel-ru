@@ -843,9 +843,16 @@ export class TelegramBridge {
     const message = update.message
     if (!message) return
 
+    // H5: the bot only serves private chats. A group / supergroup / channel
+    // update is dropped silently — before auth and before rememberChat /
+    // rememberPerson, so no group chat or person ever enters persisted state.
+    if (message.chat.type !== 'private') return
+
     const chatId = message.chat.id
     const userId = message.from?.id
 
+    // M10: isAuthorized validates the user id first, so an anonymous message
+    // (no usable `from.id`) is still denied even when allowAllUsers is on.
     if (!isAuthorized({ allowAllUsers: this.allowAllUsers, allowedUserIds: this.allowedUserIds, userId })) {
       await this.client.sendMessage(chatId, MSG.DENIED)
       return
@@ -1020,6 +1027,15 @@ export class TelegramBridge {
       await this.client.answerCallbackQuery(cq.id)
       return
     }
+    // H5: callback buttons are only honoured in a private chat. In a group the
+    // query is dismissed (answerCallbackQuery) and nothing else runs — no auth
+    // side effects, no remembered chat / person, no picker action.
+    if (cq.message?.chat.type !== 'private') {
+      await this.client.answerCallbackQuery(cq.id)
+      return
+    }
+    // M10: isAuthorized validates the user id first, so an anonymous callback
+    // is still denied even when allowAllUsers is on.
     if (!isAuthorized({ allowAllUsers: this.allowAllUsers, allowedUserIds: this.allowedUserIds, userId })) {
       await this.client.answerCallbackQuery(cq.id, MSG.DENIED)
       await this.client.sendMessage(chatId, MSG.DENIED)
@@ -1259,6 +1275,9 @@ export class TelegramBridge {
 
   /** Chat remembering: any authorized contact may receive notifications. */
   private rememberChat(chatId: number): void {
+    // H5: only a positive chat id can be a real private chat; refuse anything
+    // else (groups are already dropped upstream — this is belt-and-braces).
+    if (!Number.isFinite(chatId) || chatId <= 0) return
     if (this.knownChats.has(chatId)) return
     this.knownChats.add(chatId)
     this.saveBindings()
@@ -1411,10 +1430,12 @@ export class TelegramBridge {
   private lifecycleTargets(sessionId: string): number[] {
     const chats = new Set<number>()
     for (const b of this.bindings.values()) {
-      if (b.sessionId === sessionId) chats.add(b.chatId)
+      // H5: never notify a non-positive chat id.
+      if (b.sessionId === sessionId && b.chatId > 0) chats.add(b.chatId)
     }
     const broadcast = !this.isSubagentSessionId(sessionId)
     for (const chatId of this.knownChats) {
+      if (chatId <= 0) continue
       if (this.notifyPrefs.get(String(chatId)) === 'off') continue
       if (broadcast && this.notifyScopeFor(chatId) === 'every') chats.add(chatId)
     }
@@ -4238,14 +4259,17 @@ export class TelegramBridge {
       const bindingEntries = data.bindings ?? flat
       let n = 0
       for (const [chatId, b] of Object.entries(bindingEntries ?? {})) {
-        if (b && b.sessionId) {
-          this.bindings.set(String(chatId), {
-            chatId: b.chatId ?? Number(chatId),
-            sessionId: String(b.sessionId),
-            label: b.label ?? String(b.sessionId),
-          })
-          n += 1
-        }
+        if (!b || !b.sessionId) continue
+        // H5: a non-positive chat id can never be a real private chat; skip it
+        // instead of restoring a binding that could never receive a reply.
+        const resolvedChatId = b.chatId ?? Number(chatId)
+        if (!Number.isFinite(resolvedChatId) || resolvedChatId <= 0) continue
+        this.bindings.set(String(chatId), {
+          chatId: resolvedChatId,
+          sessionId: String(b.sessionId),
+          label: b.label ?? String(b.sessionId),
+        })
+        n += 1
       }
       for (const [chatId, mode] of Object.entries(data.renderPrefs ?? {})) {
         if (mode === 'rich' || mode === 'html') {
@@ -4271,7 +4295,8 @@ export class TelegramBridge {
         }
       }
       for (const chatId of data.knownChats ?? []) {
-        if (Number.isFinite(chatId)) this.knownChats.add(Number(chatId))
+        // H5: skip non-positive chat ids (groups are not served).
+        if (Number.isFinite(chatId) && chatId > 0) this.knownChats.add(Number(chatId))
       }
       for (const [key, person] of Object.entries(data.people ?? {})) {
         const id = Number(person?.id ?? key)

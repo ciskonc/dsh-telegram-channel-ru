@@ -152,3 +152,19 @@ test('resolvePerson resolves an @username through getChat', async () => {
   assert.deepEqual(await bridge.resolvePerson('@anna'), { id: 77, name: 'Anna', username: 'anna' })
   assert.deepEqual(await bridge.resolvePerson('10'), { id: 10, name: 'Person 10' })
 })
+
+// M10: allowAllUsers must not become an anonymous-message bypass. A user id is
+// validated first, so an update without a usable `from.id` is still refused and
+// never reaches knownChats / people.
+test('M10: allowAllUsers still refuses an anonymous update and records nothing', async () => {
+  const created = { sent: [] as Array<{ chatId: number; text: string }> }
+  const bridge = bridgeFor(created, { token: '123:abc', allowAllUsers: true })
+  await bridge.processUpdate({
+    update_id: 1,
+    message: { message_id: 1, date: 0, chat: { id: 10, type: 'private' }, text: '/help' },
+  })
+  assert.deepEqual(created.sent, [{ chatId: 10, text: MSG.DENIED }], 'an anonymous update is refused even under allowAllUsers')
+  const state = bridge as unknown as { knownChats: Set<number>; people: Map<number, unknown> }
+  assert.equal(state.knownChats.size, 0, 'an anonymous update must not write knownChats')
+  assert.equal(state.people.size, 0, 'an anonymous update must not write people')
+})

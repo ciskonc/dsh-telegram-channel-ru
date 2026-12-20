@@ -26,7 +26,7 @@ import type { Volatile } from '@deepseek-ai/cordis'
 
 /** One person allowed to talk to the bot. */
 export interface TelegramUserEntry {
-  /** Telegram numeric user id (never a chat id: groups are not supported). */
+  /** Telegram numeric user id (never a chat id: the bot only serves private chats). */
   id: number
   /** Optional label shown in the Web settings and in logs; falls back to the Telegram name. */
   name?: string
