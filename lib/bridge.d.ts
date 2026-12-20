@@ -41,8 +41,7 @@ export interface BotIdentity {
     username?: string;
     name?: string;
 }
-/** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
-export declare const ASK_REMINDER_MS: number;
+export { ASK_REMINDER_MS } from './questions.js';
 export declare class TelegramBridge {
     private readonly ctx;
     private readonly token;
@@ -128,7 +127,8 @@ export declare class TelegramBridge {
     private readonly heartbeats;
     /** 发送层收敛（Track R 阶段 1）：noticeQueue 等发送状态已迁入 DeliveryLayer。 */
     private readonly delivery;
-    private readonly pendingAsks;
+    /** 提问镜像（Track R 阶段 3）：pendingAsks 所有权、双路径竞速与 H4 广播收敛已迁至 QuestionsBoard。 */
+    private readonly questions;
     private readonly pendingApprovalsTG;
     private disposeApprovalHook;
     /** sessionId → latest todo snapshot (/mission) */
@@ -298,38 +298,6 @@ export declare class TelegramBridge {
     private startTypingHeartbeat;
     private stopTypingHeartbeat;
     private stopAllHeartbeats;
-    /**
-     * Mirror the host's agent-scoped waterfall request to Telegram. The next
-     * handler remains the Web answer path; NO_PROVIDER means no Web answerer is
-     * available, so keep waiting for Telegram instead of failing the request.
-     */
-    private onUserQuestionRequest;
-    /**
-     * H4: register the Telegram answer path for one ask. `targets` is the set of
-     * bound (and non-off) chats computed by the caller — broadcast observers are
-     * already excluded, this never widens the audience.
-     */
-    private registerTgAsk;
-    /** Send one message per question, each with its own inline keyboard. */
-    private offerAskChat;
-    /** `A. label ✓` buttons; multiSelect adds «Готово», every question adds «Свой ответ». */
-    private askKeyboard;
-    private formatAskQuestion;
-    private settleGuiSide;
-    private discardTgAsk;
-    /** Answer arrives from a button or a typed answer: mark the message, check completion. */
-    private markAskAnswered;
-    private refreshAskKeyboard;
-    /** Drop inline keyboards that can no longer be used (answered in Web, /cancel, abort). */
-    private clearAskKeyboards;
-    /** One gentle reminder; never repeats, never keeps the process alive. */
-    private armAskReminder;
-    private clearAskReminder;
-    private maybeResolveAsk;
-    private handleAskCallback;
-    /** Text typed after «✏️ Свой ответ» answers exactly that question. */
-    private handleAskCustomText;
-    private handleTgAnswer;
     private onApprovalRequest;
     private handleTgApproval;
     private clearApprovalKeyboard;

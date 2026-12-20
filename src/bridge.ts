@@ -14,7 +14,6 @@ import {
   catalogFromLiveAgents,
   resolveSessionTitle,
   loadCatalog,
-  truncateButton,
   type CatalogSnapshot,
   type SessionRow,
 } from './catalog.js'
@@ -25,7 +24,6 @@ import {
   type ApprovalRequest,
   type CommandsRuntimeHost,
   type ProjectionRegistryHost,
-  type QuestionItem,
   type SessionControllerHost,
   type UserQuestionRequest,
   type WorkspaceRegistryHost,
@@ -66,6 +64,7 @@ import {
 import { HistoryPages, HIST_CB, HIST_TOOLS_CB } from './history-page.js'
 import { EventMirror } from './event-mirror.js'
 import { NoticeActions } from './notice-actions.js'
+import { QuestionsBoard, type TgAnswerHandle } from './questions.js'
 // PEOPLE_TTL_MS / PEOPLE_MAX / KnownPerson 已迁至 bindings-store.ts（Track R 阶段 1）；
 // 此处 re-export 保持 tests/bindings-store.test.ts 等既有导入路径（from '../src/bridge.ts'）不变。
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js'
@@ -142,34 +141,8 @@ export interface BotIdentity {
 
 /** ── Stability & interactivity additions: local types (host seam shapes mirrored structurally) ── */
 
-// QuestionItem 已迁至 host-api.ts（QuestionItem）；TgAnswerHandle 等仍为 bridge 本地类型。
-
-interface TgAnswerHandle {
-  resolve: (answer: unknown) => void
-  reject: (err: Error) => void
-  answered: boolean
-}
-
-/** chatId → pending ask_user_question mirrored to Telegram. */
-interface TgPendingAsk {
-  req: unknown
-  sessionId: string
-  questions: QuestionItem[]
-  ask: TgAnswerHandle
-  at: number
-  /** Telegram message id per question (inline keyboards are edited in place). */
-  messageIds: Array<number | undefined>
-  /** Selected option labels per question (button answers). */
-  selected: string[][]
-  /** Typed free-form answer per question. */
-  custom: Array<string | undefined>
-  /** Question already answered (button, «Готово» or typed custom answer). */
-  final: boolean[]
-  /** Question index whose "✏️ Свой ответ" is waiting for the next text message. */
-  awaitingCustom?: number
-  /** One-shot "still waiting" reminder while the question is unanswered. */
-  reminder?: ReturnType<typeof setTimeout>
-}
+// QuestionItem 已迁至 host-api.ts（QuestionItem）；TgAnswerHandle / TgPendingAsk
+// 已迁至 questions.ts（Track R 阶段 3），TgAnswerHandle 经 import 使用（approval 共用）。
 
 /** chatId → pending approval request mirrored to Telegram. */
 interface TgPendingApproval {
@@ -191,8 +164,9 @@ type CompactCommandKind = 'success' | 'error'
 // 已迁至 media.ts（Track R 阶段 2）；MAX_TEXT_FILE_BYTES / MAX_MEDIA_BYTES /
 // MEDIA_GROUP_LIMIT 经文件顶部 re-export 保持公共导出键集合不变。
 
-/** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
-export const ASK_REMINDER_MS = 5 * 60 * 1000
+// ASK_REMINDER_MS 已迁至 questions.ts（Track R 阶段 3）；此处 re-export 保持
+// 公共导出键集合不变（index.ts `export * from './bridge.js'`）。
+export { ASK_REMINDER_MS } from './questions.js'
 
 /**
  * 把 command-compact 返回的英文结果翻译成 TG 中文回复。
@@ -265,12 +239,7 @@ function isRichUnsupportedError(err: unknown): boolean {
   return /method not found|unknown method|not found|404|bad request|can't parse|rich message/i.test(message)
 }
 
-function isNoQuestionAnswererError(err: unknown): boolean {
-  const message = err instanceof Error
-    ? err.message
-    : String((err as { message?: unknown } | null)?.message ?? err)
-  return /NO_PROVIDER|no user-questions answerer/i.test(message)
-}
+// isNoQuestionAnswererError 已迁至 questions.ts（Track R 阶段 3：仅提问镜像使用）。
 
 // ActivityCard 接口 / ACTIVITY_EDIT_INTERVAL_MS / ACTIVITY_MAX_BLOCKS /
 // formatElapsed 已迁至 activity-card.ts（Track R 阶段 2：活动卡编排）。
@@ -368,7 +337,8 @@ export class TelegramBridge {
   private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>()
   /** 发送层收敛（Track R 阶段 1）：noticeQueue 等发送状态已迁入 DeliveryLayer。 */
   private readonly delivery: DeliveryLayer
-  private readonly pendingAsks = new Map<string, TgPendingAsk>()
+  /** 提问镜像（Track R 阶段 3）：pendingAsks 所有权、双路径竞速与 H4 广播收敛已迁至 QuestionsBoard。 */
+  private readonly questions: QuestionsBoard
   private readonly pendingApprovalsTG = new Map<string, TgPendingApproval>()
   private disposeApprovalHook: (() => void) | undefined
   // thinkingSessions / callNames 已迁至 EventMirror（Track R 阶段 2：事件镜像内部状态）。
@@ -510,6 +480,20 @@ export class TelegramBridge {
       deliver: (chatId, markdown) => this.deliver(chatId, markdown),
       sendHtml: (chatId, html) => this.sendHtml(chatId, html),
     })
+    // 提问镜像收敛（Track R 阶段 3）：ask_user_question 镜像、双路径竞速、
+    // pendingAsks 所有权与 H4 广播收敛迁入 QuestionsBoard；isSubagentSessionId /
+    // boundChatsFor / notificationMode / sessionLabel / enqueueNotice 经回调注入。
+    // 行为不变（abort 监听器生命周期的修复在后续单独 commit）。
+    this.questions = new QuestionsBoard({
+      client: this.client,
+      isSubagentSession: (sessionId, session) => this.isSubagentSessionId(sessionId, session),
+      boundChatsFor: (sessionId) => this.boundChatsFor(sessionId),
+      notificationMode: (chatId) => this.notificationMode(chatId),
+      sessionLabel: (sessionId) => this.sessionLabel(sessionId),
+      enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
+      warn: (message) => { this.ctx.logger.warn(message) },
+      redact: (value) => this.redact(value),
+    })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
     // currentOffset 交接语义、H2 毒丸与 B2 stopped/超时行为由这些回调原样保留。
@@ -559,7 +543,7 @@ export class TelegramBridge {
         event: string,
         handler: (request: UserQuestionRequest, next: () => Promise<unknown>) => Promise<unknown>,
       ) => () => void
-    }).on('user-questions/request', (request, next) => this.onUserQuestionRequest(request, next))
+    }).on('user-questions/request', (request, next) => this.questions.handleRequest(request, next))
     this.disposeApprovalHook?.()
     this.disposeApprovalHook = (this.ctx as unknown as {
       on: (event: string, handler: (req: ApprovalRequest, next: () => Promise<string>) => Promise<string>) => () => void
@@ -683,7 +667,7 @@ export class TelegramBridge {
     this.stopAllHeartbeats()
     this.busySessions.clear()
     this.delivery.clearNotices()
-    this.pendingAsks.clear()
+    this.questions.clear()
     this.pendingApprovalsTG.clear()
     // H4 nonce 表清理已并入 this.notice.clearNotices()（Track R 阶段 3）。
     // thinkingSessions / callNames 清理委托 EventMirror（Track R 阶段 2）。
@@ -966,7 +950,7 @@ export class TelegramBridge {
       case 'unbind':
         this.bindings.delete(String(chatId))
         this.pickers.deletePicker(chatId)
-        this.pendingAsks.delete(String(chatId))
+        this.questions.dropForChat(chatId)
         this.saveBindings()
         await this.client.sendMessage(chatId, MSG.UNBOUND)
         return
@@ -1016,13 +1000,8 @@ export class TelegramBridge {
           this.clearApprovalKeyboard(chatId, approval)
           cancelled = true
         }
-        const pendingAsk = this.pendingAsks.get(String(chatId))
-        if (pendingAsk) {
-          this.pendingAsks.delete(String(chatId))
-          this.clearAskReminder(pendingAsk)
-          this.clearAskKeyboards(chatId, pendingAsk)
-          cancelled = true
-        }
+        // 提问通道关闭委托 QuestionsBoard（Track R 阶段 3）。
+        if (this.questions.cancelForChat(chatId)) cancelled = true
         if (cancelled)
           await this.enqueueNotice(chatId, 'Telegram 上的提问/确认已关闭（Web 端的问题仍可查看）')
         else
@@ -1039,15 +1018,8 @@ export class TelegramBridge {
           await this.handleTgApproval(chatId, approval, parsed.text)
           return
         }
-        const pending = this.pendingAsks.get(String(chatId))
-        if (pending) {
-          if (pending.awaitingCustom !== undefined) {
-            await this.handleAskCustomText(chatId, pending, parsed.text)
-          } else {
-            await this.handleTgAnswer(chatId, pending, parsed.text)
-          }
-          return
-        }
+        // 待答提问消费文本委托 QuestionsBoard（Track R 阶段 3）。
+        if (await this.questions.consumeText(chatId, parsed.text)) return
         await this.followupBound(chatId, parsed.text)
         return
       }
@@ -1083,7 +1055,8 @@ export class TelegramBridge {
     const picker = this.pickers.get(chatId)
 
     if (data.startsWith(ASK_CB)) {
-      await this.handleAskCallback(chatId, cq.id, data)
+      // 提问回调处理委托 QuestionsBoard（Track R 阶段 3）。
+      await this.questions.handleCallback(chatId, cq.id, data)
       return
     }
     if (data.startsWith(APPROVAL_CB)) {
@@ -1528,8 +1501,7 @@ export class TelegramBridge {
       : displayLabel(parts)
     this.bindings.set(String(chatId), { chatId, sessionId: String(agent.id), label })
     // Drop stale pending asks when rebinding to another session; persist bindings.
-    const stale = this.pendingAsks.get(String(chatId))
-    if (stale && stale.sessionId !== String(agent.id)) this.pendingAsks.delete(String(chatId))
+    this.questions.dropIfStaleForChat(chatId, String(agent.id))
     this.saveBindings()
     await this.client.answerCallbackQuery(callbackId, '已绑定')
     await this.client.sendMessage(chatId, MSG.BOUND(label), undefined, lastContextKeyboard())
@@ -1988,425 +1960,11 @@ export class TelegramBridge {
     this.heartbeats.clear()
   }
 
-  // ── ask_user_question: TG answering via dual-path race with the UI ──
-
-  /**
-   * Mirror the host's agent-scoped waterfall request to Telegram. The next
-   * handler remains the Web answer path; NO_PROVIDER means no Web answerer is
-   * available, so keep waiting for Telegram instead of failing the request.
-   */
-  private async onUserQuestionRequest(
-    request: UserQuestionRequest,
-    next: () => Promise<unknown>,
-  ): Promise<unknown> {
-    const sessionId = request?.agent?.id !== undefined ? String(request.agent.id) : undefined
-    // A subagent asking a question is not the owner's business on the phone: the
-    // parent decides. Learn the origin from the live header here, before the
-    // catalog (the only other source) has had a chance to list the child.
-    if (sessionId !== undefined && this.isSubagentSessionId(sessionId, request?.agent?.session)) return next()
-    // H4: the question is offered only to chats actually bound to that session —
-    // answerable buttons must not reach broadcast observers (/notify every).
-    // Compute the target set once (off-chats excluded); when it is empty, hand
-    // straight back to the Web path instead of registering a pending that could
-    // never settle from Telegram.
-    const targets = sessionId !== undefined
-      ? this.boundChatsFor(sessionId).filter((chatId) => this.notificationMode(chatId) !== 'off')
-      : []
-    if (targets.length === 0 || !Array.isArray(request.questions) || request.questions.length === 0) {
-      return next()
-    }
-
-    const tg = this.registerTgAsk(request, targets)
-    let gui: Promise<unknown>
-    try {
-      gui = next()
-    } catch (err) {
-      this.discardTgAsk(request)
-      tg.reject(err instanceof Error ? err : new Error(String(err)))
-      throw err
-    }
-
-    const guiSafe = gui.catch((err: unknown) => {
-      if (isNoQuestionAnswererError(err)) {
-        return new Promise<never>(() => {})
-      }
-      this.discardTgAsk(request)
-      tg.reject(err instanceof Error ? err : new Error(String(err)))
-      throw err
-    })
-    void gui.then(
-      () => this.settleGuiSide(request),
-      (err: unknown) => {
-        if (!isNoQuestionAnswererError(err)) this.discardTgAsk(request)
-      },
-    )
-    return Promise.race([tg.promise, guiSafe])
-  }
-
-  /**
-   * H4: register the Telegram answer path for one ask. `targets` is the set of
-   * bound (and non-off) chats computed by the caller — broadcast observers are
-   * already excluded, this never widens the audience.
-   */
-  private registerTgAsk(request: unknown, targets: number[]): { promise: Promise<unknown>; reject: (err: Error) => void } {
-    let resolveFn: (v: unknown) => void = () => {}
-    let rejectFn: (err: Error) => void = () => {}
-    const promise = new Promise<unknown>((resolve, reject) => {
-      resolveFn = resolve
-      rejectFn = reject
-    })
-    const ask: TgAnswerHandle = { resolve: resolveFn, reject: rejectFn, answered: false }
-    const req = request as { agent?: Agent; questions?: QuestionItem[]; signal?: AbortSignal }
-    const sessionId = req.agent?.id !== undefined ? String(req.agent.id) : undefined
-    const questions = Array.isArray(req.questions) ? req.questions : []
-    const onAbort = (): void => {
-      for (const [chatId, p] of [...this.pendingAsks]) {
-        if (p.ask !== ask) continue
-        this.pendingAsks.delete(chatId)
-        this.clearAskReminder(p)
-        this.clearAskKeyboards(Number(chatId), p)
-      }
-      rejectFn(new Error('ask aborted'))
-    }
-    if (req.signal?.aborted) {
-      rejectFn(new Error('ask aborted'))
-      return { promise, reject: rejectFn }
-    }
-    req.signal?.addEventListener('abort', onAbort, { once: true })
-    if (sessionId !== undefined && questions.length > 0) {
-      const label = this.sessionLabel(sessionId)
-      let asked = false
-      for (const chatId of targets) {
-        // Keep the historical off-skip; targets are already filtered upstream,
-        // this is belt-and-braces.
-        if (this.notificationMode(chatId) === 'off') continue
-        const pending: TgPendingAsk = {
-          req: request,
-          sessionId,
-          questions,
-          ask,
-          at: Date.now(),
-          messageIds: questions.map(() => undefined),
-          selected: questions.map(() => []),
-          custom: questions.map(() => undefined),
-          final: questions.map(() => false),
-        }
-        this.pendingAsks.set(String(chatId), pending)
-        this.armAskReminder(chatId, pending)
-        void this.offerAskChat(chatId, pending, label)
-        asked = true
-      }
-      if (asked) return { promise, reject: rejectFn }
-    }
-    // No bound TG chat: never settle — the UI remains the only answer path.
-    return { promise, reject: rejectFn }
-  }
-
-  /** Send one message per question, each with its own inline keyboard. */
-  private async offerAskChat(chatId: number, pending: TgPendingAsk, label: string): Promise<void> {
-    for (let i = 0; i < pending.questions.length; i++) {
-      if (pending.ask.answered || !this.pendingAsks.has(String(chatId))) return
-      try {
-        const keyboard = this.askKeyboard(pending, i)
-        const message = await this.client.sendMessage(
-          chatId,
-          this.formatAskQuestion(pending.questions, i, label),
-          undefined,
-          keyboard,
-        )
-        pending.messageIds[i] = message?.message_id
-      } catch (err) {
-        this.ctx.logger.warn(`dsh-telegram-channel: ask prompt failed: ${this.redact(err)}`)
-      }
-    }
-  }
-
-  /** `A. label ✓` buttons; multiSelect adds «Готово», every question adds «Свой ответ». */
-  private askKeyboard(pending: TgPendingAsk, index: number): InlineKeyboardMarkup | undefined {
-    const opts = Array.isArray(pending.questions[index]?.options) ? pending.questions[index]!.options! : []
-    if (opts.length === 0) return undefined
-    const chosen = pending.selected[index] ?? []
-    const rows = opts.map((option, j) => ([{
-      text: truncateButton(`${String.fromCharCode(65 + j)}. ${option.label}${chosen.includes(option.label) ? ' ✓' : ''}`),
-      callback_data: `${ASK_CB}${index}:${j}`,
-    }]))
-    rows.push([{ text: MSG.ASK_CUSTOM_BUTTON, callback_data: `${ASK_CB}${index}:c` }])
-    if (pending.questions[index]?.multiSelect) {
-      rows.push([{ text: MSG.ASK_DONE_BUTTON, callback_data: `${ASK_CB}${index}:d` }])
-    }
-    return { inline_keyboard: rows }
-  }
-
-  private formatAskQuestion(questions: QuestionItem[], index: number, label: string): string {
-    const q = questions[index]!
-    const multi = questions.length > 1
-    const lines: string[] = []
-    if (index === 0) {
-      lines.push(`${MSG.ASK_HEADER}${multi ? `（问题数：${questions.length}）` : ''}`)
-      lines.push(`会话：${label}`)
-      lines.push('')
-    } else {
-      lines.push(`❓ 问题 ${index + 1}/${questions.length} · ${label}`)
-      lines.push('')
-    }
-    lines.push(`${multi ? `Q${index + 1}. ` : ''}${q.question ?? ''}`)
-    const opts = Array.isArray(q.options) ? q.options : []
-    if (opts.length === 0) {
-      lines.push(`  ${MSG.ASK_OPEN}`)
-    } else {
-      opts.forEach((o, j) => lines.push(`  [${String.fromCharCode(65 + j)}] ${o.label}${o.description ? ` — ${o.description}` : ''}`))
-      if (q.multiSelect) lines.push(`  ${MSG.ASK_MULTI_TIP}`)
-    }
-    if (index === 0) lines.push(MSG.ASK_HINT)
-    return lines.join('\n')
-  }
-
-  private settleGuiSide(request: unknown): void {
-    for (const [chatId, p] of [...this.pendingAsks]) {
-      if (p.req !== request) continue
-      this.pendingAsks.delete(chatId)
-      this.clearAskReminder(p)
-      if (!p.ask.answered) {
-        this.clearAskKeyboards(Number(chatId), p)
-        this.enqueueNotice(Number(chatId), '该问题已在 Web 中回答 —— TG 的回答通道已关闭')
-      }
-    }
-  }
-
-  private discardTgAsk(request: unknown): void {
-    for (const [chatId, pending] of [...this.pendingAsks]) {
-      if (pending.req !== request) continue
-      this.pendingAsks.delete(chatId)
-      this.clearAskReminder(pending)
-      this.clearAskKeyboards(Number(chatId), pending)
-    }
-  }
-
-  /** Answer arrives from a button or a typed answer: mark the message, check completion. */
-  private async markAskAnswered(
-    chatId: number,
-    pending: TgPendingAsk,
-    index: number,
-    selected: string[],
-    custom?: string,
-  ): Promise<void> {
-    const messageId = pending.messageIds[index]
-    const edit = this.client.editMessageText
-    if (messageId === undefined || !edit) return
-    const prefix = pending.questions.length > 1 ? `Q${index + 1}. ` : ''
-    const answer = custom !== undefined ? custom : selected.join(', ')
-    try {
-      await edit.call(
-        this.client,
-        chatId,
-        messageId,
-        `✅ ${prefix}${pending.questions[index]?.question ?? ''}\n回答：${answer}`,
-        undefined,
-        null,
-      )
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: ask edit failed: ${this.redact(err)}`)
-    }
-  }
-
-  private async refreshAskKeyboard(chatId: number, pending: TgPendingAsk, index: number): Promise<void> {
-    const messageId = pending.messageIds[index]
-    const keyboard = this.askKeyboard(pending, index)
-    const edit = this.client.editMessageReplyMarkup
-    if (messageId === undefined || !edit || !keyboard) return
-    try {
-      await edit.call(this.client, chatId, messageId, keyboard)
-    } catch (err) {
-      this.ctx.logger.warn(`dsh-telegram-channel: ask keyboard edit failed: ${this.redact(err)}`)
-    }
-  }
-
-  /** Drop inline keyboards that can no longer be used (answered in Web, /cancel, abort). */
-  private clearAskKeyboards(chatId: number, pending: TgPendingAsk): void {
-    const edit = this.client.editMessageReplyMarkup
-    if (!edit) return
-    for (const messageId of pending.messageIds) {
-      if (messageId === undefined) continue
-      void edit.call(this.client, chatId, messageId, null).catch(() => {})
-    }
-  }
-
-  /** One gentle reminder; never repeats, never keeps the process alive. */
-  private armAskReminder(chatId: number, pending: TgPendingAsk): void {
-    const timer = setTimeout(() => {
-      if (this.pendingAsks.get(String(chatId)) !== pending || pending.ask.answered) return
-      void this.enqueueNotice(chatId, MSG.ASK_REMINDER(pending.questions.length))
-    }, ASK_REMINDER_MS)
-    timer.unref?.()
-    pending.reminder = timer
-  }
-
-  private clearAskReminder(pending: TgPendingAsk): void {
-    if (pending.reminder === undefined) return
-    clearTimeout(pending.reminder)
-    pending.reminder = undefined
-  }
-
-  private async maybeResolveAsk(chatId: number, pending: TgPendingAsk): Promise<void> {
-    if (pending.ask.answered) return
-    if (!pending.questions.every((_, i) => pending.final[i])) return
-    this.clearAskReminder(pending)
-    pending.ask.answered = true
-    for (const [cid, p] of [...this.pendingAsks]) {
-      if (p.ask !== pending.ask) continue
-      this.pendingAsks.delete(cid)
-      this.clearAskReminder(p)
-      if (cid !== String(chatId)) this.clearAskKeyboards(Number(cid), p)
-    }
-    const answers = pending.questions.map((q, i) => {
-      const custom = pending.custom[i]
-      if (custom !== undefined) return { id: q.id, selected: [], custom }
-      return { id: q.id, selected: pending.selected[i] ?? [] }
-    })
-    pending.ask.resolve({ answers })
-    await this.enqueueNotice(chatId, MSG.ASK_ANSWERED)
-  }
-
-  private async handleAskCallback(chatId: number, callbackId: string, data: string): Promise<void> {
-    const pending = this.pendingAsks.get(String(chatId))
-    if (!pending || pending.ask.answered) {
-      await this.client.answerCallbackQuery(callbackId, MSG.ASK_CLOSED)
-      return
-    }
-    const rest = data.slice(ASK_CB.length)
-    const sep = rest.indexOf(':')
-    const index = Number(sep >= 0 ? rest.slice(0, sep) : rest)
-    const action = sep >= 0 ? rest.slice(sep + 1) : ''
-    const question = Number.isInteger(index) ? pending.questions[index] : undefined
-    if (!question) {
-      await this.client.answerCallbackQuery(callbackId, MSG.ASK_CLOSED)
-      return
-    }
-    if (pending.final[index]) {
-      await this.client.answerCallbackQuery(callbackId, MSG.ASK_ALREADY)
-      return
-    }
-    if (action === 'c') {
-      pending.awaitingCustom = index
-      await this.client.answerCallbackQuery(callbackId, '等待文本')
-      await this.enqueueNotice(chatId, MSG.ASK_CUSTOM_PROMPT(index + 1))
-      return
-    }
-    if (action === 'd') {
-      const chosen = pending.selected[index] ?? []
-      if (chosen.length === 0) {
-        await this.client.answerCallbackQuery(callbackId, MSG.ASK_NONE_SELECTED)
-        return
-      }
-      pending.final[index] = true
-      await this.client.answerCallbackQuery(callbackId, MSG.ASK_DONE_BUTTON)
-      await this.markAskAnswered(chatId, pending, index, chosen)
-      await this.maybeResolveAsk(chatId, pending)
-      return
-    }
-    const options = Array.isArray(question.options) ? question.options : []
-    const option = options[Number(action)]
-    if (!option) {
-      await this.client.answerCallbackQuery(callbackId, '选项已过期')
-      return
-    }
-    if (question.multiSelect) {
-      const chosen = pending.selected[index] ?? []
-      pending.selected[index] = chosen.includes(option.label)
-        ? chosen.filter((label) => label !== option.label)
-        : [...chosen, option.label]
-      await this.refreshAskKeyboard(chatId, pending, index)
-      const now = pending.selected[index]!.length
-      await this.client.answerCallbackQuery(callbackId, now > 0 ? `已选择 ${now} 项 —「✅ 完成」` : '已取消全部选择')
-      return
-    }
-    pending.selected[index] = [option.label]
-    pending.final[index] = true
-    pending.awaitingCustom = undefined
-    await this.client.answerCallbackQuery(callbackId, `✅ ${option.label}`)
-    await this.markAskAnswered(chatId, pending, index, [option.label])
-    await this.maybeResolveAsk(chatId, pending)
-  }
-
-  /** Text typed after «✏️ Свой ответ» answers exactly that question. */
-  private async handleAskCustomText(chatId: number, pending: TgPendingAsk, text: string): Promise<void> {
-    const index = pending.awaitingCustom
-    if (index === undefined) return
-    const cleaned = text.trim()
-    if (!cleaned) {
-      await this.enqueueNotice(chatId, MSG.ASK_CUSTOM_PROMPT(index + 1))
-      return
-    }
-    pending.awaitingCustom = undefined
-    if (pending.final[index]) {
-      await this.enqueueNotice(chatId, MSG.ASK_ALREADY)
-      return
-    }
-    pending.custom[index] = cleaned
-    pending.selected[index] = []
-    pending.final[index] = true
-    await this.markAskAnswered(chatId, pending, index, [], cleaned)
-    await this.maybeResolveAsk(chatId, pending)
-  }
-
-  private async handleTgAnswer(chatId: number, pending: TgPendingAsk, text: string): Promise<void> {
-    const { questions, ask } = pending
-    let parts: Array<[number | null, string]>
-    if (questions.length === 1) {
-      parts = [[0, text.trim()]]
-    } else {
-      parts = []
-      const lines = text.split(/\n|；|;/).map((s) => s.trim()).filter(Boolean)
-      for (const line of lines) {
-        const m = line.match(/^([0-9]+)\s*[:：.、)]\s*(.+)$/)
-        if (m) parts.push([Number(m[1]) - 1, m[2]!.trim()])
-        else parts.push([null, line])
-      }
-      if (parts.some(([idx]) => idx === null)) {
-        await this.enqueueNotice(chatId, `问题数：${questions.length} —— 请逐行回答并加前缀 1:/2:`)
-        return
-      }
-    }
-    const answers: Array<{ id?: string; selected: string[]; custom?: string }> = []
-    for (const [idx, raw] of parts) {
-      if (idx === null || idx < 0 || idx >= questions.length) {
-        await this.enqueueNotice(chatId, `没有第 ${(idx ?? 0) + 1} 个问题（共 ${questions.length} 个）`)
-        return
-      }
-      const q = questions[idx]!
-      const cleaned = raw.replace(/^\[+/, '').replace(/\]+$/, '').trim()
-      const letters = cleaned.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean)
-      const opts = Array.isArray(q.options) ? q.options : []
-      const isLetterChoice = letters.length > 0
-        && letters.every((s) => /^[a-zA-Z]$/.test(s))
-        && opts.length > 0
-      if (isLetterChoice) {
-        const selected: string[] = []
-        for (const s of letters) {
-          const i = s.toUpperCase().charCodeAt(0) - 65
-          if (i < 0 || i >= opts.length) {
-            await this.enqueueNotice(chatId, `没有选项 ${s.toUpperCase()}（可用 A-${String.fromCharCode(64 + opts.length)}）。请重新回答或 /cancel`)
-            return
-          }
-          selected.push(opts[i]!.label)
-        }
-        answers.push({ id: q.id, selected })
-      } else {
-        answers.push({ id: q.id, selected: [], custom: cleaned })
-      }
-    }
-    ask.answered = true
-    this.clearAskReminder(pending)
-    for (const [cid, p] of [...this.pendingAsks]) {
-      if (p.ask !== ask) continue
-      this.pendingAsks.delete(cid)
-      this.clearAskReminder(p)
-      if (cid !== String(chatId)) this.clearAskKeyboards(Number(cid), p)
-    }
-    this.clearAskKeyboards(chatId, pending)
-    ask.resolve({ answers })
-    await this.enqueueNotice(chatId, MSG.ASK_ANSWERED)
-  }
+  // ask_user_question 镜像（onUserQuestionRequest/registerTgAsk/offerAskChat/askKeyboard/
+  // formatAskQuestion/settleGuiSide/discardTgAsk/markAskAnswered/refreshAskKeyboard/
+  // clearAskKeyboards/armAskReminder/clearAskReminder/maybeResolveAsk/handleAskCallback/
+  // handleAskCustomText/handleTgAnswer 与 pendingAsks Map）已迁至 questions.ts 的
+  // QuestionsBoard（Track R 阶段 3）；bridge 经 this.questions 调用，行为不变。
 
   // ── approval: TG answering via dual-path race on the request waterfall ──
 
@@ -2700,8 +2258,7 @@ export class TelegramBridge {
         return
       }
     }
-    const stale = this.pendingAsks.get(String(chatId))
-    if (stale && stale.sessionId !== String(newId)) this.pendingAsks.delete(String(chatId))
+    this.questions.dropIfStaleForChat(chatId, String(newId))
     const label = target.workspaceId !== undefined
       ? (this.pickers.get(chatId)?.workspaces.find((w) => w.id === target.workspaceId)?.title ?? '新会话')
       : (target.cwd ?? '新会话')
@@ -2797,7 +2354,7 @@ export class TelegramBridge {
     const binding = this.bindings.get(String(chatId))
     if (binding?.sessionId === sessionId) {
       this.bindings.delete(String(chatId))
-      this.pendingAsks.delete(String(chatId))
+      this.questions.dropForChat(chatId)
       this.saveBindings()
     }
     await this.client.sendMessage(chatId, MSG.ARCHIVE_DONE(label ?? sessionId))
