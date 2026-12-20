@@ -30,6 +30,12 @@ export interface TgAnswerHandle {
   resolve: (answer: unknown) => void
   reject: (err: Error) => void
   answered: boolean
+  /**
+   * Track R 阶段 3：移除本 ask/approval 注册在宿主 AbortSignal 上的监听器。
+   * settle（resolve/reject）与 TG 侧清理路径都会调用；幂等。修复原先监听器
+   * 不随 settle 移除、宿主复用 signal 时累积的问题。
+   */
+  detach?: () => void
 }
 
 /** chatId → pending ask_user_question mirrored to Telegram. */
@@ -157,7 +163,6 @@ export class QuestionsBoard {
       resolveFn = resolve
       rejectFn = reject
     })
-    const ask: TgAnswerHandle = { resolve: resolveFn, reject: rejectFn, answered: false }
     const req = request as { agent?: Agent; questions?: QuestionItem[]; signal?: AbortSignal }
     const sessionId = req.agent?.id !== undefined ? String(req.agent.id) : undefined
     const questions = Array.isArray(req.questions) ? req.questions : []
@@ -169,6 +174,15 @@ export class QuestionsBoard {
         this.clearAskKeyboards(Number(chatId), p)
       }
       rejectFn(new Error('ask aborted'))
+    }
+    // Track R 阶段 3：abort 监听器随 settle/清理移除（detach 幂等），避免宿主
+    // 复用 signal 时监听器累积；正常行为不变（settle 后 abort 本就无副作用）。
+    const detach = (): void => { req.signal?.removeEventListener('abort', onAbort) }
+    const ask: TgAnswerHandle = {
+      resolve: (v) => { detach(); resolveFn(v) },
+      reject: (err) => { detach(); rejectFn(err) },
+      answered: false,
+      detach,
     }
     if (req.signal?.aborted) {
       rejectFn(new Error('ask aborted'))
@@ -268,6 +282,8 @@ export class QuestionsBoard {
       if (p.req !== request) continue
       this.pendingAsks.delete(chatId)
       this.clearAskReminder(p)
+      // Track R 阶段 3：GUI 先回答，TG 侧不再需要 abort 监听器。
+      p.ask.detach?.()
       if (!p.ask.answered) {
         this.clearAskKeyboards(Number(chatId), p)
         this.deps.enqueueNotice(Number(chatId), '该问题已在 Web 中回答 —— TG 的回答通道已关闭')
@@ -280,6 +296,8 @@ export class QuestionsBoard {
       if (pending.req !== request) continue
       this.pendingAsks.delete(chatId)
       this.clearAskReminder(pending)
+      // Track R 阶段 3：TG 侧放弃该 ask，移除 abort 监听器。
+      pending.ask.detach?.()
       this.clearAskKeyboards(Number(chatId), pending)
     }
   }
@@ -458,6 +476,8 @@ export class QuestionsBoard {
     if (!pendingAsk) return false
     this.pendingAsks.delete(String(chatId))
     this.clearAskReminder(pendingAsk)
+    // Track R 阶段 3：/cancel 关闭提问通道，移除 abort 监听器。
+    pendingAsk.ask.detach?.()
     this.clearAskKeyboards(chatId, pendingAsk)
     return true
   }

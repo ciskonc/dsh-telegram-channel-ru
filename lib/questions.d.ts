@@ -7,6 +7,12 @@ export interface TgAnswerHandle {
     resolve: (answer: unknown) => void;
     reject: (err: Error) => void;
     answered: boolean;
+    /**
+     * Track R 阶段 3：移除本 ask/approval 注册在宿主 AbortSignal 上的监听器。
+     * settle（resolve/reject）与 TG 侧清理路径都会调用；幂等。修复原先监听器
+     * 不随 settle 移除、宿主复用 signal 时累积的问题。
+     */
+    detach?: () => void;
 }
 /** chatId → pending ask_user_question mirrored to Telegram. */
 export interface TgPendingAsk {

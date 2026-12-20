@@ -71,7 +71,6 @@ export class ApprovalsBoard {
       resolveFn = resolve
       rejectFn = reject
     })
-    const ask: TgAnswerHandle = { resolve: resolveFn, reject: rejectFn, answered: false }
     const onAbort = (): void => {
       for (const [chatId, p] of this.pendingApprovalsTG) {
         if (p.ask !== ask) continue
@@ -79,6 +78,15 @@ export class ApprovalsBoard {
         this.clearApprovalKeyboard(Number(chatId), p)
       }
       rejectFn(new Error('approval withdrawn'))
+    }
+    // Track R 阶段 3：abort 监听器随 settle/清理移除（detach 幂等），避免宿主
+    // 复用 signal 时监听器累积；正常行为不变（settle 后 abort 本就无副作用）。
+    const detach = (): void => { req?.signal?.removeEventListener('abort', onAbort) }
+    const ask: TgAnswerHandle = {
+      resolve: (v) => { detach(); resolveFn(v) },
+      reject: (err) => { detach(); rejectFn(err) },
+      answered: false,
+      detach,
     }
     if (req?.signal?.aborted) {
       rejectFn(new Error('approval withdrawn'))
@@ -204,6 +212,8 @@ export class ApprovalsBoard {
     const approval = this.pendingApprovalsTG.get(String(chatId))
     if (!approval) return false
     this.pendingApprovalsTG.delete(String(chatId))
+    // Track R 阶段 3：/cancel 关闭审批通道，移除 abort 监听器。
+    approval.ask.detach?.()
     this.clearApprovalKeyboard(chatId, approval)
     return true
   }
