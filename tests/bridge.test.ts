@@ -3474,11 +3474,13 @@ test('无界缓存有上限：超限淘汰最旧，最新条目与关键流程�
       // mediaGroups 状态与 accumulateMediaGroup 已迁至 MediaHandler（Track R 阶段 2），
       // 经 bridge.media 访问；断言不变（上限 100、淘汰最旧）。
       media: { mediaGroups: Map<string, unknown>; accumulateMediaGroup: (chatId: number, groupId: string, parts: unknown[]) => void }
-      deliverPrompt: (chatId: number, sid: string, agent: unknown, text: string) => void
+      // deliverPrompt 已迁至 UpdateRouter（Track R 阶段 3），经 bridge.router 白盒访问；
+      // 它操作注入的 lastPromptBySession 引用，断言不变（上限 500、淘汰最旧）。
+      router: { deliverPrompt: (chatId: number, sid: string, agent: unknown, text: string) => void }
     }
     // lastPromptBySession：写入 501 个不同会话（超过上限 500）→ 有界。
     const dummy = { followup() {} }
-    for (let i = 0; i < 501; i++) state.deliverPrompt(10, `s-${i}`, dummy, `p-${i}`)
+    for (let i = 0; i < 501; i++) state.router.deliverPrompt(10, `s-${i}`, dummy, `p-${i}`)
     assert.ok(state.lastPromptBySession.size <= 500, 'lastPromptBySession 应有上限')
     assert.ok(!state.lastPromptBySession.has('s-0'), '最旧条目应被淘汰')
     assert.ok(state.lastPromptBySession.has('s-500'), '最新条目应保留')

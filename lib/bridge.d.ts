@@ -6,6 +6,8 @@ export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js';
 export type { KnownPerson } from './bindings-store.js';
 export { CACHE_LIMIT } from './bounded.js';
 export { MAX_TEXT_FILE_BYTES, MAX_MEDIA_BYTES, MEDIA_GROUP_LIMIT } from './media.js';
+export { validateWorkspacePathSyntax, checkWorkspaceDir } from './workspace-path.js';
+export type { WorkspacePathCheck } from './workspace-path.js';
 import { type TelegramClientLike, type TelegramUpdate } from './client.js';
 export interface TelegramBridgeOptions {
     token: string;
@@ -41,8 +43,8 @@ export interface BotIdentity {
     username?: string;
     name?: string;
 }
-/** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
-export declare const ASK_REMINDER_MS: number;
+/** ── Stability & interactivity additions: local types (host seam shapes mirrored structurally) ── */
+export { ASK_REMINDER_MS } from './questions.js';
 export declare class TelegramBridge {
     private readonly ctx;
     private readonly token;
@@ -72,12 +74,6 @@ export declare class TelegramBridge {
     private readonly notifyPrefs;
     /** chatId → за какими сессиями следить: только за привязанной или за всеми. */
     private readonly notifyScope;
-    /**
-     * H4：nonce → 通知按钮承诺的动作。按钮只携带不透明 nonce，归属（chatId）、
-     * 目标会话（sessionId）与动作类型（kind）都记在这里；点击时查表校验归属与
-     * 有效期。重启/热重载后表清空，旧 nonce 必然查表失败。
-     */
-    private readonly noticeActions;
     /** Чаты, которые вообще писали боту: им можно присылать уведомления. */
     private readonly knownChats;
     /** People seen in updates: filled for the Web settings page (names, usernames). */
@@ -90,22 +86,10 @@ export declare class TelegramBridge {
     private botCheckedAt;
     /** id → ms of a failed `getChat`, so a settings page refresh cannot hammer the API. */
     private readonly chatLookupFailed;
-    /** Последний загруженный каталог — источник имён сессий для уведомлений. */
-    private lastCatalog?;
-    /**
-     * Session ids the bridge has learned are a subagent's own log. `session.header.origin`
-     * answers this synchronously for a live session; the catalog's `origin` is the
-     * fallback for an id seen only on disk. Remembered so one look suffices.
-     */
-    private readonly subagentSessions;
-    /** Session ids already inspected for a subagent marker (diagnostics only). */
-    private readonly probedOrigins;
-    /**
-     * Pending "session completed" announcements, per session. A session that
-     * keeps working produces one turn/end per turn, and announcing each of them
-     * floods the chat; the announcement waits until the session stays idle.
-     */
-    private readonly completionNotices;
+    /** 会话操作（Track R 阶段 3）：agent/目录辅助与 lastCatalog/subagentSessions/probedOrigins 状态已迁至 SessionOps。 */
+    private readonly sessionOps;
+    /** 通知动作（Track R 阶段 3）：nonce 表、完成通知调度、生命周期目标已迁至 NoticeActions。 */
+    private readonly notice;
     /** 活动卡编排（Track R 阶段 2）：activityCards Map 所有权与三模式发送编排已迁至 ActivityCardBoard。 */
     private readonly activity;
     /** How progress and the final answer reach the chat. */
@@ -134,12 +118,16 @@ export declare class TelegramBridge {
     private disposeQuestionHook;
     /** sessionIds mid-turn (busy feedback, /stop state) */
     private readonly busySessions;
-    /** chatId → typing heartbeat interval handle */
+    /** typing 心跳（Track R 阶段 3）：heartbeats Map 所有权与 start/stop/stopAll 已迁至 TypingHeartbeats。 */
     private readonly heartbeats;
     /** 发送层收敛（Track R 阶段 1）：noticeQueue 等发送状态已迁入 DeliveryLayer。 */
     private readonly delivery;
-    private readonly pendingAsks;
-    private readonly pendingApprovalsTG;
+    /** 提问镜像（Track R 阶段 3）：pendingAsks 所有权、双路径竞速与 H4 广播收敛已迁至 QuestionsBoard。 */
+    private readonly questions;
+    /** 审批镜像（Track R 阶段 3）：pendingApprovalsTG 所有权与双路径竞速已迁至 ApprovalsBoard。 */
+    private readonly approvals;
+    /** 更新路由（Track R 阶段 3）：processUpdate/handleCallback 分发与命令处理已迁至 UpdateRouter。 */
+    private readonly router;
     private disposeApprovalHook;
     /** sessionId → latest todo snapshot (/mission) */
     private readonly lastTodos;
@@ -224,101 +212,15 @@ export declare class TelegramBridge {
     /** Record the person behind an update (name and @username for the settings page). */
     private rememberPerson;
     processUpdate(update: TelegramUpdate): Promise<void>;
-    private handleCallback;
-    /**
-     * M6：所有旧格式 / token 不符 / 快照缺失回调的统一应答——不执行任何副作用
-     * （不绑定、不归档、不翻页、不写状态），只告诉用户列表已过期。
-     */
-    private answerStale;
-    private resolveCatalog;
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;
-    private notifyScopeFor;
     /**
      * H4: does this chat actually own (is bound to) this session? The single
      * ownership predicate every notification action is checked against —
      * callback buttons, entry-point guards and the nonce table alike.
      */
     private ownsSession;
-    /** Cancel a pending "session completed" announcement — the session kept working. */
-    private cancelCompletionNotice;
-    /**
-     * Announce "session completed" only once the session stays idle.
-     *
-     * A session that runs several turns — or a sweep of subagent sessions —
-     * produces one turn/end per turn, and announcing each of them floods the
-     * chat with the same line. The announcement waits for an idle window; if a
-     * new turn started in the meantime (`starts` moved past `startsAtSchedule`),
-     * the session was not finished after all and nothing is announced.
-     */
-    private scheduleCompletionNotice;
-    /** Human name of a session for lifecycle notifications. */
-    /**
-     * Async label for notifications: when the catalog row has no real title yet
-     * (`named === false`), ask the host for the session projections — that yields
-     * the session title or its first message instead of an id tail. The result is
-     * cached back into the catalog row so later events are cheap.
-     */
-    private sessionLabelFor;
-    private sessionLabel;
-    /** Project (workspace) a session belongs to: registry match, else cwd basename. */
-    private projectLabel;
-    /** Warm the catalog so notifications can name sessions and projects. */
-    private prefetchCatalog;
-    /**
-     * Is this the log of a subagent's own run? Such a session is real and durable
-     * but it is *not* a conversation: nothing is ever bound to it, nobody asks it
-     * questions from Telegram, and its lifecycle ("started / running / finished")
-     * is exactly the noise the owner does not want on the phone — the parent's
-     * turn already reports the outcome. The header is authoritative for a live
-     * session; the catalog row (filled from `sessionController.list()`, where the
-     * picker already hides these) covers an id seen only on disk.
-     */
-    private isSubagentSessionId;
-    /**
-     * Chats that must hear about lifecycle events of this session: those bound
-     * to it, plus every chat that explicitly follows "every session"
-     * (`/notify every`), so a task started on the desktop still pings the phone.
-     * H4: broadcasts carry read-only notices — the actionable buttons are only
-     * issued to bound chats (see turnNoticeKeyboard). "Every session" means
-     * every *conversation*: a subagent's session only ever reaches a chat that
-     * is explicitly bound to it (which the bot never creates), so subagents stay
-     * invisible on the phone.
-     */
-    private lifecycleTargets;
-    /**
-     * H4: chats actually bound to this session — the answer surface for
-     * ask_user_question and approvals. Broadcast observers (/notify every) are
-     * deliberately excluded: answerable buttons must never reach a chat that
-     * does not own the session.
-     */
-    private boundChatsFor;
-    private bindSession;
-    private sendLastTurn;
-    private liveAgents;
-    private findLiveAgent;
-    /** Resume cold sessions when needed; never dispose the returned handle. */
-    private ensureLiveAgent;
-    private sendStatus;
-    /** 按 sessionId 解析工作区：apiProxy 目录优先，冷/热会话均可用；退化为 agent cwd。 */
-    private workspaceOf;
-    /** 从 sessionProjections 快照读 Web 底部同款统计（sessionStats/tokenUsage/contextPressure）。 */
-    private readRuntimeValues;
-    private requestCompact;
-    /** 等待压缩落定并汇报结果（不阻塞轮询循环）。 */
-    private runCompaction;
-    private followupBound;
-    /** Send text to an explicit session (H4: only a session this chat owns). */
-    private followupSession;
-    private deliverPrompt;
-    /** /retry: re-send the last text prompt of this chat's session. */
-    private retryLastPrompt;
     private pollLoop;
-    private handleRichCommand;
-    private deliver;
-    private deliverHtml;
-    /** Retry an outbound call with capped linear backoff（实现已迁至 render.ts）。 */
-    private withRetry;
     /**
      * Send a notice; a leading `> ` keeps the quote look via a plain-text `> `
      * prefix. NB: NOT `<blockquote>` HTML — older Telegram clients cannot render
@@ -329,80 +231,11 @@ export declare class TelegramBridge {
     private deliverNotice;
     /** Serialized per-chat notice chain — bursts can't race into Telegram 429s.（实现已迁至 render.ts。） */
     private enqueueNotice;
-    private startTypingHeartbeat;
-    private stopTypingHeartbeat;
-    private stopAllHeartbeats;
-    /**
-     * Mirror the host's agent-scoped waterfall request to Telegram. The next
-     * handler remains the Web answer path; NO_PROVIDER means no Web answerer is
-     * available, so keep waiting for Telegram instead of failing the request.
-     */
-    private onUserQuestionRequest;
-    /**
-     * H4: register the Telegram answer path for one ask. `targets` is the set of
-     * bound (and non-off) chats computed by the caller — broadcast observers are
-     * already excluded, this never widens the audience.
-     */
-    private registerTgAsk;
-    /** Send one message per question, each with its own inline keyboard. */
-    private offerAskChat;
-    /** `A. label ✓` buttons; multiSelect adds «Готово», every question adds «Свой ответ». */
-    private askKeyboard;
-    private formatAskQuestion;
-    private settleGuiSide;
-    private discardTgAsk;
-    /** Answer arrives from a button or a typed answer: mark the message, check completion. */
-    private markAskAnswered;
-    private refreshAskKeyboard;
-    /** Drop inline keyboards that can no longer be used (answered in Web, /cancel, abort). */
-    private clearAskKeyboards;
-    /** One gentle reminder; never repeats, never keeps the process alive. */
-    private armAskReminder;
-    private clearAskReminder;
-    private maybeResolveAsk;
-    private handleAskCallback;
-    /** Text typed after «✏️ Свой ответ» answers exactly that question. */
-    private handleAskCustomText;
-    private handleTgAnswer;
-    private onApprovalRequest;
-    private handleTgApproval;
-    private clearApprovalKeyboard;
-    private handleApprovalCallback;
-    private stopBound;
-    private sendMission;
-    /** /history [beforeSeq] | /history tools on|off: история сессии и её настройки. */
-    private handleHistoryCommand;
-    /** `/history tools [on|off]` — помнить, показывать ли вызовы инструментов. */
-    private handleHistoryToolsCommand;
-    /** /new: create a session in the bound session's workspace and attach to it. */
-    private newSessionHere;
-    /**
-     * Create a session in a workspace (or a directory) and bind the chat to it.
-     * Works on both host generations: `sessionController.create` on DSH 0.2 and
-     * `apiProxy.sessions.create` on 0.1.x.
-     */
-    private createSessionInTarget;
-    /** /newproject: add a directory to the workspace registry (DSH 0.2). */
-    private createWorkspaceFromText;
-    /** /archive: move the bound session to the archive and unbind the chat. */
-    private archiveBound;
-    /**
-     * Archive one session through the host registry. `stopActivity` is requested
-     * so a running session is stopped instead of being refused: an archived
-     * session must not keep burning tokens.
-     */
-    private archiveSessionById;
-    /** /notify: what this chat receives, and about which sessions. */
-    private handleNotifyCommand;
     private notificationMode;
     /** Send pre-built HTML; if Telegram rejects the markup, fall back to plain. */
     private sendHtml;
     /** Whether this chat wants the model's reasoning as a spoiler (default: yes). */
     private showReasoning;
-    /** `/reasoning [on|off]` — remember whether reasoning is mirrored into this chat. */
-    private handleReasoningCommand;
-    /** Restore one session from the archive (host registry, DSH 0.2). */
-    private unarchiveSessionById;
     /** Whether this chat wants tool calls in /history (default: yes). */
     private showHistoryTools;
     /** 持久化状态视图：把 bridge 各字段聚合为 bindings-store 的容器（offset 用回调显式交接）。 */
@@ -423,34 +256,5 @@ export declare class TelegramBridge {
      * M5：加载持久化状态——ENOENT 静默、.bak 恢复、损坏文件隔离全部在 bindings-store。
      */
     private loadBindings;
-    /** H4: lazily drop expired nonce entries (called on every write and read). */
-    private pruneNoticeActions;
-    /**
-     * H4: issue an opaque nonce for a notification action button. The button
-     * carries only this token; owner chat, target session and kind live in the
-     * table. TTL 24h; the table is capped (expired entries are pruned first,
-     * then the oldest inserted entry is evicted).
-     */
-    private issueNoticeNonce;
-    private turnNoticeKeyboard;
     private redact;
 }
-/** 路径校验结果：ok=true 通过；ok=false 时 detail 为拒绝原因。 */
-export type WorkspacePathCheck = {
-    ok: true;
-} | {
-    ok: false;
-    detail: string;
-};
-/**
- * M3：/newproject 路径的语法预检（最终把关仍由宿主 workspaceRegistry 负责，符号链接、
- * 尾部空格/点、Windows 保留设备名等不在此判定）。拒绝：空、NUL/控制字符、非绝对路径、
- * `..` 段、根路径、normalize 后超长。绝对路径判定：POSIX `^/`、Windows 盘符
- * `^[A-Za-z]:[\\/]`、UNC `^\\\\`；normalize 按路径形态选 win32/posix 实现。
- */
-export declare function validateWorkspacePathSyntax(raw: string): WorkspacePathCheck;
-/**
- * M3：目录存在性预检（statSync + isDirectory，try/catch 兜底）。只拦截明显不存在
- * 或不是目录的路径；最终把关仍由宿主 workspaceRegistry.create 负责。
- */
-export declare function checkWorkspaceDir(p: string): WorkspacePathCheck;
