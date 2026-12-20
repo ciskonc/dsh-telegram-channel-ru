@@ -58,6 +58,56 @@ persist_env() {
   done
 }
 
+# ---- 凭据与运行目录（§7 部署前加固）----
+# token 不再写 shell profile 明文：存用户私有 0600 凭据文件（仅当前用户可读写）。
+cred_dir() { echo "${DSH_HOME:-$HOME/.dsh}/credentials"; }
+cred_file() { echo "$(cred_dir)/telegram-token.env"; }
+
+persist_token() {
+  local value="$1" dir file tmp
+  dir="$(cred_dir)"; file="$(cred_file)"
+  ( umask 077; mkdir -p "$dir" )
+  chmod 700 "$dir" 2>/dev/null || true
+  if [[ -L "$file" ]]; then echo "refusing to write symlink: $file" >&2; return 1; fi
+  tmp="$(mktemp "$dir/telegram-token.env.XXXXXX")"
+  ( umask 077; printf 'DSH_TELEGRAM_TOKEN=%s\n' "$value" >"$tmp" )
+  chmod 600 "$tmp"
+  mv "$tmp" "$file"
+}
+
+load_token() {
+  [[ -n "${DSH_TELEGRAM_TOKEN:-}" ]] && return 0
+  local file v
+  file="$(cred_file)"
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  v="$(sed -n 's/^DSH_TELEGRAM_TOKEN=//p' "$file" | tail -n1)"
+  [[ -n "$v" ]] || return 1
+  export DSH_TELEGRAM_TOKEN="$v"
+}
+
+# 用户私有运行目录（pid/日志），替代固定 /tmp 路径
+run_dir() {
+  local d="${XDG_RUNTIME_DIR:-$HOME/.dsh/run}"
+  ( umask 077; mkdir -p "$d" )
+  chmod 700 "$d" 2>/dev/null || true
+  echo "$d"
+}
+
+# 校验 pid 确为 dsh web 进程（停止前调用，防误杀其他进程）
+pid_is_dsh_web() {
+  local pid="${1:-}" cmd
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  cmd="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+  [[ -n "$cmd" ]] || return 1
+  case "$cmd" in
+    *bin.js*web*) return 0 ;;
+  esac
+  if [[ "$cmd" =~ (^|/)dsh(\.exe)?[[:space:]]+web([[:space:]]|$) ]]; then
+    return 0
+  fi
+  return 1
+}
+
 # pnpm 10+/11: package-name alone does NOT approve git/tarball installs.
 ensure_allow_builds() {
   local ws="$1/pnpm-workspace.yaml"
@@ -131,6 +181,7 @@ listen_pids() {
 }
 
 do_status() {
+  load_token >/dev/null 2>&1 || true
   echo "==> status profile=$PROFILE_NAME port=$PORT"
   if [[ -n "${DSH_TELEGRAM_TOKEN:-}" ]]; then echo "Token: set (len=${#DSH_TELEGRAM_TOKEN})"; else echo "Token: missing"; fi
   if [[ -n "${DSH_TELEGRAM_ALLOWED_USER_IDS:-}" ]]; then echo "Allow: $DSH_TELEGRAM_ALLOWED_USER_IDS"; else echo "Allow: missing"; fi
@@ -148,9 +199,10 @@ do_install() {
   export DSH_TELEGRAM_TOKEN="$TOKEN"
   export DSH_TELEGRAM_ALLOWED_USER_IDS="$USER_ID"
   if [[ "$NO_PERSIST" -eq 0 ]]; then
-    persist_env DSH_TELEGRAM_TOKEN "$TOKEN"
+    persist_token "$TOKEN"
     persist_env DSH_TELEGRAM_ALLOWED_USER_IDS "$USER_ID"
   fi
+  echo "note: bot token saved to $(cred_file) (0600, current user only). Recommended: set config.token in the DSH Web settings page (secret channel)."
   local dir
   dir="$(profile_dir)"
   ensure_allow_builds "$dir"
@@ -168,27 +220,59 @@ do_start() {
     echo "Already running on :$PORT"
     return 0
   fi
-  echo "==> starting dsh web in background (log: /tmp/dsh-web.log)"
-  nohup dsh web >/tmp/dsh-web.log 2>&1 &
-  echo $! >/tmp/dsh-web.pid
+  load_token || echo "note: no stored DSH_TELEGRAM_TOKEN; set it via DSH Web settings or re-run install" >&2
+  local rd log pidfile oldpid
+  rd="$(run_dir)"
+  log="$rd/dsh-web.log"
+  pidfile="$rd/dsh-web.pid"
+  echo "==> starting dsh web in background (log: $log)"
+  if [[ -L "$pidfile" || -L "$log" ]]; then
+    echo "refusing to use symlink (pidfile/log) in run dir" >&2
+    return 1
+  fi
+  if [[ -e "$pidfile" ]]; then
+    oldpid="$(cat "$pidfile" 2>/dev/null || true)"
+    if [[ -n "$oldpid" ]] && pid_is_dsh_web "$oldpid"; then
+      echo "dsh web already running (pid $oldpid)" >&2
+      return 1
+    fi
+    rm -f "$pidfile"
+  fi
+  # umask 077 使 log/pidfile 仅当前用户可读写；pidfile 用 noclobber 防覆盖
+  (
+    umask 077
+    nohup dsh web >"$log" 2>&1 &
+    dsh_pid=$!
+    { set -o noclobber; printf '%s\n' "$dsh_pid" >"$pidfile"; }
+  )
   sleep 1
   do_status
 }
 
 do_stop() {
   echo "==> stop"
-  local pids
+  local rd pidfile pids pid killed=0
+  rd="$(run_dir)"
+  pidfile="$rd/dsh-web.pid"
   pids="$(listen_pids)"
-  if [[ -z "$pids" && -f /tmp/dsh-web.pid ]]; then
-    pids="$(cat /tmp/dsh-web.pid 2>/dev/null || true)"
+  if [[ -z "$pids" && -f "$pidfile" && ! -L "$pidfile" ]]; then
+    pids="$(cat "$pidfile" 2>/dev/null || true)"
   fi
-  if [[ -z "$pids" ]]; then
+  if [[ -z "${pids// /}" ]]; then
     echo "Not running"
+    if [[ -e "$pidfile" && ! -L "$pidfile" ]]; then rm -f "$pidfile"; fi
     return 0
   fi
-  echo "$pids" | xargs -r kill 2>/dev/null || echo "$pids" | xargs kill 2>/dev/null || true
-  rm -f /tmp/dsh-web.pid
-  echo "Stopped"
+  # 停止前逐个校验 pid 属于 dsh web 进程再 kill；无法确认只报告不杀
+  for pid in $pids; do
+    if pid_is_dsh_web "$pid"; then
+      if kill "$pid" 2>/dev/null; then killed=1; fi
+    else
+      echo "skip pid $pid: not a confirmed dsh web process (not killing)" >&2
+    fi
+  done
+  if [[ -e "$pidfile" && ! -L "$pidfile" ]]; then rm -f "$pidfile"; fi
+  if [[ "$killed" -eq 1 ]]; then echo "Stopped"; else echo "Nothing killed (no confirmed dsh web process)"; fi
 }
 
 do_menu() {

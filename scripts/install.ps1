@@ -74,6 +74,49 @@ function Get-UserEnv([string] $Name) {
   return [Environment]::GetEnvironmentVariable($Name, 'Process')
 }
 
+# ---- 凭据保护（§7 部署前加固）----
+# token 不再写注册表明文用户环境：用 DPAPI(CurrentUser) 加密存到用户私有文件，
+# 仅当前用户账户可解密；脚本全程不回显 token 值。
+function Get-TelegramTokenProtectedFile {
+  return (Join-Path (Join-Path (Get-DshHome) 'credentials') 'telegram-token.protected')
+}
+
+function Save-TelegramTokenProtected([string] $TokenValue) {
+  $file = Get-TelegramTokenProtectedFile
+  $dir = Split-Path -Parent $file
+  if (-not (Test-Path -LiteralPath $dir)) {
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+  }
+  Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
+  $plain = [System.Text.Encoding]::UTF8.GetBytes($TokenValue)
+  try {
+    $protected = [System.Security.Cryptography.ProtectedData]::Protect(
+      $plain, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $tmp = $file + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    [System.IO.File]::WriteAllBytes($tmp, $protected)
+    Move-Item -LiteralPath $tmp -Destination $file -Force
+  } finally {
+    [Array]::Clear($plain, 0, $plain.Length)
+  }
+}
+
+function Get-TelegramTokenProtected {
+  $file = Get-TelegramTokenProtectedFile
+  if (-not (Test-Path -LiteralPath $file)) { return $null }
+  Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
+  $plain = $null
+  try {
+    $protected = [System.IO.File]::ReadAllBytes($file)
+    $plain = [System.Security.Cryptography.ProtectedData]::Unprotect(
+      $protected, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    return [System.Text.Encoding]::UTF8.GetString($plain)
+  } catch {
+    return $null
+  } finally {
+    if ($null -ne $plain) { [Array]::Clear($plain, 0, $plain.Length) }
+  }
+}
+
 # pnpm 10+/11: package-name alone does NOT approve git/tarball installs.
 # Need the stable repo key (works across commits). See: https://pnpm.io/settings/build
 function Get-AllowBuildsEntries {
@@ -171,10 +214,34 @@ function Get-DshWebPids {
   return @($found | Select-Object -Unique)
 }
 
+# ---- 进程归属校验（§7 部署前加固：Invoke-Stop 仅停目标 profile）----
+function Test-ProcessIsDshWeb {
+  param([int] $ProcessId)
+  $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $ProcessId) -ErrorAction SilentlyContinue
+  if (-not $proc) { return $false }
+  $name = [string]$proc.Name
+  $cmd = [string]$proc.CommandLine
+  if ($name -notmatch '^(node|dsh)') { return $false }
+  if ($cmd -notmatch 'bin\.js' -or $cmd -notmatch '\bweb\b') { return $false }
+  return $true
+}
+
+function Test-ProcessBelongsToProfile {
+  param([int] $ProcessId, [string] $ProfileDir)
+  if (-not (Test-ProcessIsDshWeb $ProcessId)) { return $false }
+  $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $ProcessId) -ErrorAction SilentlyContinue
+  if (-not $proc) { return $false }
+  $cmd = [string]$proc.CommandLine
+  if ($ProfileDir -and $cmd.IndexOf($ProfileDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  if ($cmd -match ('--profile\s+' + [regex]::Escape($ProfileName))) { return $true }
+  return $false
+}
+
 function Show-Status {
   Write-Step ('Status (profile=' + $ProfileName + ', port=' + $Port + ')')
 
-  $token = Get-UserEnv 'DSH_TELEGRAM_TOKEN'
+  $token = Get-TelegramTokenProtected
+  if (-not $token) { $token = Get-UserEnv 'DSH_TELEGRAM_TOKEN' }
   $allow = Get-UserEnv 'DSH_TELEGRAM_ALLOWED_USER_IDS'
   if ($token) { Write-Ok ('Token: set (length ' + $token.Length + ')') } else { Write-Warn2 'Token: NOT set (DSH_TELEGRAM_TOKEN)' }
   if ($allow) { Write-Ok ('Allowlist: ' + $allow) } else { Write-Warn2 'Allowlist: NOT set (DSH_TELEGRAM_ALLOWED_USER_IDS)' }
@@ -224,14 +291,23 @@ function Invoke-Install {
   }
   $useUserId = ($useUserId -replace '\s+', '')
 
-  Write-Step 'Write user environment variables'
-  Set-UserEnv 'DSH_TELEGRAM_TOKEN' $useToken
-  Set-UserEnv 'DSH_TELEGRAM_ALLOWED_USER_IDS' $useUserId
-  Write-Host ('DSH_TELEGRAM_TOKEN = (set, length ' + $useToken.Length + ')')
-  Write-Host ('DSH_TELEGRAM_ALLOWED_USER_IDS = ' + $useUserId)
+  Write-Step 'Save credentials (no plaintext token in registry / shell profile)'
+  # token 仅写入当前进程环境 + DPAPI(CurrentUser) 加密落盘；不写注册表明文用户环境
+  Set-Item -Path 'Env:DSH_TELEGRAM_TOKEN' -Value $useToken
   if ($NoPersist) {
-    Write-Warn2 '(-NoPersist: not written to user-level env)'
+    Write-Warn2 '(-NoPersist: token not persisted; set it in the DSH Web settings page instead)'
+  } else {
+    try {
+      Save-TelegramTokenProtected $useToken
+      Write-Host ('DSH_TELEGRAM_TOKEN = (saved via DPAPI CurrentUser, length ' + $useToken.Length + ')')
+    } catch {
+      Write-Warn2 ('Token could not be persisted: ' + $_.Exception.Message)
+    }
   }
+  # USER_ID 非敏感，仍写用户环境（注册表）
+  Set-UserEnv 'DSH_TELEGRAM_ALLOWED_USER_IDS' $useUserId
+  Write-Host ('DSH_TELEGRAM_ALLOWED_USER_IDS = ' + $useUserId)
+  Write-Host 'Recommended: set the bot token in the DSH Web settings page (config.token, secret channel).'
 
   $profileDir = Get-ProfileDir
   Write-Step 'Ensure pnpm allowBuilds'
@@ -268,16 +344,21 @@ function Invoke-Start {
     return
   }
 
-  $token = Get-UserEnv 'DSH_TELEGRAM_TOKEN'
+  $token = Get-TelegramTokenProtected
+  if (-not $token) { $token = Get-UserEnv 'DSH_TELEGRAM_TOKEN' }
   $allow = Get-UserEnv 'DSH_TELEGRAM_ALLOWED_USER_IDS'
   if (-not $token) { Write-Warn2 'Warning: DSH_TELEGRAM_TOKEN not set; bot may not poll.' }
   if (-not $allow) { Write-Warn2 'Warning: DSH_TELEGRAM_ALLOWED_USER_IDS not set; all users denied.' }
 
   Write-Step 'Start dsh web in a new window (close that window to stop)'
+  # 当前进程先解密 token 供新窗口继承；新窗口命令再做「继承环境 -> DPAPI 文件 -> 用户环境」兜底
+  if ($token) { Set-Item -Path 'Env:DSH_TELEGRAM_TOKEN' -Value $token }
   $lines = @(
-    "`$env:DSH_TELEGRAM_TOKEN = [Environment]::GetEnvironmentVariable('DSH_TELEGRAM_TOKEN','User')"
+    "`$h = `$env:DSH_HOME; if (-not `$h) { `$h = Join-Path `$env:USERPROFILE '.dsh' }"
+    "`$f = Join-Path (Join-Path `$h 'credentials') 'telegram-token.protected'"
+    "if (-not `$env:DSH_TELEGRAM_TOKEN -and (Test-Path -LiteralPath `$f)) { try { Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue; `$env:DSH_TELEGRAM_TOKEN = [System.Text.Encoding]::UTF8.GetString([System.Security.Cryptography.ProtectedData]::Unprotect([System.IO.File]::ReadAllBytes(`$f), `$null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)) } catch { } }"
+    "if (-not `$env:DSH_TELEGRAM_TOKEN) { `$env:DSH_TELEGRAM_TOKEN = [Environment]::GetEnvironmentVariable('DSH_TELEGRAM_TOKEN','User') }"
     "`$env:DSH_TELEGRAM_ALLOWED_USER_IDS = [Environment]::GetEnvironmentVariable('DSH_TELEGRAM_ALLOWED_USER_IDS','User')"
-    "if (-not `$env:DSH_TELEGRAM_TOKEN) { `$env:DSH_TELEGRAM_TOKEN = [Environment]::GetEnvironmentVariable('DSH_TELEGRAM_TOKEN','Process') }"
     "if (-not `$env:DSH_TELEGRAM_ALLOWED_USER_IDS) { `$env:DSH_TELEGRAM_ALLOWED_USER_IDS = [Environment]::GetEnvironmentVariable('DSH_TELEGRAM_ALLOWED_USER_IDS','Process') }"
     "Write-Host 'dsh-telegram-channel-zh: starting dsh web ...' -ForegroundColor Cyan"
     "Write-Host ('Token length: ' + (`$env:DSH_TELEGRAM_TOKEN + '').Length)"
@@ -309,25 +390,48 @@ function Invoke-Start {
 }
 
 function Invoke-Stop {
-  Write-Step ('Stop dsh web (port ' + $Port + ')')
-  $pids = @()
-  $pids += Get-ListenPids $Port
-  $pids += Get-DshWebPids
-  $pids = @($pids | Where-Object { $_ -gt 0 } | Select-Object -Unique)
+  [CmdletBinding(SupportsShouldProcess)]
+  param()
 
-  if ($pids.Count -eq 0) {
-    Write-Warn2 'No running dsh web found.'
+  Write-Step ('Stop dsh web (profile=' + $ProfileName + ', port=' + $Port + ')')
+
+  $profileDir = $null
+  try { $profileDir = Get-ProfileDir } catch { Write-Warn2 $_.Exception.Message }
+
+  $listenPids = @(Get-ListenPids $Port)
+  # 进程扫描仅取命令行含目标 profile 的 dsh web 进程，避免误杀其他 profile
+  $profilePids = @(Get-DshWebPids | Where-Object { Test-ProcessBelongsToProfile $_ $profileDir })
+
+  $candidates = @($listenPids + $profilePids | Where-Object { $_ -gt 0 } | Select-Object -Unique)
+  if ($candidates.Count -eq 0) {
+    Write-Warn2 'No running dsh web found for this profile/port.'
     return
   }
 
-  foreach ($procId in $pids) {
-    try {
-      $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
-      $name = if ($p) { $p.ProcessName } else { '?' }
-      Write-Host ('Kill PID ' + $procId + ' (' + $name + ')')
-      Stop-Process -Id $procId -Force -ErrorAction Stop
-    } catch {
-      Write-Warn2 ('Cannot kill PID ' + $procId + ': ' + $_.Exception.Message)
+  if (-not $WhatIfPreference) {
+    $answer = Read-Host ('Kill ' + $candidates.Count + ' process(es) for profile ''' + $ProfileName + ''' on port ' + $Port + '? [y/N]')
+    if ($answer -notmatch '^[yY]') { Write-Host 'Cancelled.'; return }
+  }
+
+  foreach ($procId in $candidates) {
+    # 归属判定：命令行含 profile 直接确认；端口监听 PID 若为 dsh web 且占用目标端口，按端口归属确认
+    $confirmed = $false
+    $via = ''
+    if (Test-ProcessBelongsToProfile $procId $profileDir) { $confirmed = $true; $via = 'profile' }
+    elseif (($listenPids -contains $procId) -and (Test-ProcessIsDshWeb $procId)) { $confirmed = $true; $via = 'port' }
+
+    if (-not $confirmed) {
+      Write-Warn2 ('Skip PID ' + $procId + ': cannot confirm it belongs to profile ''' + $ProfileName + ''' (not killing).')
+      continue
+    }
+
+    if ($PSCmdlet.ShouldProcess(('PID ' + $procId + ' via ' + $via), 'Stop dsh web process')) {
+      try {
+        Stop-Process -Id $procId -Force -ErrorAction Stop
+        Write-Host ('Stopped PID ' + $procId + ' (via ' + $via + ')')
+      } catch {
+        Write-Warn2 ('Cannot kill PID ' + $procId + ': ' + $_.Exception.Message)
+      }
     }
   }
 
