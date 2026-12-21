@@ -43,11 +43,11 @@ test('models/pickers (src+lib) contain no global-default symbols', () => {
       assertNoMatch(text, file, /\blegacyHostSelection\b/, 'legacyHostSelection')
       assertNoMatch(text, file, /\bLEGACY_HOST\b/, 'LEGACY_HOST')
       assertNoMatch(text, file, /\.selectModel\b/, '.selectModel')
-      // /model_global 前缀不得出现在 /model 路径（带引号字面量精确比较，避免 eff:/mb 子串误报）。
-      assertNoMatch(text, file, "'gmd:'", 'gmd: literal')
-      assertNoMatch(text, file, "'geff:'", 'geff: literal')
-      assertNoMatch(text, file, "'gok:'", 'gok: literal')
-      assertNoMatch(text, file, "'gx:'", 'gx: literal')
+      // /model_global 前缀不得出现在 /model 路径（匹配单/双/模板引号；前缀首字符差异避免 eff:/mdl: 子串误报）。
+      assertNoMatch(text, file, /['"`]gmd:/, 'gmd: literal')
+      assertNoMatch(text, file, /['"`]geff:/, 'geff: literal')
+      assertNoMatch(text, file, /['"`]gok:/, 'gok: literal')
+      assertNoMatch(text, file, /['"`]gx:/, 'gx: literal')
       assertNoMatch(text, file, /\bgmb\b/, 'gmb token')
     }
   }
@@ -78,9 +78,9 @@ test('global-model/global-default (src+lib) contain no session-write or legacy s
       assertNoMatch(text, file, /agent\.model\./, 'agent.model.*')
       assertNoMatch(text, file, /\b\.select\(/, '.select(')
       assertNoMatch(text, file, /\bsession\.append\b/, 'session.append')
-      // /model 自己的前缀不得出现在 /model_global 路径（带引号字面量，geff:/gmd: 不误报 eff:/mdl:）。
-      assertNoMatch(text, file, "'mdl:'", 'mdl: literal')
-      assertNoMatch(text, file, "'eff:'", 'eff: literal')
+      // /model 自己的前缀不得出现在 /model_global 路径（匹配单/双/模板引号；前缀首字符差异避免 geff:/gmd: 误报）。
+      assertNoMatch(text, file, /['"`]mdl:/, 'mdl: literal')
+      assertNoMatch(text, file, /['"`]eff:/, 'eff: literal')
     }
   }
 })

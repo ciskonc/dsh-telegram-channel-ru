@@ -1,20 +1,3 @@
-/**
- * global-default.ts —— 部署全局默认模型的唯一宿主适配（方案 v3 §4.8.4）。
- *
- * 职责：
- * - `readGlobalDefaultAndCatalog`：读 `agentDefaultModel.currentSelection()` +
- *   `modelController.catalog()`，能力预检（严格 `ctx.get`）；
- * - `saveGlobalDefault`：单次保存 task——能力预检 → 归一化 → 基线漂移比对 →
- *   已是当前短路 → `llm` 校验 → `agentDefaultModel.saveSelection` → 回读确认；
- * - `enqueueGlobalSave`：进程内**部署级串行队列**（跨 convKey、跨 hot reload 共享），
- *   落实护栏 N2（超时下沉到 task 内部、覆盖校验+保存+回读整段、槽位最迟超时释放）
- *   与 N3（超时后若可能已写入则冻结新保存，直到迟到 op settle，审计 timeout-late）；
- * - `auditGlobalResult`：结构化审计（D21，字段白名单，不含凭据/路径/原始消息）。
- *
- * **无会话写**：本模块只编排全局默认的读取、确认、保存与审计，不触碰任何会话
- * 日志或会话模型写原语；实际持久化经宿主的全局默认服务完成，插件不直接编辑配置、
- * 不操作 profile 路径。
- */
 import type { Context } from '@deepseek-ai/cordis';
 import { ModelSelectionError, type ModelOption, type ModelSelectionLike } from './models.js';
 /** 全局默认目录快照（读取时刻）。 */
@@ -52,7 +35,7 @@ export declare function formatGlobalSelection(sel: ModelSelectionLike): string;
  * - 目录调用异常 → 原样上抛（board 映射为 MODEL_UNAVAILABLE）。
  */
 export declare function readGlobalDefaultAndCatalog(ctx: Context): Promise<GlobalDefaultSnapshot>;
-/** task 在 saveSelection 前调用：标记「可能已写入」。 */
+/** task 在 saveSelection 前调用：标记「可能已写入」（per-task，经 ALS 关联当前任务）。 */
 export declare function markWriteInProgress(): void;
 /** 当前冻结状态（board 诊断/测试用）。 */
 export declare function globalSaveState(): {

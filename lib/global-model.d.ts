@@ -83,7 +83,11 @@ export declare class GlobalModelBoard {
     private sendPicker;
     handleCallback(ref: ChatRef, cq: TelegramCallbackQuery, data: string): Promise<void>;
     private answerStale;
-    /** 解析 `<token>:<index>` 并校验 token/stage；失败返回 undefined。 */
+    /**
+     * 解析 `<token>:<index>` 并校验 token/stage；失败返回 undefined。
+     * 索引用 parseIndexPayload（`^\d+$` 严格非负整数字面量）：拒绝空索引、`1e2`、
+     * `0x10` 等 Number() 会误收的宽松形式（P2-1）。
+     */
     private parsePick;
     private handleChooseModel;
     private sendEffortPicker;

@@ -163,6 +163,21 @@ test('loadSessionModels throws model/unavailable when modelController missing', 
 
 // ── selectSessionModel（仅会话写，裸返回 + 零全局副作用）─────────────────────
 
+test('P2-3: empty selection is rejected before resolveAgent (zero cold-session resume)', async () => {
+  const f = sFixture()
+  await assert.rejects(
+    () => selectSessionModel(f.ctx, 's', { provider: '', model: '' }),
+    (e: unknown) => e instanceof ModelSelectionError && e.code === 'session/model-unavailable',
+  )
+  // 空选择必须在 resolveAgent 之前被拒——冷会话不会因此被 resume 产生 marker（P2-3）。
+  assert.equal(f.calls.resolveAgent, 0, 'empty selection must not trigger resolveAgent')
+  assert.equal(f.calls.selectModel, 0, 'and never the legacy host selection')
+  // 对照：非空选择会调用 resolveAgent（区分度）。
+  const g = sFixture()
+  await selectSessionModel(g.ctx, 's', { provider: 'p', model: 'm' })
+  assert.ok(g.calls.resolveAgent >= 1, 'non-empty selection resolves the agent')
+})
+
 test('selectSessionModel returns bare normalized and writes only via agent.model.select', async () => {
   const f = sFixture()
   const result = await selectSessionModel(f.ctx, 's', { provider: 'p', model: 'm', reasoningEffort: 'high' })

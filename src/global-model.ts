@@ -22,7 +22,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramCallbackQuery, TelegramMessage } from './client.js'
 import { convKey, type ChatRef } from './topic-key.js'
-import { newPickerToken } from './pickers.js'
+import { newPickerToken, parseIndexPayload } from './pickers.js'
 import { truncateButton } from './catalog.js'
 import { MSG } from './commands.js'
 import {
@@ -292,14 +292,18 @@ export class GlobalModelBoard {
     await this.trySend(ref, MSG.GLOBAL_PICKER_STALE)
   }
 
-  /** 解析 `<token>:<index>` 并校验 token/stage；失败返回 undefined。 */
+  /**
+   * 解析 `<token>:<index>` 并校验 token/stage；失败返回 undefined。
+   * 索引用 parseIndexPayload（`^\d+$` 严格非负整数字面量）：拒绝空索引、`1e2`、
+   * `0x10` 等 Number() 会误收的宽松形式（P2-1）。
+   */
   private parsePick(ck: string, state: GlobalPickerState, raw: string, expectStage: GlobalStage): { token: string; index: number } | undefined {
     const sep = raw.indexOf(':')
     if (sep <= 0) return undefined
     const token = raw.slice(0, sep)
-    const index = Number(raw.slice(sep + 1))
+    const index = parseIndexPayload(raw.slice(sep + 1))
     if (state.token !== token || state.stage !== expectStage) return undefined
-    if (!Number.isInteger(index) || index < 0) return undefined
+    if (index === undefined) return undefined
     void ck
     return { token, index }
   }

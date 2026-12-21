@@ -835,7 +835,8 @@ export class UpdateRouter {
     info.live = true
     info.workspace = await this.deps.sessionOps.workspaceOf(binding.sessionId, agent)
     try {
-      const snap = await loadSessionModels(this.deps.ctx, binding.sessionId)
+      // 传 agent：current 取 agent.model.current()（会话当前模型），而非 catalog.default（全局默认）。
+      const snap = await loadSessionModels(this.deps.ctx, binding.sessionId, agent)
       if (snap.current) {
         info.model = {
           provider: snap.current.provider,

@@ -15,6 +15,7 @@
  * 日志或会话模型写原语；实际持久化经宿主的全局默认服务完成，插件不直接编辑配置、
  * 不操作 profile 路径。
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   strictService,
@@ -129,15 +130,29 @@ export async function readGlobalDefaultAndCatalog(ctx: Context): Promise<GlobalD
 
 /** 模块级队列：跨 convKey、跨 hot reload 实例共享；进程重启自然清空。 */
 let deploymentSaveChain: Promise<unknown> = Promise.resolve()
-/** task 是否可能已写入（saveSelection 已调用）——N3 冻结判定。 */
-let writeInFlight = false
-/** 冻结标记：迟到 op settle 前拒绝新的全局保存（N3）。 */
+
+/**
+ * per-task 写状态（P2-2）：每个入队任务有独立的 writeInFlight 标志，经
+ * AsyncLocalStorage 关联到 saveGlobalDefault 的 markWriteInProgress() 调用。并发
+ * 任务的迟到 settle 不会误清彼此的状态（A 校验挂起后恢复不影响正在保存的 B）。
+ */
+interface TaskWriteState {
+  writeInFlight: boolean
+}
+const writeStateStorage = new AsyncLocalStorage<TaskWriteState>()
+
+/**
+ * 冻结标记：迟到 op settle 前拒绝新的全局保存（N3）。frozenOwner 标识导致冻结的
+ * 任务；仅该任务的迟到 settle 才解冻（避免无关任务的迟到 settle 误 thaw，P2-2）。
+ */
 let frozen = false
+let frozenOwner: TaskWriteState | null = null
 let frozenReason = ''
 
-/** task 在 saveSelection 前调用：标记「可能已写入」。 */
+/** task 在 saveSelection 前调用：标记「可能已写入」（per-task，经 ALS 关联当前任务）。 */
 export function markWriteInProgress(): void {
-  writeInFlight = true
+  const state = writeStateStorage.getStore()
+  if (state !== undefined) state.writeInFlight = true
 }
 
 /** 当前冻结状态（board 诊断/测试用）。 */
@@ -145,9 +160,13 @@ export function globalSaveState(): { frozen: boolean; reason: string } {
   return { frozen, reason: frozenReason }
 }
 
-function thaw(): void {
-  frozen = false
-  frozenReason = ''
+/** 仅当当前任务是冻结归属者时解冻（P2-2：无关任务的迟到 settle 不误 thaw）。 */
+function thawIfOwner(state: TaskWriteState): void {
+  if (frozenOwner === state) {
+    frozen = false
+    frozenOwner = null
+    frozenReason = ''
+  }
 }
 
 export interface GlobalSaveHooks {
@@ -175,7 +194,6 @@ export function enqueueGlobalSave<T>(
     if (frozen) {
       throw new GlobalDefaultError('model/save-frozen', frozenReason, { before: null, after: null })
     }
-    writeInFlight = false
     return runWithTimeout(task, timeoutMs, hooks)
   }
   const run = deploymentSaveChain.then(begin, begin)
@@ -184,31 +202,36 @@ export function enqueueGlobalSave<T>(
 }
 
 function runWithTimeout<T>(task: () => Promise<T>, timeoutMs: number, hooks?: GlobalSaveHooks): Promise<T> {
-  const started = task()
-  return new Promise<T>((resolve, reject) => {
-    let done = false
-    const timer = setTimeout(() => {
-      if (done) return
-      done = true
-      if (writeInFlight) {
-        frozen = true
-        frozenReason = '上一个全局默认保存仍在收尾（超时迟到），为避免倒序覆盖已暂停新的保存；请稍后重试。'
-      }
-      reject(new GlobalDefaultError(
-        'model/global-timeout',
-        '未在预期时间内确认（保存可能仍在进行），请稍后用 /model_global 查看当前全局默认。',
-        { before: null, after: null },
-      ))
-      // 迟到 op：挂 settle 监听，解冻 + 通知审计（不再向 Telegram 发结果消息）。
+  // per-task 写状态：与本任务隔离，其他任务的迟到 settle 不会误清（P2-2）。
+  const taskState: TaskWriteState = { writeInFlight: false }
+  return writeStateStorage.run(taskState, () => {
+    const started = task()
+    return new Promise<T>((resolve, reject) => {
+      let done = false
+      const timer = setTimeout(() => {
+        if (done) return
+        done = true
+        if (taskState.writeInFlight) {
+          frozen = true
+          frozenOwner = taskState
+          frozenReason = '上一个全局默认保存仍在收尾（超时迟到），为避免倒序覆盖已暂停新的保存；请稍后重试。'
+        }
+        reject(new GlobalDefaultError(
+          'model/global-timeout',
+          '未在预期时间内确认（保存可能仍在进行），请稍后用 /model_global 查看当前全局默认。',
+          { before: null, after: null },
+        ))
+        // 迟到 op：挂 settle 监听——仅当本任务是冻结归属者时解冻（P2-2），并通知审计。
+        started.then(
+          () => { thawIfOwner(taskState); hooks?.onLateSettle?.({ ok: true }) },
+          () => { thawIfOwner(taskState); hooks?.onLateSettle?.({ ok: false }) },
+        )
+      }, timeoutMs)
       started.then(
-        () => { writeInFlight = false; thaw(); hooks?.onLateSettle?.({ ok: true }) },
-        () => { writeInFlight = false; thaw(); hooks?.onLateSettle?.({ ok: false }) },
+        (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v) },
+        (e) => { if (done) return; done = true; clearTimeout(timer); reject(e) },
       )
-    }, timeoutMs)
-    started.then(
-      (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v) },
-      (e) => { if (done) return; done = true; clearTimeout(timer); reject(e) },
-    )
+    })
   })
 }
 

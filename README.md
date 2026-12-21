@@ -420,11 +420,9 @@ agent 的提问（`ask_user_question`）与工具审批请求只发给**实际�
 
 ## 兼容性与实现细节
 
-插件适配 **DSH 0.2.x**：会话目录、模型列表与会话创建直接从宿主服务读取
-（`sessionController.list`、`workspaceRegistry`、
-`sessionController.modelCatalog` / `selectModel` / `create`）——原版 0.3.5
-依赖的 `apiProxy` 服务在 0.2 中已被移除，菜单曾因此静默降级为「仅显示运行中
-会话」。本克隆读取的正是 Web 界面所读的同一批数据：
+插件同时适配 **DSH 0.2.x 与 0.3.x**（peer 范围见本节末）。会话目录、工作区、
+归档与会话创建直接从宿主服务读取（`sessionController.list`、`workspaceRegistry`、
+`sessionController.create`）——本克隆读取的正是 Web 界面所读的同一批数据：
 
 - `workspaceRegistry.list()`——工作区排序、标题、会话 id；
   `workspaceRegistry.archivedSessionIds`——归档集合；
@@ -432,12 +430,22 @@ agent 的提问（`ask_user_question`）与工具审批请求只发给**实际�
   `titleInput`、用于 `blank`/`running` 判定的 `sessionListMetadata`）；
 - `sessionController.projections({ sessionId })`——冷会话的名称。
 
-模型列表与切换走同一服务（`sessionController.modelCatalog()` 与
-`sessionController.selectModel({ sessionId, provider, model, reasoningEffort })`），
 `/new` 使用 `sessionController.create({ workspaceId | cwd })`。
 
-旧的 `apiProxy` 路径仍会优先尝试，因此插件也能在 0.1.x 宿主上工作。归档检查
-前会对会话 id 做规范化，因为宿主注册表混用两种写法。
+**模型切换是 DSH 0.3 专属能力**：`/model`（仅切换当前会话）经公开的
+`sessionController.resolveAgent` 解析会话 → `llm.isModelInCatalog` /
+`resolveCallConfig` 校验 → `agent.model.select` 落 `model/selection`（**只改当前
+会话，绝不触碰部署全局默认**）；模型目录读自 `modelController.catalog()`。
+`/model_global`（部署全局默认，二次确认）经 `agentDefaultModel` + `configEditor`
+持久化。**这两个命令是 DSH 0.3 专属**：在 0.2.x 宿主或缺少上述服务时，插件明确
+回复「不支持，请升级到 0.3」，**零写入、不解绑、不触碰会话**。官方
+`sessionController.selectModel` 会在后台无开关地保存全局默认，插件**不调用**它；
+旧的 `apiProxy.sessions.models` / `selectModel` 与 `sessionController.modelCatalog`
+路径已移除。
+
+会话目录 / 工作区 / 图片等功能在 0.2.x 上经 `apiProxy` 或 `sessionController`
+读取（模型切换除外，见上）。归档检查前会对会话 id 做规范化，因为宿主注册表
+混用两种写法。
 
 图片发送同样完成移植：0.2 下附件经 `sessionController.prompt({ requestId,
 sessionId, mode: 'queue', content })` 发送，content 部件与 Web 界面相同。
@@ -447,10 +455,10 @@ sessionId, mode: 'queue', content })` 发送，content 部件与 Web 界面相�
 
 自 `0.8.0` 起，peer 依赖 `@deepseek-ai/dsh*` 的版本范围以运行时
 `0.2.1-alpha.2` 为准；**自 0.15.0 起**放宽为
-`^0.2.1-alpha.2 || ^0.3.0-rc.1`，因此 0.2.x 宿主**不需要**
-`allow-version` 豁免，`0.3.0-rc.1` 亦满足。0.2.x 仍为当前部署基线；
-**0.3 运行时冒烟（把插件装进 0.3 宿主验证加载）尚未做**，待部署到
-0.3 宿主时验证。
+`^0.2.1-alpha.2 || ^0.3.0-rc.1`，因此 0.2.x 与 0.3.x 宿主都**不需要**
+`allow-version` 豁免。**0.3 运行时冒烟已完成**：插件已装入 DSH 0.3.0-rc.4 宿主
+验证加载，话题模式与 `/model_global` 均工作正常。0.2.x 仍为通用基线；
+`/model`（仅会话切换）与 `/model_global` 仅在 0.3 宿主可用（见上）。
 
 **旧版本 0.14.x 加载到 0.3 宿主仍需豁免**（其 peer 上限 `<0.3.0` 不匹配
 预发布版，宿主会拒绝加载）：
@@ -556,7 +564,7 @@ Track R 重构把原先 4300+ 行的 `bridge.ts` 拆成了职责单一的模块�
 | 「long polling」报错、长时间无响应 | 宿主机到不了 `api.telegram.org`——检查代理/VPN，而不是插件 |
 | 菜单只显示运行中的会话 | 宿主既未暴露 `apiProxy` 也未暴露 `sessionController`——检查 DSH 版本 |
 | `duplicate loader entry id` | 配置补丁对 bundle 已插入的 `id` 使用了 `insert`；应改为按 `id` 定位的行 |
-| `/model` 不可用 | 会话未绑定，或宿主既无 `apiProxy` 也无 `sessionController.modelCatalog` |
+| `/model` / `/model_global` 不可用 | 会话未绑定（仅 `/model`），或宿主非 DSH 0.3（缺 `resolveAgent`/`llm`/`modelController`/`agentDefaultModel`）——插件会回复「不支持，请升级到 0.3」，零写入 |
 | Telegram 客户端里是旧的机器人菜单 | 客户端缓存了命令列表；重新打开聊天（或重启应用） |
 | 升级后插件不加载 | 新的精确版本缺少版本豁免；或宿主是 DSH 0.3.x 而 peer 范围只到 0.2.x（见「兼容性与实现细节」） |
 | 旧消息里的按钮点了提示「列表已过期」 | 选择器/通知回调已 token 化：不带 token 的旧格式按钮一次性失效，重发 `/sessions` 即可 |

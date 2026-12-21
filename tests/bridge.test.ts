@@ -853,6 +853,76 @@ test('/status shows bind/session/workspace/model/effort/context and web-style st
   assert.ok(text.includes('输入 24.5K tok · 输出 9K tok'), text)
 })
 
+test('/status shows the SESSION model (agent.model.current), not catalog.default (P1-1)', async () => {
+  const sent: SentMessage[] = []
+  const followups: UserMessage[] = []
+  const sessionId = 'live-st-diff'
+  const agent = makeAgent(sessionId, followups, { cwd: '/work/proj-a', title: '演示任务' })
+  // 会话当前模型（agent.model.current）——刻意与 catalog.default 不同，验证 sendStatus 传 agent。
+  ;(agent as unknown as { model: unknown }).model = {
+    current: () => ({ provider: 'session-model', model: 'sess-only' }),
+    select: () => {},
+  }
+  const services: Record<string, unknown> = {
+    modelController: {
+      catalog: async () => ({
+        default: { provider: 'global-default', model: 'glob' },
+        routableProviders: ['session-model', 'global-default'],
+        groups: [],
+        failures: [],
+      }),
+    },
+  }
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: {
+      list: () => [agent],
+      roots: () => [agent],
+      get: (id: ReturnType<typeof SessionId>) => (String(id) === sessionId ? agent : undefined),
+    },
+    get: (name: string) => services[name],
+    apiProxy: {
+      workspace: {
+        list: async () => rpcOk({
+          items: [{ workspaceId: 'w1', path: '/work/proj-a', title: 'Proj A', sessionIds: [sessionId] }],
+          archivedSessionIds: [],
+        }),
+      },
+      sessions: {
+        list: async () => rpcOk({
+          items: [{ sessionId, updatedAt: 1, running: true, blank: false, cwd: '/work/proj-a' }],
+        }),
+      },
+    },
+    sessionProjections: {
+      snapshot: () => ({
+        asOfSeq: 0,
+        values: {
+          sessionStats: { turns: 1, steps: 2, llmMs: 1000, toolMs: 500, ttftMs: 300, ttftSteps: 2, decodeMs: 800, decodeTokens: 400 },
+          tokenUsage: { uncachedInputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 10, outputTokens: 200 },
+          contextPressure: { contextWindow: 100000, projectedTokens: 50000 },
+        },
+      }),
+    },
+    on() { return () => {} },
+  }
+  const bridge = new TelegramBridge(ctx as any, {
+    token: 't',
+    allowedUserIds: [1],
+    allowAllUsers: false,
+    client: fakeClient(sent),
+    sleep: async () => {},
+  })
+  // 直接绑定到主线程 convKey '10:0'，绕过 picker（聚焦模型行）。
+  const bindings = (bridge as unknown as { bindings: Map<string, { chatId: number; sessionId: string; label: string }> }).bindings
+  bindings.set('10:0', { chatId: 10, sessionId, label: '演示会话' })
+  await bridge.processUpdate(messageUpdate(10, 1, '/status', 2))
+  const text = sent.at(-1)!.text
+  // 显示会话当前模型（agent.model.current），而非 catalog.default（全局默认）。
+  assert.ok(text.includes('session-model/sess-only'), `status must show the session model, got: ${text}`)
+  assert.ok(!text.includes('global-default/glob'), 'status must not fall back to catalog.default')
+})
+
 test('/status without bind prompts NEED_BIND', async () => {
   const sent: SentMessage[] = []
   const ctx = {

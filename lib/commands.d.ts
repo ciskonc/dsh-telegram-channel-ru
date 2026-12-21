@@ -79,7 +79,7 @@ export declare const MSG: {
     readonly GLOBAL_ALREADY: (current: string) => string;
     /** 精确影响范围（D19）：确认页与成功页共用。 */
     readonly GLOBAL_SCOPE: "影响范围：\n· 已有 model/selection 或有 request/header（含 lastUsed）的会话不受影响。\n· 尚未记录模型选择或任何请求的全新空白会话下一次请求起跟随新默认（其后新建的会话同理）。\n· 本次操作未更改任何已有会话当前的模型选择。";
-    readonly GLOBAL_CONFIRM: (currentText: string, targetText: string, effortLine: string | undefined, readAt: string) => string;
+    readonly GLOBAL_CONFIRM: (currentText: string, targetText: string, effortLine: string | undefined, readAtText: string) => string;
     readonly GLOBAL_CANCELLED: "已取消，全局默认模型未更改。";
     readonly GLOBAL_TIMEOUT: "未在预期时间内确认（保存可能仍在进行），请稍后用 /model_global 查看当前全局默认。";
     readonly GLOBAL_DRIFT: (actual: string) => string;

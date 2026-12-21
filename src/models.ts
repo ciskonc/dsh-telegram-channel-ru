@@ -253,6 +253,12 @@ export async function selectSessionModel(
       '当前 DSH 版本不支持仅会话模型切换，请升级到 0.3。',
     )
   }
+  // 先归一化 + 非空校验：空选择直接拒绝，零 resume——resolveAgent 之前完成，避免
+  // 冷会话因空选择被 resume 而产生 marker 等会话副作用（P2-3）。
+  const normalized = normalizeSelection(selection)
+  if (normalized.provider.length === 0 || normalized.model.length === 0) {
+    throw new ModelSelectionError('session/model-unavailable', '缺少 provider 或 model。')
+  }
   const agent = await resolveModelSessionAgent(ctx, sessionId)
   const model = (agent as { model?: AgentModelHandle }).model
   if (!model || typeof model.select !== 'function' || typeof model.current !== 'function') {
@@ -260,10 +266,6 @@ export async function selectSessionModel(
       'model/session-only-unsupported',
       '当前宿主缺少仅会话切换所需能力（agent.model）。',
     )
-  }
-  const normalized = normalizeSelection(selection)
-  if (normalized.provider.length === 0 || normalized.model.length === 0) {
-    throw new ModelSelectionError('session/model-unavailable', '缺少 provider 或 model。')
   }
   // 校验：不在目录 / 校验抛错 → session/model-unavailable（不写）。
   let inCatalog: boolean
