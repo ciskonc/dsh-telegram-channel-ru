@@ -30,7 +30,7 @@
 - **`client/client.js` —— 浏览器端一半（设置页面），不经构建。** 它是面向 `window.__ModuleLoader__` 的传统脚本，`tsc` 不处理它；直接修改、按原样提交。`npm run test:browser` 用真实 React 在 headless Chrome 中渲染它（**不在** `npm run check` 之内）。
   - **Windows 上必须设 `CHROME_PATH`** 才会真正执行，否则会静默跳过：上游的探测逻辑用 `sh -c 'command -v …'`，Windows 没有 `sh`。
 - **模块结构（Track R 拆分后）**：`bridge.ts`（1100 行，其中非空行 980）只保留公开 API 与装配；命令分发在 `update-router.ts`、选择器在 `pickers.ts`、通知动作在 `notice-actions.ts`、提问/审批镜像在 `questions.ts`/`approvals.ts`、发送层在 `render.ts`、长轮询在 `polling.ts`、绑定持久化在 `bindings-store.ts`、路径校验在 `workspace-path.ts`、私聊话题工作台（Bot API 10.5）在 `topics.ts`（convKey/ChatRef 纯函数在 `topic-key.ts`）、模型仅会话切换（DSH 0.3 `modelController.catalog` + `agent.model.select`）在 `models.ts`、部署全局默认模型（`/model_global`）在 `global-default.ts`/`global-model.ts` 等。各模块职责见 README「代码结构」一节。**新模块不得反向 import `bridge`**；公共导出键集合保持稳定（`tests/lib/consistency.test.ts` 守护）。
-- **DSH 版本兼容（0.15.0 起）**：peer 依赖 `@deepseek-ai/dsh-agent|dsh-llm|dsh-session` 范围为 `^0.2.1-alpha.2 || ^0.3.0-rc.1`（0.2.x 为当前部署基线；0.3 运行时冒烟待部署验证）；cordis / schemastery 范围不变。详见 README「兼容性」与 [BUILD.md](BUILD.md)。
+- **DSH 版本兼容（0.15.0 起）**：peer 依赖 `@deepseek-ai/dsh-agent|dsh-llm|dsh-session` 范围为 `^0.2.1-alpha.2 || ^0.3.0-rc.1`；私聊话题模式已部署到 DSH 0.3.0-rc.4 并通过核心验收，`/model` 仅会话与 `/model_global` 已按 0.3 契约实现并通过单测、真机验收待进行；cordis / schemastery 范围不变。详见 README「兼容性」与 [BUILD.md](BUILD.md)。
 - 详见 [BUILD.md](BUILD.md)。
 
 ---
