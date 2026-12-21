@@ -1,6 +1,6 @@
 {
   "name": "dsh-telegram-channel-zh",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "DeepSeek Harness 的 Telegram 遥控器：在手机上接续电脑上正在运行的会话——同一个对话，两端参与。简体中文界面",
   "keywords": [
     "telegram",
