@@ -101,6 +101,9 @@ window.__ModuleLoader__.load({
       pushModeEdit: 'Правка на месте — одно сообщение обновляется на лету; ответ придёт в конце, служебное сообщение удалится',
       pushModeStream: 'По шагам — каждый вызов инструмента и рассуждение отдельным сообщением',
       pushModeHint: 'По умолчанию — правка на месте; вступает в силу сразу.',
+      topicsMode: 'Режим тем (Topics)',
+      topicsModeHint:
+        'Когда включено, личный чат становится тематическим: одна тема на сессию плюс тема «DSH overview». Выключение возвращает обычный личный чат.',
       advanced: 'Дополнительно',
       maxLength: 'Максимальная длина сообщения',
       maxLengthHint: 'Telegram принимает не больше 4096 символов; длинные ответы режутся на части.',
@@ -175,6 +178,9 @@ window.__ModuleLoader__.load({
       pushModeEdit: 'Edit in place — one message updates live; the answer pops at the end and the progress message is removed',
       pushModeStream: 'Per step — every tool call and reasoning is its own message',
       pushModeHint: 'Default is edit-in-place; takes effect immediately.',
+      topicsMode: 'Topics mode',
+      topicsModeHint:
+        'When on, the private chat becomes topic-based: one topic per session plus a "DSH overview" topic. Turning it off restores the classic private chat.',
       advanced: 'Advanced',
       maxLength: 'Maximum message length',
       maxLengthHint: 'Telegram accepts at most 4096 characters; longer answers are split.',
@@ -247,6 +253,8 @@ window.__ModuleLoader__.load({
       pushModeEdit: '就地编辑——一条消息持续更新；结束弹出结果并清理过程消息',
       pushModeStream: '逐过程——每个工具调用与推理各发一条消息',
       pushModeHint: '默认就地编辑；保存后即时生效。',
+      topicsMode: '话题模式（Topics）',
+      topicsModeHint: '开启后私聊变为话题式：每个会话一个话题，另有「DSH 总览」话题；关闭恢复普通私聊。',
       advanced: '高级',
       maxLength: '消息最大长度',
       maxLengthHint: 'Telegram 最多接受 4096 个字符；过长的回答会被分段发送。',
@@ -367,6 +375,7 @@ window.__ModuleLoader__.load({
         allowAllUsers: value.allowAllUsers === true,
         rendering: value.rendering === 'rich' ? 'rich' : 'html',
         pushMode: value.pushMode === 'result' || value.pushMode === 'stream' ? value.pushMode : 'edit',
+        topicsMode: value.topicsMode === true,
         maxMessageLength: String(value.maxMessageLength === undefined ? 4096 : value.maxMessageLength),
         pollingTimeoutSec: String(value.pollingTimeoutSec === undefined ? 30 : value.pollingTimeoutSec),
         baseUrl: typeof value.baseUrl === 'string' ? value.baseUrl : '',
@@ -441,6 +450,7 @@ window.__ModuleLoader__.load({
           || draft.allowAllUsers !== baseline.allowAllUsers
           || draft.rendering !== baseline.rendering
           || draft.pushMode !== baseline.pushMode
+          || draft.topicsMode !== baseline.topicsMode
           || draft.maxMessageLength !== baseline.maxMessageLength
           || draft.pollingTimeoutSec !== baseline.pollingTimeoutSec
           || draft.baseUrl !== baseline.baseUrl
@@ -491,6 +501,9 @@ window.__ModuleLoader__.load({
           }
           if (draft.pushMode !== baseline.pushMode) {
             ops.push({ op: 'set', path: ['pushMode'], value: draft.pushMode })
+          }
+          if (draft.topicsMode !== baseline.topicsMode) {
+            ops.push({ op: 'set', path: ['topicsMode'], value: draft.topicsMode })
           }
           if (draft.maxMessageLength !== baseline.maxMessageLength) {
             ops.push({ op: 'set', path: ['maxMessageLength'], value: Math.min(4096, Math.max(100, Math.trunc(maxLength))) })
@@ -863,6 +876,24 @@ window.__ModuleLoader__.load({
                 h('option', { value: 'stream' }, t('pushModeStream')),
               ),
               h('p', { className: 'tgch-hint' }, t('pushModeHint')),
+            ),
+            h(
+              'div',
+              { className: 'tgch-field' },
+              h(
+                'label',
+                { className: 'tgch-check' },
+                h('input', {
+                  id: 'tgch-topics-mode',
+                  type: 'checkbox',
+                  checked: draft.topicsMode,
+                  'aria-label': t('topicsMode'),
+                  disabled: !writable || busy,
+                  onChange: (event) => setDraft({ ...draft, topicsMode: event.target.checked }),
+                }),
+                h('span', null, t('topicsMode')),
+              ),
+              h('p', { className: 'tgch-hint' }, t('topicsModeHint')),
             ),
           ),
           // ── advanced ──

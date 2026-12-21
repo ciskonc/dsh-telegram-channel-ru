@@ -73,6 +73,11 @@ export interface TelegramBridgeOptions {
   /** How much of the agent's work the card shows. */
   pushMode?: PushMode
   /**
+   * Private-chat topics mode (Bot API 10.5). Stage 1 only stores it; the
+   * topic runtime (activation, boards, migration) lands in a later stage.
+   */
+  topicsMode?: boolean
+  /**
    * How long a finished session must stay idle before the bot announces it.
    * Tests set this to 0; production uses the default.
    */
@@ -221,6 +226,9 @@ export class TelegramBridge {
   // chunkShapes 已迁至 EventMirror（Track R 阶段 2：事件镜像内部状态）。
   /** How progress and the final answer reach the chat. */
   private readonly pushMode: PushMode
+  /** Private-chat topics mode (Bot API 10.5). Stage 1: stored, not yet used —
+   *  the topic runtime (setMySettings/boards/migration) lands in a later stage. */
+  private readonly topicsMode: boolean
   /** Turn counters per session, used to tell "finished" from "kept working". */
   private readonly turnCounters = new Map<string, { ends: number; starts: number }>()
   /** Idle window before a finished session is announced. */
@@ -292,6 +300,8 @@ export class TelegramBridge {
     this.renderingMode = options.rendering === 'rich' ? 'rich' : 'html'
     this.completionNoticeDelayMs = options.completionNoticeDelayMs ?? COMPLETION_NOTICE_DELAY_MS
     this.pushMode = options.pushMode ?? DEFAULT_PUSH_MODE
+    // Only an explicit `true` opts in (D1); the topic runtime lands in a later stage.
+    this.topicsMode = options.topicsMode === true
     // Bounded stop wait (M1/M2); a test seam, not a Config field.
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5000
     // 会话操作收敛（Track R 阶段 3）：agent/目录辅助与 lastCatalog/subagentSessions/

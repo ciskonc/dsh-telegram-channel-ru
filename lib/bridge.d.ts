@@ -25,6 +25,11 @@ export interface TelegramBridgeOptions {
     /** How much of the agent's work the card shows. */
     pushMode?: PushMode;
     /**
+     * Private-chat topics mode (Bot API 10.5). Stage 1 only stores it; the
+     * topic runtime (activation, boards, migration) lands in a later stage.
+     */
+    topicsMode?: boolean;
+    /**
      * How long a finished session must stay idle before the bot announces it.
      * Tests set this to 0; production uses the default.
      */
@@ -94,6 +99,9 @@ export declare class TelegramBridge {
     private readonly activity;
     /** How progress and the final answer reach the chat. */
     private readonly pushMode;
+    /** Private-chat topics mode (Bot API 10.5). Stage 1: stored, not yet used —
+     *  the topic runtime (setMySettings/boards/migration) lands in a later stage. */
+    private readonly topicsMode;
     /** Turn counters per session, used to tell "finished" from "kept working". */
     private readonly turnCounters;
     /** Idle window before a finished session is announced. */

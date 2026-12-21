@@ -72,6 +72,9 @@ export const Config = Schema.object({
    *  'minimal' (status line only), 'compact' (status + collapsible blocks),
    *  'full' (compact plus a metrics footer). */
   pushMode: Schema.string().volatile().default('edit'),
+  /** Private-chat topics (Bot API 10.5): one topic per session plus a
+   *  "DSH overview" topic. Off by default — the classic private chat. */
+  topicsMode: Schema.boolean().volatile().default(false),
 }) as unknown as Schema<TelegramChannelConfig>
 
 /** Structural view of the host's HTTP server, so this package needs no host dependency. */
@@ -192,6 +195,7 @@ export function applyWith(
       rendering: resolved.rendering,
       baseUrl: resolved.baseUrl,
       pushMode: resolved.pushMode,
+      topicsMode: resolved.topicsMode,
       client: clientFor(resolved.token),
       ...(offset === undefined ? {} : { offset }),
     })

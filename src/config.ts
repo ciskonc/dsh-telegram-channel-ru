@@ -56,6 +56,12 @@ export interface TelegramChannelConfig {
    *   'full'    — compact plus a metrics footer
    */
   pushMode?: string
+  /**
+   * Private-chat topics (Bot API 10.5): every session gets its own topic in
+   * the private chat, plus a "DSH overview" topic. Bot-wide switch; anything
+   * other than an explicit `true` (the default) keeps the classic private chat.
+   */
+  topicsMode?: boolean
 }
 
 /**
@@ -75,6 +81,7 @@ export interface RawTelegramChannelConfig {
   rendering?: MaybeVolatile<string>
   baseUrl?: MaybeVolatile<string>
   pushMode?: MaybeVolatile<string>
+  topicsMode?: MaybeVolatile<boolean>
 }
 
 /** Fully resolved values the bridge is built from. */
@@ -94,6 +101,8 @@ export interface ResolvedConfig {
   baseUrl: string
   /** How much of the agent's work the card shows. */
   pushMode: PushMode
+  /** Private-chat topics mode (Bot API 10.5); only an explicit `true` enables it. */
+  topicsMode: boolean
 }
 
 /** How progress and the final answer reach the chat. */
@@ -269,6 +278,8 @@ export function resolveConfig(
     rendering: readVolatile(config.rendering) === 'rich' ? 'rich' : 'html',
     baseUrl: normalizeBaseUrl(readVolatile(config.baseUrl)),
     pushMode: normalizePushMode(readVolatile(config.pushMode)),
+    // Only a literal `true` opts in: a missing/false/junk value is the legacy chat.
+    topicsMode: readVolatile(config.topicsMode) === true,
   }
 }
 
@@ -297,6 +308,7 @@ export function configSignature(resolved: ResolvedConfig): string {
     resolved.rendering,
     resolved.baseUrl,
     resolved.pushMode,
+    resolved.topicsMode,
     resolved.effectiveUserIds,
     resolved.users.map((user) => [user.id, user.name ?? '', user.enabled !== false]),
   ])

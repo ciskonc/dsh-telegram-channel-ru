@@ -52,6 +52,12 @@ export interface TelegramChannelConfig {
      *   'full'    — compact plus a metrics footer
      */
     pushMode?: string;
+    /**
+     * Private-chat topics (Bot API 10.5): every session gets its own topic in
+     * the private chat, plus a "DSH overview" topic. Bot-wide switch; anything
+     * other than an explicit `true` (the default) keeps the classic private chat.
+     */
+    topicsMode?: boolean;
 }
 /**
  * A config value DSH may hand `apply` either plainly (hosts without volatile
@@ -69,6 +75,7 @@ export interface RawTelegramChannelConfig {
     rendering?: MaybeVolatile<string>;
     baseUrl?: MaybeVolatile<string>;
     pushMode?: MaybeVolatile<string>;
+    topicsMode?: MaybeVolatile<boolean>;
 }
 /** Fully resolved values the bridge is built from. */
 export interface ResolvedConfig {
@@ -87,6 +94,8 @@ export interface ResolvedConfig {
     baseUrl: string;
     /** How much of the agent's work the card shows. */
     pushMode: PushMode;
+    /** Private-chat topics mode (Bot API 10.5); only an explicit `true` enables it. */
+    topicsMode: boolean;
 }
 /** How progress and the final answer reach the chat. */
 export type PushMode = 'result' | 'edit' | 'stream';

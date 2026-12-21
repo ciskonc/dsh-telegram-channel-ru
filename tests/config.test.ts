@@ -170,7 +170,7 @@ test('every Config field is volatile, and the token is a secret', async () => {
   const dict = (Config as unknown as { dict: Record<string, { meta?: { volatile?: boolean; role?: string } }> }).dict
   assert.deepEqual(
     Object.keys(dict).sort(),
-    ['allowAllUsers', 'allowedUserIds', 'baseUrl', 'maxMessageLength', 'pollingTimeoutSec', 'pushMode', 'rendering', 'token', 'users'],
+    ['allowAllUsers', 'allowedUserIds', 'baseUrl', 'maxMessageLength', 'pollingTimeoutSec', 'pushMode', 'rendering', 'token', 'topicsMode', 'users'],
   )
   for (const [key, field] of Object.entries(dict)) {
     assert.equal(field.meta?.volatile, true, `${key} 应为 .volatile()`)
@@ -202,6 +202,30 @@ test('the push mode reaches the resolved config through a volatile box and chang
   const resolved = resolveConfig({ pushMode: box('stream') }, env)
   assert.equal(resolved.pushMode, 'stream')
   assert.notEqual(configSignature(resolveConfig({ pushMode: 'result' }, env)), configSignature(resolved))
+})
+
+test('topicsMode defaults to false and only a literal true opts in', () => {
+  const env = {} as NodeJS.ProcessEnv
+  assert.equal(resolveConfig({}, env).topicsMode, false)
+  assert.equal(resolveConfig({ topicsMode: false }, env).topicsMode, false)
+  // 非布尔 junk（字符串 'true'、数字 1、对象）一律 false：开关必须显式。
+  assert.equal(resolveConfig({ topicsMode: 'true' as never }, env).topicsMode, false)
+  assert.equal(resolveConfig({ topicsMode: 1 as never }, env).topicsMode, false)
+  assert.equal(resolveConfig({ topicsMode: box(true) }, env).topicsMode, true)
+  assert.equal(resolveConfig({ topicsMode: box(false) }, env).topicsMode, false)
+})
+
+test('topicsMode participates in the config signature (R11)', () => {
+  const env = {} as NodeJS.ProcessEnv
+  // 漏加进签名的话，Web 改 topicsMode 不会重建 bridge（静默失效）。
+  assert.notEqual(
+    configSignature(resolveConfig({ token: 'a' }, env)),
+    configSignature(resolveConfig({ token: 'a', topicsMode: true }, env)),
+  )
+  assert.equal(
+    configSignature(resolveConfig({ token: 'a', topicsMode: true }, env)),
+    configSignature(resolveConfig({ token: 'a', topicsMode: box(true) }, env)),
+  )
 })
 
 test('configSignature 绝不嵌入明文 token，token 以 SHA-256 指纹参与', () => {
