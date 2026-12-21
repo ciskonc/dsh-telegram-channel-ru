@@ -210,7 +210,7 @@ export const MSG = {
     '当前部署无法持久化修改全局默认模型（未加载 configEditor）。未做任何修改。',
   GLOBAL_PICKER_STALE: '选择列表已过期——请重新发送 /model_global。',
   GLOBAL_ALREADY(current: string): string {
-    return `全局默认模型已是 ${current}，无需修改，未做任何更改。`
+    return `全局默认模型已是 ${current}，无需修改，未做任何更改。如需继续选择请重新发送 /model_global。`
   },
   /** 精确影响范围（D19）：确认页与成功页共用。 */
   GLOBAL_SCOPE:
