@@ -1,10 +1,10 @@
 # 交接文档 — DSH-telegram 插件改造
 
-**撰写时间**：2026-12-21 08:55 +08:00（取代 03:05 版；0.15.0 发版准备——版本号 / peer 0.3 兼容 / 待办更新）
+**撰写时间**：2026-12-21 10:28 +08:00（取代 08:55 版；补充 tg-deploy-101 对 101 部署的独立复核结论与基线更新）
 
 > **时效声明**：文中每一条断言在撰写时为真，此后可能已变化。接手后**任何状态（分支、提交、运行中的实例、npm 包、GitHub 仓库）都应先核查再行动**，不要把本文当作事实来源直接照做。
 >
-> 本文随仓库分发（`ciskonc/dsh-telegram-channel-ru`，`main`）：`git clone` 后路径为 `docs/HANDOFF.md`（AOS 本机为 `01_PROJECTS/DSH-telegram/src/docs/HANDOFF.md`）。**实际基线以 `git log -1 origin/main` 为准**（撰写时为 `edbf436`）。成果细节以 `STATUS.md`、`CHANGELOG.md` 与提交历史为准，本文不重复。
+> 本文随仓库分发（`ciskonc/dsh-telegram-channel-ru`，`main`）：`git clone` 后路径为 `docs/HANDOFF.md`（AOS 本机为 `01_PROJECTS/DSH-telegram/src/docs/HANDOFF.md`）。**实际基线以 `git log -1 origin/main` 为准**（撰写时为 `a554587`）。成果细节以 `STATUS.md`、`CHANGELOG.md` 与提交历史为准，本文不重复。
 
 ---
 
@@ -15,7 +15,7 @@
 | 项 | 值（撰写时） |
 |----|-----|
 | 代码副本（AOS） | `01_PROJECTS/DSH-telegram/src/`（git 工作副本） |
-| 分支 / HEAD | `main` @ `250f9b3`（0.15.0 发版准备已合入） |
+| 分支 / HEAD | `main` = `origin/main` @ `a554587`（0.15.0 发版准备 + 101 部署文档同步；撰写时工作树干净） |
 | npm 包 / 插件 id | `dsh-telegram-channel-zh` **v0.15.0**（发版准备完成；**tag 与 npm 首包发布暂缓**，待 npm 账号解封） |
 | GitHub 仓库 | `ciskonc/dsh-telegram-channel-ru`（仓库名 `-ru`、包名 `-zh`，**不可混用**） |
 | 当前部署 | 101（Manjaro）web profile，`github:` 安装，bot `@gamerwechat_bot`，`pushMode: edit`，DSH **0.2.2-rc.5**；插件 **0.15.0**（2026-12-21 重装 remove/add + 重启 dsh-web.service 完成，settings/info running:true） |
@@ -27,7 +27,7 @@
 
 ## 二、本轮（2026-12-20 ~ 12-21）做完的事
 
-对抗审查（方案 v2）驱动的一轮集中改造，按 Track 组织，全部已合入 `main`（当前 tip `edbf436`）：
+对抗审查（方案 v2）驱动的一轮集中改造，按 Track 组织，全部已合入 `main`（本轮改造于 `edbf436` 收尾，其后为 0.15.0 发版准备/101 部署文档提交，当前 tip `a554587`）：
 
 | Track | 内容 | 关键提交 |
 |------|------|------|
@@ -62,6 +62,7 @@
 1. **tag 与 npm 首包发布（暂缓）**：npm 账号待解封（本机 `npm whoami` 返回 ENEEDAUTH）；首次发布必须手动 `npm publish --provenance --access public`（Trusted Publisher 只能为「已存在」的包配置），之后绑定 Trusted Publisher，再打 tag `v0.15.0` 走 CI 验证。均需用户授权。见 `docs/PROJECT-NOTES.md` §3。
 2. **DSH 0.3 运行时冒烟（未做）**：peer 范围已放宽，但把插件装进 0.3 宿主验证加载尚未做——本会话无 101 凭据、本机 0.3 DSH 的 profile 不宜改动；待部署到 0.3 宿主（101 或隔离实例）时执行。旧版本 0.14.x 加载到 0.3 仍需 `allow-version` 豁免。
 3. **部署 101（0.15.0）——已完成（2026-12-21）**：101 上执行 `GIT_CONFIG_GLOBAL=/dev/null dsh plugin --profile web remove dsh-telegram-channel-zh` → `add github:ciskonc/dsh-telegram-channel-ru` → `systemctl --user restart dsh-web.service`；确认插件 0.15.0、服务 active、`settings/info` running:true / bot `@gamerwechat_bot`、pushMode 配置保留；备份 `package.json.bak-pre-0.15.0-20261221`、`cordis.patch.yml.bak-pre-0.15.0-20261221`。
+   **2026-12-21 09:06 独立复核（tg-deploy-101）**：pnpm-lock resolved `codeload.github.com/.../tar.gz/250f9b3…` = 0.15.0；`dsh-web.service` active、NRestarts=0；3080/3081 正常监听；`settings/info`（带 `x-dsh-telegram-settings: 1`，回环 3080）→ 200 `running:true, tokenSet:true, bot{id:1044110837, username:gamerwechat_bot}, users[575885664 bound:true]`；不带自定义头 → 403（门禁预期）；`cordis.patch.yml` 与 `.bak-pre-0.15.0-20261221` 完全一致（token/baseUrl/users/pushMode 完好）；`https://tg.tan0.me/` 200（经 hosts 104.21.42.212）；`/etc/hosts` 未改动。
 4. **用户实测 pushMode 三档**：部署到 101 后尚未收到用户反馈；`edit` 的过程消息删除时机、`stream` 是否太刷屏待观察。
 5. **101 的 hosts 优选 IP 绑定**「有合规风险、无故障转移」：见 `STATUS.md` 同名小节（含回滚命令与风险）；去留需用户决策。
 6. `.gitattributes` 与 CI `pull_request` 触发——**已评估，本轮均不加**：新增 `* text=auto eol=lf` 会使大量已入库文件（尤其 `lib/` 构建产物与文档）在后续 renormalize/checkout 时出现行尾差异噪音，且 Windows 上 tsc 输出行尾随平台，收益小于风险；给 `publish.yml` 加 `pull_request` 触发会让任意 PR 都跑发布链路（对未发布版本 publish 步骤会真实执行），风险大于收益，且本轮明确不改 publish 配置。行尾一致性继续用 `git diff --ignore-cr-at-eol` 判定。
