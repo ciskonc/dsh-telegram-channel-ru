@@ -1133,7 +1133,7 @@ export class TelegramBridge {
     const explicit = this.notifyPrefs.get(String(chatId))
     if (explicit !== undefined) return explicit
     // D14：话题模式激活时，未显式设置 /notify 的聊天默认仅错误（完成不另推——
-    // 状态由话题名 🟢→✅ 与总览板体现）；未激活时保持旧的默认全推。
+    // 状态由话题名 🟢→🏁 与总览板体现）；未激活时保持旧的默认全推。
     return this.topicsActive ? 'errors' : 'all'
   }
 

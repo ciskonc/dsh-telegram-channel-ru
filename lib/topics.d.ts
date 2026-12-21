@@ -1,9 +1,11 @@
 import type { TelegramClientLike } from './client.js';
 import type { Binding, TopicsState } from './bindings-store.js';
-/** 话题状态 emoji（D9）。 */
+/** 话题状态 emoji（D9）。completed 用 🏁（U+1F3C1）：实测 Telegram 话题图标
+ * 不识别 ✅（U+2705）——API 接受但 Web 把 ✅ 从标题剥离后无法渲染，降级为
+ * 文字头像；🏁 被正确提取为图片 icon（语义=终点/完成，与 🟢 区分度高）。 */
 export declare const TOPIC_ICONS: {
     readonly running: "🟢";
-    readonly completed: "✅";
+    readonly completed: "🏁";
     readonly idle: "⚪";
     readonly error: "⚠️";
     readonly archived: "📁";
@@ -101,6 +103,14 @@ export declare class TopicsWorkbench {
      * 不重复建话题。无旧绑定 → 直接标记 migratedAt（幂等）。
      */
     private migrateLegacy;
+    /**
+     * 旧 state 兼容：bySession 里持久化的 '✅'（旧 completed icon，Telegram 话题
+     * 图标不识别）归一化为 TOPIC_ICONS.completed（🏁），并直接 editForumTopic 把
+     * 对应话题名改成 `🏁 <title>`——失败只 warn，不阻止激活（icon 已归一化并
+     * persist，重启后不再重试改名；板子由 activate 末尾的 scheduleBoardEdit 刷新）。
+     * 幂等：归一化后再次 activate 不会重复改名。
+     */
+    private normalizeLegacyIcons;
     onTurnStart(sessionId: string): void;
     onTurnEnd(sessionId: string, kind: string): void;
     private iconForTurnEnd;

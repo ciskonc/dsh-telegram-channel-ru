@@ -181,9 +181,9 @@ test('createForumTopic posts chat_id/name and optional icon fields', async () =>
 test('editForumTopic posts chat_id/message_thread_id/name', async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = []
   const client = new TelegramClient('TOK', { fetch: recordingFetch(calls, () => true) })
-  await client.editForumTopic?.(10, 735581, '✅ 已完成 · 演示')
+  await client.editForumTopic?.(10, 735581, '🏁 已完成 · 演示')
   assert.match(calls[0]!.url, /\/botTOK\/editForumTopic$/)
-  assert.deepEqual(calls[0]!.body, { chat_id: 10, message_thread_id: 735581, name: '✅ 已完成 · 演示' })
+  assert.deepEqual(calls[0]!.body, { chat_id: 10, message_thread_id: 735581, name: '🏁 已完成 · 演示' })
 })
 
 test('pinChatMessage/unpinChatMessage post chat_id/message_id without thread', async () => {

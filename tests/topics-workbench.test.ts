@@ -344,7 +344,7 @@ function makeWorkbenchWithFailingTopic(): Harness {
 
 // ── 状态改名（D9，节流）──────────────────────────────────────────────────────
 
-test('D9 改名：turn/start → 🟢；turn/end completed → ✅；error → ⚠️（节流合并最终态）', async () => {
+test('D9 改名：turn/start → 🟢；turn/end completed → 🏁；error → ⚠️（节流合并最终态）', async () => {
   const h = makeWorkbench()
   await h_activate(h)
   const state = h.getTopics()!
@@ -352,7 +352,7 @@ test('D9 改名：turn/start → 🟢；turn/end completed → ✅；error → �
   state.bySession['s2'] = { threadId: 501, name: '会话二', icon: TOPIC_ICONS.idle }
 
   h.wb.onTurnStart('s1')
-  h.wb.onTurnEnd('s1', 'completed') // 合并：最终态 ✅
+  h.wb.onTurnEnd('s1', 'completed') // 合并：最终态 🏁
   h.wb.onTurnEnd('s2', 'error') // 单独：⚠️
   await sleep(60) // 等节流（20ms）触发
 
@@ -360,10 +360,50 @@ test('D9 改名：turn/start → 🟢；turn/end completed → ✅；error → �
   const s1Edits = h.calls.editForumTopic.filter((e) => e.threadId === 500)
   const s2Edits = h.calls.editForumTopic.filter((e) => e.threadId === 501)
   assert.equal(s1Edits.length, 1, 's1 节流只改一次')
-  assert.ok(s1Edits[0]!.name.startsWith(TOPIC_ICONS.completed), 's1 最终态 ✅')
+  assert.ok(s1Edits[0]!.name.startsWith(TOPIC_ICONS.completed), 's1 最终态 🏁')
   assert.equal(s2Edits.length, 1)
   assert.ok(s2Edits[0]!.name.startsWith(TOPIC_ICONS.error), 's2 error → ⚠️')
   assert.ok(s1Edits[0]!.name.includes('会话一'))
+})
+
+test('D9 completed 用 🏁：onTurnEnd completed → 话题名 🏁 前缀、state icon 与板行均 🏁', async () => {
+  const h = makeWorkbench()
+  await h_activate(h)
+  const state = h.getTopics()!
+  state.bySession['s1'] = { threadId: 700, name: '会话X', icon: TOPIC_ICONS.idle }
+  h.wb.onTurnEnd('s1', 'completed')
+  assert.equal(state.bySession['s1']!.icon, '🏁', 'state icon 立即为 🏁')
+  await sleep(60) // 等改名节流（20ms）与板子节流。
+  const rename = h.calls.editForumTopic.find((e) => e.threadId === 700)
+  assert.ok(rename, 'editForumTopic called')
+  assert.ok(rename!.name.startsWith('🏁 '), `topic name starts with 🏁: ${rename!.name}`)
+  assert.equal(rename!.name, '🏁 会话X')
+  const lastEdit = h.edited.at(-1)
+  assert.ok(lastEdit, 'board edited')
+  assert.ok(
+    lastEdit!.text.split('\n').some((l) => l.startsWith('🏁 ')),
+    'board row shows 🏁',
+  )
+})
+
+test('旧 state 兼容：icon ✅ 在 activate 时归一化为 🏁 + 触发话题改名（🏁 <title>）；幂等', async () => {
+  const h = makeWorkbench()
+  await h_activate(h)
+  const state = h.getTopics()!
+  // 模拟 101 旧持久化：bySession 里 icon 仍为 '✅'（旧 completed icon）。
+  state.bySession['s1'] = { threadId: 700, name: '会话X', icon: '✅' }
+  h.calls.editForumTopic.length = 0
+  await h.wb.deactivate()
+  await h_activate(h)
+  assert.equal(state.bySession['s1']!.icon, '🏁', 'state icon 归一化为 🏁')
+  const rename = h.calls.editForumTopic.find((e) => e.threadId === 700)
+  assert.ok(rename, 'legacy ✅ 条目触发改名')
+  assert.equal(rename!.name, '🏁 会话X', '改名为 🏁 <title>')
+  // 幂等：归一化后再次 activate 不重复改名。
+  h.calls.editForumTopic.length = 0
+  await h.wb.deactivate()
+  await h_activate(h)
+  assert.equal(h.calls.editForumTopic.find((e) => e.threadId === 700), undefined, '不再重复改名')
 })
 
 test('D9 改名：未激活 / 无 bySession 映射时静默', async () => {

@@ -28,10 +28,12 @@ import {
   TB_PICK_CB,
 } from './commands.js'
 
-/** 话题状态 emoji（D9）。 */
+/** 话题状态 emoji（D9）。completed 用 🏁（U+1F3C1）：实测 Telegram 话题图标
+ * 不识别 ✅（U+2705）——API 接受但 Web 把 ✅ 从标题剥离后无法渲染，降级为
+ * 文字头像；🏁 被正确提取为图片 icon（语义=终点/完成，与 🟢 区分度高）。 */
 export const TOPIC_ICONS = {
   running: '🟢',
-  completed: '✅',
+  completed: '🏁',
   idle: '⚪',
   error: '⚠️',
   archived: '📁',
@@ -212,6 +214,8 @@ export class TopicsWorkbench {
     }
     // e. D8 迁移旧绑定（幂等）。
     await this.migrateLegacy(target, state)
+    // e2. 旧 ✅ icon 归一化为 🏁 + 对应话题名就地改名（Telegram 不识别 ✅）。
+    await this.normalizeLegacyIcons(state)
     // f. 成功。
     this.deps.persist()
     this.deps.setActive(true)
@@ -303,6 +307,29 @@ export class TopicsWorkbench {
       }
     }
     if (allOk) state.migratedAt = new Date().toISOString()
+  }
+
+  /**
+   * 旧 state 兼容：bySession 里持久化的 '✅'（旧 completed icon，Telegram 话题
+   * 图标不识别）归一化为 TOPIC_ICONS.completed（🏁），并直接 editForumTopic 把
+   * 对应话题名改成 `🏁 <title>`——失败只 warn，不阻止激活（icon 已归一化并
+   * persist，重启后不再重试改名；板子由 activate 末尾的 scheduleBoardEdit 刷新）。
+   * 幂等：归一化后再次 activate 不会重复改名。
+   */
+  private async normalizeLegacyIcons(state: TopicsState): Promise<void> {
+    let changed = false
+    for (const [sessionId, entry] of Object.entries(state.bySession)) {
+      if (entry.icon !== '✅') continue
+      entry.icon = TOPIC_ICONS.completed
+      changed = true
+      const title = entry.name ?? this.deps.sessionTitle(sessionId)
+      try {
+        await this.deps.client.editForumTopic!(state.chatId, entry.threadId, truncateTopicName(TOPIC_ICONS.completed, title))
+      } catch (err) {
+        this.deps.warn(`dsh-telegram-channel: legacy icon rename failed for session ${sessionId} (${this.deps.redact(err)})`)
+      }
+    }
+    if (changed) this.deps.persist()
   }
 
   // ── 状态改名（D9，节流）────────────────────────────────────────────────────
