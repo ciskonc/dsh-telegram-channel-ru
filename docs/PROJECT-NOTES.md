@@ -10,7 +10,7 @@
 | 项 | 值 |
 |----|-----|
 | npm 包 / 插件 id | `dsh-telegram-channel-zh` |
-| 版本 | 0.14.0 |
+| 版本 | **0.15.0**（发版准备完成；tag 与 npm 首包发布暂缓） |
 | GitHub 仓库 | <https://github.com/ciskonc/dsh-telegram-channel-ru> |
 | npm 包页面 | <https://www.npmjs.com/package/dsh-telegram-channel-zh> |
 | 许可证 | MIT（上游版权声明保留在 [LICENSE](../LICENSE) 末尾） |
@@ -32,7 +32,7 @@
 
 ## 二点五、DSH 0.2 / 0.3 兼容与部署前置
 
-- **peer 范围**：`@deepseek-ai/dsh-agent|llm|session` 为 `^0.2.1-alpha.2`。0.2.x 宿主满足；**0.3.0-rc.1 不满足**（semver 上限不匹配预发布版），宿主会拒绝加载——需放宽范围（发版决策）或 `allow-version` 豁免。cordis / schemastery 两版均满足。
+- **peer 范围（0.15.0 起）**：`@deepseek-ai/dsh-agent|llm|session` 放宽为 `^0.2.1-alpha.2 || ^0.3.0-rc.1`。0.2.x 宿主仍满足（当前部署基线）；0.3.0-rc.1 亦满足（**运行时冒烟待部署到 0.3 宿主时验证**）。cordis / schemastery 两版均满足，范围不变。旧版本 0.14.x 加载到 0.3 仍需 `allow-version` 豁免。
 - **设置路由鉴权**：两路由始终传 `auth: 'required'`——0.3 读取并做会话/Peer 鉴权；0.2 忽略该字段，仅靠插件门禁（Host 白名单 + origin + 自定义头 + 限速 + 投影）。
 - **0.2 部署硬约束**：仅回环绑定（127.0.0.1/::1）+ 禁反代/隧道 + 主机防火墙。插件门禁不防伪造头直连客户端；端口可达或配置 `DSH_TELEGRAM_SETTINGS_HOSTS` 时的残余风险在插件层无解。详见 README「安全模型与部署」。
 - **发布/部署前置**：推送、打 tag、npm 发布、部署 101 一律先取得用户同意；部署 101 前核对上线检查单（回环绑定、防火墙、无代理暴露）。
@@ -110,7 +110,7 @@ checkout → setup-node → npm ci → npm run check → 版本/注册表检查 
 - 修复安装脚本默认源指向错误插件的问题
 - 修复 Windows 上的行尾断言失败（`\n` → `\r?\n`）
 
-### 已完成（0.14.0 之后、未发版；main @ `edbf436`）
+### 已完成（0.14.0 之后 → 0.15.0 发版准备；main @ `a10bb63`）
 
 推送链路修复与体验（pushMode 轮次）：
 
@@ -140,7 +140,7 @@ checkout → setup-node → npm ci → npm run check → 版本/注册表检查 
 
 测试与维护（Track C/E/F）：
 
-- status/models/catalog 磁盘路径单测补齐；版本一致性测试；package-lock 同步 0.14.0
+- status/models/catalog 磁盘路径单测补齐；版本一致性测试；package-lock 版本同步（Track E 时为 0.14.0，0.15.0 发版准备再同步）
 - 发布/部署脚本加固：PUBLISH.sh 令牌变量统一、CI action SHA 固定、安装脚本凭据不落盘明文、私有运行目录、Invoke-Stop 限定 profile
 
 架构（Track R）：
@@ -152,16 +152,24 @@ checkout → setup-node → npm ci → npm run check → 版本/注册表检查 
 - tests 纳入 strict typecheck（新增 `tsconfig.test.json`，`npm run typecheck` 串接双 tsconfig）；H4 测试固定 sleep 改 sink 静默轮询（消除 flaky 根因）；approvals GUI 失败分支补 abort 监听器 detach；README `/notify` 措辞与实际过滤行为对齐
 - 测试基线：**330 = 329 通过 + 1 跳过**；新增公开纯函数 `createResolveRateLimiter` 后入口导出共 **50 键**（Track R 拆分本身键集不变）
 
+### 0.15.0 发版准备（2026-12-21）
+
+- 版本号 0.14.0 → **0.15.0**：`package.json` 与 `package-lock.json` 同步，`tests/version-sync.test.ts` 守护一致性
+- DSH 0.3 peer 兼容：`dsh-agent|llm|session` peer 范围放宽为 `^0.2.1-alpha.2 || ^0.3.0-rc.1`（`tests/version-sync.test.ts` 静态断言；仓库无 semver 包；0.3 运行时冒烟待部署验证）
+- CHANGELOG 定稿「0.15.0」+ 兼容/发布说明节；README/BUILD/UPSTREAM/AGENTS/HANDOFF/PROJECT-NOTES 同步
+- 测试基线 330 → **331 = 330 通过 + 1 跳过**（新增 peer 范围断言）；`npm run check` 与 test:browser 38/38 全绿
+- **tag 与 npm 首包发布暂缓**：npm 账号待解封，首包需手动 `npm publish --provenance --access public`（见 §3.2）；101 部署 / hosts / pushMode 实测待用户
+
 ### 待办
 
-代码侧已完成审查报告的高危项；剩余为可选项与用户决策项：
+代码侧已完成审查报告的高危项与 0.15.0 发版准备；剩余为发版执行与用户决策项：
 
-- [ ] 版本号决策与发版（0.14.1 还是 0.15.0；同步版本与 tag，需用户授权）
-- [ ] DSH 0.3 兼容：是否放宽 peer 范围 + 0.3 实例冒烟（需用户决定）
-- [ ] npm 首包发布（账号恢复后；需用户授权）
+- [ ] **tag 与 npm 首包发布**：npm 账号解封后手动首包 `npm publish --provenance --access public` → 绑定 Trusted Publisher → 打 tag `v0.15.0` → CI 验证（均需用户授权；见 §3.2）
+- [ ] **DSH 0.3 运行时冒烟**：把插件装进 0.3 宿主验证加载（peer 范围已放宽；待部署到 101 或隔离实例时执行）
+- [ ] **部署 101（0.15.0）**：插件 remove/add + 重启 dsh-web.service（需用户授权）
 - [ ] 用户实测 pushMode 三档反馈
 - [ ] 101 hosts 绑定去留（合规风险，需用户决策）
-- [ ] 仓库加 `.gitattributes`（`* text=auto eol=lf`，可选）
-- [ ] CI 增加 `pull_request` 触发（可选）
+- [ ] 仓库加 `.gitattributes`（可选；**已评估本轮不加**，理由见 HANDOFF §三）
+- [ ] CI 增加 `pull_request` 触发（可选；**已评估本轮不加**，理由见 HANDOFF §三）
 
 完整的缺陷清单与严重级别见项目审查报告。

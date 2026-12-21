@@ -1,6 +1,6 @@
 # 交接文档 — DSH-telegram 插件改造
 
-**撰写时间**：2026-12-21 03:05 +08:00（取代 02:00 版；同步 P2 终审小修与 main `edbf436` 口径）
+**撰写时间**：2026-12-21 08:55 +08:00（取代 03:05 版；0.15.0 发版准备——版本号 / peer 0.3 兼容 / 待办更新）
 
 > **时效声明**：文中每一条断言在撰写时为真，此后可能已变化。接手后**任何状态（分支、提交、运行中的实例、npm 包、GitHub 仓库）都应先核查再行动**，不要把本文当作事实来源直接照做。
 >
@@ -15,11 +15,11 @@
 | 项 | 值（撰写时） |
 |----|-----|
 | 代码副本（AOS） | `01_PROJECTS/DSH-telegram/src/`（git 工作副本） |
-| 分支 / HEAD | `main` @ `edbf436`（Track R 拆分 + P2 终审小修合入），工作区干净 |
-| npm 包 / 插件 id | `dsh-telegram-channel-zh` v0.14.0（**版本号未随 0.14.0 后提交递增，待用户决策**） |
+| 分支 / HEAD | `main` @ `a10bb63`（0.15.0 发版准备基线）；发版准备在 `chore/release-prep` 分支进行 |
+| npm 包 / 插件 id | `dsh-telegram-channel-zh` **v0.15.0**（发版准备完成；**tag 与 npm 首包发布暂缓**，待 npm 账号解封） |
 | GitHub 仓库 | `ciskonc/dsh-telegram-channel-ru`（仓库名 `-ru`、包名 `-zh`，**不可混用**） |
 | 当前部署 | 101（Manjaro）web profile，`github:` 安装，bot `@gamerwechat_bot`，`pushMode: edit`，DSH **0.2.2-rc.5** |
-| 门禁 | typecheck（src + tests 双 tsconfig）/ build / **330** 测试（329 通过 + 1 跳过）/ test:lib 3 项 / test:browser **38** 项 全绿 |
+| 门禁 | typecheck（src + tests 双 tsconfig）/ build / **331** 测试（330 通过 + 1 跳过）/ test:lib 3 项 / test:browser **38** 项 全绿 |
 
 部署与 hosts 绑定的完整事实见 `01_PROJECTS/DSH-telegram/STATUS.md`「当前部署（101）」。
 
@@ -46,7 +46,7 @@
 | P2 | 终审小修：resolve 限速桶有界、群聊丢弃一次性 warn、approvals GUI 失败分支 detach、tests 纳入 strict typecheck、H4 测试固定 sleep 改轮询、README `/notify` 措辞 | `ea6c85a`…`8537f9f`，合并 `edbf436` |
 | 文档 | README/CHANGELOG/AGENTS/BUILD/UPSTREAM/HANDOFF/PROJECT-NOTES 同步（本轨道） | 已合入 main（`0704c6c`） |
 
-**行为变化（发版时需重点告知用户）**：`/notify` 默认范围改为 `bound`（`/notify every` 显式开启）；旧版按钮（无 token 的 `ws:`/`sid:`/`bind:` 等）一次性失效；`settings/resolve` 上游错误从 200 改为 502；群聊一律静默丢弃；绑定聊天即使在 `/notify off` 下仍收审批（有意取舍）。完整清单见 `CHANGELOG.md`「未发布」。
+**行为变化（发版时需重点告知用户）**：`/notify` 默认范围改为 `bound`（`/notify every` 显式开启）；旧版按钮（无 token 的 `ws:`/`sid:`/`bind:` 等）一次性失效；`settings/resolve` 上游错误从 200 改为 502；群聊一律静默丢弃；绑定聊天即使在 `/notify off` 下仍收审批（有意取舍）。完整清单见 `CHANGELOG.md`「0.15.0」。
 
 **模块结构（Track R 拆分后）**：`bridge.ts`（1100 行，其中非空行 980，公开 API 与装配）+ `update-router.ts`（命令分发）+ `pickers.ts` + `notice-actions.ts` + `questions.ts`/`approvals.ts` + `render.ts` + `polling.ts` + `bindings-store.ts` + `workspace-path.ts` + `session-ops.ts` + `history-page.ts` + `activity-card.ts` + `media.ts` + `event-mirror.ts` + `host-api.ts` + `heartbeat.ts` + `bounded.ts`/`content.ts` 等。职责详见 README「代码结构」。
 
@@ -54,13 +54,17 @@
 
 ## 三、尚未完成 / 下一步（均为待用户决策或授权项）
 
-1. **版本号决策**：0.14.0 已含 pushMode 及之后全部未发版提交；本轮安全修复 + 大型重构后取 **0.14.1 还是 0.15.0** 需用户拍板。发版前同步 `package.json`/`package-lock.json`/CHANGELOG 与 tag（**均需用户授权**）。
-2. **DSH 0.3 兼容**：peer 范围 `^0.2.1-alpha.2` 对 0.3.0-rc.1 semver 不满足，0.3 宿主会拒绝加载。是否放宽范围（如 `^0.2.1-alpha.2 || ^0.3.0-rc.1`）+ 独立 0.3 实例冒烟，需 lead/用户决定。
-3. **npm 首包未发布**（2026-12-12 起：npm 账号暂不可发布新包）；GitHub 安装可用。见 `docs/PROJECT-NOTES.md` §3。
-4. **推送 / 打 tag / 部署 101**：均需用户明确同意。部署 101 前先完成部署前加固核对（安装/管理脚本已在 Track F 加固）。
-5. **用户实测 pushMode 三档**：部署到 101 后尚未收到用户反馈；`edit` 的过程消息删除时机、`stream` 是否太刷屏待观察。
-6. **101 的 hosts 优选 IP 绑定**「有合规风险、无故障转移」：见 `STATUS.md` 同名小节（含回滚命令与风险）。
-7. 仓库加 `.gitattributes`（`* text=auto eol=lf`）可消除 Windows 行尾噪音——可选项，未做。
+> 2026-12-21 更新（0.15.0 发版准备）：原第 1 项「版本号决策」已完成——取 **0.15.0**，
+> `package.json` / `package-lock.json` / CHANGELOG 已同步；原第 2 项「DSH 0.3 兼容」
+> 的「是否放宽」决策已完成——peer 范围已放宽为 `^0.2.1-alpha.2 || ^0.3.0-rc.1`
+> （静态断言通过），但 **0.3 运行时冒烟仍未做**。
+
+1. **tag 与 npm 首包发布（暂缓）**：npm 账号待解封（本机 `npm whoami` 返回 ENEEDAUTH）；首次发布必须手动 `npm publish --provenance --access public`（Trusted Publisher 只能为「已存在」的包配置），之后绑定 Trusted Publisher，再打 tag `v0.15.0` 走 CI 验证。均需用户授权。见 `docs/PROJECT-NOTES.md` §3。
+2. **DSH 0.3 运行时冒烟（未做）**：peer 范围已放宽，但把插件装进 0.3 宿主验证加载尚未做——本会话无 101 凭据、本机 0.3 DSH 的 profile 不宜改动；待部署到 0.3 宿主（101 或隔离实例）时执行。旧版本 0.14.x 加载到 0.3 仍需 `allow-version` 豁免。
+3. **部署 101（0.15.0）**：待用户在可访问 101 时执行；部署前先完成部署前加固核对（安装/管理脚本已在 Track F 加固）。需用户授权（插件 remove/add、重启 dsh-web.service）。
+4. **用户实测 pushMode 三档**：部署到 101 后尚未收到用户反馈；`edit` 的过程消息删除时机、`stream` 是否太刷屏待观察。
+5. **101 的 hosts 优选 IP 绑定**「有合规风险、无故障转移」：见 `STATUS.md` 同名小节（含回滚命令与风险）；去留需用户决策。
+6. `.gitattributes` 与 CI `pull_request` 触发——**已评估，本轮均不加**：新增 `* text=auto eol=lf` 会使大量已入库文件（尤其 `lib/` 构建产物与文档）在后续 renormalize/checkout 时出现行尾差异噪音，且 Windows 上 tsc 输出行尾随平台，收益小于风险；给 `publish.yml` 加 `pull_request` 触发会让任意 PR 都跑发布链路（对未发布版本 publish 步骤会真实执行），风险大于收益，且本轮明确不改 publish 配置。行尾一致性继续用 `git diff --ignore-cr-at-eol` 判定。
 
 ---
 
