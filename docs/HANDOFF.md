@@ -15,10 +15,10 @@
 | 项 | 值（撰写时） |
 |----|-----|
 | 代码副本（AOS） | `01_PROJECTS/DSH-telegram/src/`（git 工作副本） |
-| 分支 / HEAD | `main` @ `a10bb63`（0.15.0 发版准备基线）；发版准备在 `chore/release-prep` 分支进行 |
+| 分支 / HEAD | `main` @ `250f9b3`（0.15.0 发版准备已合入） |
 | npm 包 / 插件 id | `dsh-telegram-channel-zh` **v0.15.0**（发版准备完成；**tag 与 npm 首包发布暂缓**，待 npm 账号解封） |
 | GitHub 仓库 | `ciskonc/dsh-telegram-channel-ru`（仓库名 `-ru`、包名 `-zh`，**不可混用**） |
-| 当前部署 | 101（Manjaro）web profile，`github:` 安装，bot `@gamerwechat_bot`，`pushMode: edit`，DSH **0.2.2-rc.5** |
+| 当前部署 | 101（Manjaro）web profile，`github:` 安装，bot `@gamerwechat_bot`，`pushMode: edit`，DSH **0.2.2-rc.5**；插件 **0.15.0**（2026-12-21 重装 remove/add + 重启 dsh-web.service 完成，settings/info running:true） |
 | 门禁 | typecheck（src + tests 双 tsconfig）/ build / **331** 测试（330 通过 + 1 跳过）/ test:lib 3 项 / test:browser **38** 项 全绿 |
 
 部署与 hosts 绑定的完整事实见 `01_PROJECTS/DSH-telegram/STATUS.md`「当前部署（101）」。
@@ -61,7 +61,7 @@
 
 1. **tag 与 npm 首包发布（暂缓）**：npm 账号待解封（本机 `npm whoami` 返回 ENEEDAUTH）；首次发布必须手动 `npm publish --provenance --access public`（Trusted Publisher 只能为「已存在」的包配置），之后绑定 Trusted Publisher，再打 tag `v0.15.0` 走 CI 验证。均需用户授权。见 `docs/PROJECT-NOTES.md` §3。
 2. **DSH 0.3 运行时冒烟（未做）**：peer 范围已放宽，但把插件装进 0.3 宿主验证加载尚未做——本会话无 101 凭据、本机 0.3 DSH 的 profile 不宜改动；待部署到 0.3 宿主（101 或隔离实例）时执行。旧版本 0.14.x 加载到 0.3 仍需 `allow-version` 豁免。
-3. **部署 101（0.15.0）**：待用户在可访问 101 时执行；部署前先完成部署前加固核对（安装/管理脚本已在 Track F 加固）。需用户授权（插件 remove/add、重启 dsh-web.service）。
+3. **部署 101（0.15.0）——已完成（2026-12-21）**：101 上执行 `GIT_CONFIG_GLOBAL=/dev/null dsh plugin --profile web remove dsh-telegram-channel-zh` → `add github:ciskonc/dsh-telegram-channel-ru` → `systemctl --user restart dsh-web.service`；确认插件 0.15.0、服务 active、`settings/info` running:true / bot `@gamerwechat_bot`、pushMode 配置保留；备份 `package.json.bak-pre-0.15.0-20261221`、`cordis.patch.yml.bak-pre-0.15.0-20261221`。
 4. **用户实测 pushMode 三档**：部署到 101 后尚未收到用户反馈；`edit` 的过程消息删除时机、`stream` 是否太刷屏待观察。
 5. **101 的 hosts 优选 IP 绑定**「有合规风险、无故障转移」：见 `STATUS.md` 同名小节（含回滚命令与风险）；去留需用户决策。
 6. `.gitattributes` 与 CI `pull_request` 触发——**已评估，本轮均不加**：新增 `* text=auto eol=lf` 会使大量已入库文件（尤其 `lib/` 构建产物与文档）在后续 renormalize/checkout 时出现行尾差异噪音，且 Windows 上 tsc 输出行尾随平台，收益小于风险；给 `publish.yml` 加 `pull_request` 触发会让任意 PR 都跑发布链路（对未发布版本 publish 步骤会真实执行），风险大于收益，且本轮明确不改 publish 配置。行尾一致性继续用 `git diff --ignore-cr-at-eol` 判定。
