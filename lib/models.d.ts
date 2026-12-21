@@ -13,10 +13,9 @@
  * - `describeModelError` / `describeSessionResolveError`：错误 → 用户文案映射。
  * - 纯函数 `normalizeSelection` / `sameSelection`（global-default 复用）。
  *
- * **零全局副作用**：本模块不出现 `agentDefaultModel` / `saveSelection` /
- * `configEditor`，不调用 `sessionController.selectModel`（官方会后台保存全局默认）
- * 或旧 `apiProxy.sessions.selectModel` / `modelCatalog`。静态门禁
- * `tests/model-scope.test.ts` 强制。
+ * **零全局副作用**：本模块只走仅会话写原语，不触碰部署默认模型、配置编辑或
+ * 任何旧目录/旧选择 RPC（这些属于 global-default / host-api 的职责边界）。静态
+ * 门禁 `tests/model-scope.test.ts` 强制（源码与构建产物均扫描）。
  *
  * 约束：本模块不得 import bridge / pickers / global-*；只依赖 host-api 类型镜像、
  * commands 文案与 Node 内建。

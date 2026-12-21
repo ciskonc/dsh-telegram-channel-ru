@@ -388,11 +388,67 @@ test('cold session bind resumes then followups', async () => {
   assert.equal(followups.length, 1)
 })
 
-test('/model lists and selects via apiProxy', async () => {
+/**
+ * S 态（DSH 0.3）模型宿主 ctx 片段：modelController.catalog + llm 校验 + 公开
+ * resolveAgent + agent.model（current/select + session.seq）。`selectModel` 与
+ * `agentDefaultModel.saveSelection` / `configEditor.edit` 仅计数（断言 0 次：
+ * /model 仅会话路径绝不触碰全局默认或旧官方会话选择）。
+ */
+function sModelServices(opts: {
+  catalog: Record<string, unknown>
+  current: { provider: string; model: string; reasoningEffort?: string }
+  onSelect: (sel: Record<string, unknown>) => void
+}): { services: Record<string, unknown>; counters: { selectModel: number; saveSelection: number; configEdit: number } } {
+  const counters = { selectModel: 0, saveSelection: 0, configEdit: 0 }
+  const modelAgent: Record<string, unknown> = { session: { seq: 1 } }
+  modelAgent['model'] = {
+    current: () => opts.current,
+    select: (sel: unknown) => {
+      opts.onSelect(sel as Record<string, unknown>)
+      ;(modelAgent['session'] as { seq: number }).seq += 1
+    },
+  }
+  const services: Record<string, unknown> = {
+    modelController: { catalog: async () => opts.catalog },
+    llm: {
+      isModelInCatalog: async () => true,
+      resolveCallConfig: async (c: Record<string, unknown>) => ({ ...c }),
+    },
+    sessionController: {
+      resolveAgent: async () => ({ agent: modelAgent }),
+      selectModel: async () => { counters.selectModel += 1; return { selected: {} } },
+    },
+    agentDefaultModel: {
+      currentSelection: async () => ({ provider: 'g', model: 'gm' }),
+      saveSelection: async () => { counters.saveSelection += 1 },
+    },
+    configEditor: { edit: async () => { counters.configEdit += 1 } },
+  }
+  return { services, counters }
+}
+
+test('/model lists and selects (DSH 0.3 session-only)', async () => {
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const agent = makeAgent('live-mdl', followups)
-  let selected: unknown
+  let selected: Record<string, unknown> | undefined
+  const { services, counters } = sModelServices({
+    current: { provider: 'deepseek', model: 'chat' },
+    catalog: {
+      default: { provider: 'deepseek', model: 'chat' },
+      routableProviders: ['deepseek'],
+      groups: [{
+        id: 'deepseek',
+        name: 'DeepSeek',
+        models: [
+          { id: 'chat', name: 'Chat' },
+          { id: 'reasoner', name: 'Reasoner', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+        ],
+      }],
+      failures: [],
+    },
+    onSelect: (sel) => { selected = sel },
+  })
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -400,26 +456,7 @@ test('/model lists and selects via apiProxy', async () => {
       roots: () => [agent],
       get: () => agent,
     },
-    apiProxy: {
-      sessions: {
-        models: async () => rpcOk({
-          current: { provider: 'deepseek', model: 'chat' },
-          routable: true,
-          groups: [{
-            id: 'deepseek',
-            name: 'DeepSeek',
-            models: [
-              { id: 'chat', name: 'Chat' },
-              { id: 'reasoner', name: 'Reasoner', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
-            ],
-          }],
-        }),
-        selectModel: async (req: { payload: unknown }) => {
-          selected = req.payload
-          return rpcOk({ selected: { provider: 'deepseek', model: 'chat' } })
-        },
-      },
-    },
+    get: (name: string) => services[name],
     on() { return () => {} },
   }
   const bridge = new TelegramBridge(ctx as any, {
@@ -435,19 +472,43 @@ test('/model lists and selects via apiProxy', async () => {
   assert.match(sent.at(-1)!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '', /^mdl:[0-9a-f]{8}:0$/)
 
   await clickButton(bridge, sent, 10, 1, (b) => b.callback_data!.startsWith('mdl:'))
-  assert.deepEqual(selected, {
-    sessionId: 'live-mdl',
-    provider: 'deepseek',
-    model: 'chat',
-  })
+  // 仅会话写：agent.model.select 收到裸 normalized（无 sessionId）。
+  assert.deepEqual(selected, { provider: 'deepseek', model: 'chat' })
   assert.match(sent.at(-1)!.text, /模型已切换/)
+  // 零全局/旧路径副作用。
+  assert.equal(counters.selectModel, 0)
+  assert.equal(counters.saveSelection, 0)
+  assert.equal(counters.configEdit, 0)
 })
 
-test('/model effort picker applies reasoningEffort', async () => {
+test('/model effort picker applies reasoningEffort (DSH 0.3 session-only)', async () => {
   const sent: SentMessage[] = []
   const followups: UserMessage[] = []
   const agent = makeAgent('live-eff', followups)
-  let selected: unknown
+  let selected: Record<string, unknown> | undefined
+  const { services, counters } = sModelServices({
+    current: { provider: 'deepseek', model: 'reasoner' },
+    catalog: {
+      default: { provider: 'deepseek', model: 'reasoner' },
+      routableProviders: ['deepseek'],
+      groups: [{
+        id: 'deepseek',
+        name: 'DeepSeek',
+        models: [{
+          id: 'reasoner',
+          name: 'Reasoner',
+          reasoning: {
+            efforts: [
+              { id: 'high', name: 'High' },
+              { id: 'max', name: 'Max' },
+            ],
+          },
+        }],
+      }],
+      failures: [],
+    },
+    onSelect: (sel) => { selected = sel },
+  })
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -455,39 +516,7 @@ test('/model effort picker applies reasoningEffort', async () => {
       roots: () => [agent],
       get: () => agent,
     },
-    apiProxy: {
-      sessions: {
-        models: async () => rpcOk({
-          current: { provider: 'deepseek', model: 'reasoner' },
-          routable: true,
-          groups: [{
-            id: 'deepseek',
-            name: 'DeepSeek',
-            models: [{
-              id: 'reasoner',
-              name: 'Reasoner',
-              reasoning: {
-                efforts: [
-                  { id: 'high', name: 'High' },
-                  { id: 'max', name: 'Max' },
-                ],
-              },
-            }],
-          }],
-        }),
-        selectModel: async (req: { payload: unknown }) => {
-          selected = req.payload
-          const p = req.payload as { provider: string; model: string; reasoningEffort?: string }
-          return rpcOk({
-            selected: {
-              provider: p.provider,
-              model: p.model,
-              reasoningEffort: p.reasoningEffort,
-            },
-          })
-        },
-      },
-    },
+    get: (name: string) => services[name],
     on() { return () => {} },
   }
   const bridge = new TelegramBridge(ctx as any, {
@@ -503,13 +532,16 @@ test('/model effort picker applies reasoningEffort', async () => {
   assert.match(sent.at(-1)!.text, /推理深度/)
   assert.match(sent.at(-1)!.replyMarkup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '', /^eff:[0-9a-f]{8}:0$/)
   await clickButton(bridge, sent, 10, 1, (b) => b.callback_data!.startsWith('eff:') && b.callback_data!.endsWith(':1'))
+  // 仅会话写：agent.model.select 收到带 effort 的 normalized（无 sessionId）。
   assert.deepEqual(selected, {
-    sessionId: 'live-eff',
     provider: 'deepseek',
     model: 'reasoner',
     reasoningEffort: 'max',
   })
   assert.match(sent.at(-1)!.text, /模型已切换/)
+  assert.equal(counters.selectModel, 0)
+  assert.equal(counters.saveSelection, 0)
+  assert.equal(counters.configEdit, 0)
 })
 
 test('/last returns previous Q/A via apiProxy history', async () => {
@@ -726,6 +758,17 @@ test('/status shows bind/session/workspace/model/effort/context and web-style st
   const followups: UserMessage[] = []
   const sessionId = 'live-st'
   const agent = makeAgent(sessionId, followups, { cwd: '/work/proj-a', title: '演示任务' })
+  // S 态（DSH 0.3）模型目录：sendStatus 经 loadSessionModels(modelController.catalog) 读取。
+  const services: Record<string, unknown> = {
+    modelController: {
+      catalog: async () => ({
+        default: { provider: 'deepseek', model: 'reasoner', reasoningEffort: 'high' },
+        routableProviders: ['deepseek'],
+        groups: [],
+        failures: [],
+      }),
+    },
+  }
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     agents: {
@@ -733,6 +776,7 @@ test('/status shows bind/session/workspace/model/effort/context and web-style st
       roots: () => [agent],
       get: (id: ReturnType<typeof SessionId>) => (String(id) === sessionId ? agent : undefined),
     },
+    get: (name: string) => services[name],
     apiProxy: {
       workspace: {
         list: async () => rpcOk({
@@ -754,11 +798,6 @@ test('/status shows bind/session/workspace/model/effort/context and web-style st
             blank: false,
             cwd: '/work/proj-a',
           }],
-        }),
-        models: async () => rpcOk({
-          current: { provider: 'deepseek', model: 'reasoner', reasoningEffort: 'high' },
-          routable: true,
-          groups: [],
         }),
       },
     },

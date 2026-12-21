@@ -138,7 +138,7 @@ export interface PickersDeps {
   onBindingStale: (ref: ChatRef) => void
   /** Resume / fetch the live agent of a session; undefined on failure. */
   ensureLiveAgent: (sessionId: string) => Promise<Agent | undefined>
-  /** Warn-level diagnostics (model picker / selectModel failures). */
+  /** Warn-level diagnostics (model picker / model selection failures). */
   warn: (message: string) => void
   /** Error redaction before logging (token never reaches the log). */
   redact: (value: unknown) => string
@@ -578,7 +578,7 @@ export class PickersBoard {
         { onOutcome: (o) => { outcome = { changed: o.changed } } },
       )
     } catch (err) {
-      this.deps.warn(`dsh-telegram-channel: selectModel failed: ${this.deps.redact(err)}`)
+      this.deps.warn(`dsh-telegram-channel: model selection failed: ${this.deps.redact(err)}`)
       // 失败：保留 picker/pending/token/绑定（可重试）；ack 自身抛错不得外溢。
       await this.safeAck(callbackId, '切换失败')
       await this.trySend(ref, describeModelError(err))

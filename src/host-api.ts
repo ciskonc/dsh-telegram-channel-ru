@@ -247,9 +247,9 @@ export interface AgentDefaultModelHost {
 // ── 宿主服务类型化接口（替换各处的内联 hostService<{...}>）──────────────────
 
 /**
- * `sessionController`：DSH 0.2 的会话控制缝隙。同一服务在不同调用点只用到一部分
+ * `sessionController`：会话控制缝隙。同一服务在不同调用点只用到一部分
  * 方法（prompt/create/page/follow 在 bridge，list/projections 在 catalog，
- * modelCatalog/selectModel 在 models），此处统一为一个结构镜像接口，方法全部可选。
+ * resolveAgent 在 models），此处统一为一个结构镜像接口，方法全部可选。
  */
 export interface SessionControllerHost {
   /** 向会话投递一条 prompt（图片/文本线格式）。 */
@@ -283,7 +283,8 @@ export interface SessionControllerHost {
   /**
    * 公开会话解析（DSH 0.3）：热会话返回 live agent，冷会话 resume，子代理归属拒绝。
    * 返回 `{agent}` 或 `{error}`（不 throw 业务错）。`/model` 仅会话路径的解析入口。
-   * 注意：**不调用** `sessionController.selectModel`（官方会后台保存全局默认）。
+   * 注意：仅会话模型路径只走此解析 + agent 的模型写原语，不触碰任何会后台保存
+   * 全局默认的官方会话选择接口。
    */
   resolveAgent?: (
     sessionId: string,

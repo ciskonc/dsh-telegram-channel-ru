@@ -94,7 +94,7 @@ type Harness = {
   bridge: TelegramBridge
   sent: SentMessage[]
   answered: Array<{ id: string; text?: string }>
-  selectModelCalls: unknown[]
+  modelSelectCalls: unknown[]
   unarchiveCalls: string[]
   emit: (sessionId: string, event: unknown) => Promise<void>
   questionHook: ((request: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
@@ -105,10 +105,28 @@ type Harness = {
  * 一个能触达全部生成点的夹具：两个 live 会话（一个工作区带归档会话）、
  * apiProxy 目录/模型、sessionController 历史页、ask/approval 钩子。
  */
+/** S 态（DSH 0.3）模型目录：reasoner 带 high/max 两档 effort，chat 零档。 */
+function modelCatalog() {
+  return {
+    default: { provider: 'deepseek', model: 'reasoner', reasoningEffort: 'high' },
+    routableProviders: ['deepseek'],
+    groups: [{
+      id: 'deepseek',
+      name: 'DeepSeek',
+      models: [
+        { id: 'reasoner', name: 'Reasoner', reasoning: { efforts: [{ id: 'high', name: 'High' }, { id: 'max', name: 'Max' }] } },
+        { id: 'chat', name: 'Chat' },
+      ],
+    }],
+    failures: [],
+  }
+}
+
 function harness(): Harness {
   const sent: SentMessage[] = []
   const answered: Array<{ id: string; text?: string }> = []
-  const selectModelCalls: unknown[] = []
+  // S 态仅会话写追踪：/model 走 agent.model.select（裸 normalized），不再走旧官方会话选择。
+  const modelSelectCalls: unknown[] = []
   const unarchiveCalls: string[] = []
   let sessionListener: ((session: { id: ReturnType<typeof SessionId> }, event: unknown) => void) | undefined
   let questionHook: ((request: unknown, next: () => Promise<unknown>) => Promise<unknown>) | undefined
@@ -119,6 +137,15 @@ function harness(): Harness {
       header: { cwd: 'D:/proj-alpha' },
       meta: { cwd: 'D:/proj-alpha' },
       events: [{ type: 'session/title', data: { title: '阿尔法' } }],
+      seq: 1,
+    },
+    // S 态仅会话写原语：/model 经 agent.model.select 落 model/selection（同值 no-op 时 seq 不变）。
+    model: {
+      current: () => ({ provider: 'deepseek', model: 'reasoner', reasoningEffort: 'high' }),
+      select: (sel: unknown) => {
+        modelSelectCalls.push(sel)
+        ;(agent.session as { seq: number }).seq += 1
+      },
     },
     followup() {},
   }
@@ -166,27 +193,13 @@ function harness(): Harness {
             { sessionId: 'cb-beta', updatedAt: 1, running: false, blank: false, cwd: 'D:/proj-beta', projections: { values: { title: '贝塔' } } },
           ],
         }),
-        models: async () => rpcOk({
-          current: { provider: 'deepseek', model: 'reasoner', reasoningEffort: 'high' },
-          routable: true,
-          groups: [{
-            id: 'deepseek',
-            name: 'DeepSeek',
-            models: [
-              { id: 'reasoner', name: 'Reasoner', reasoning: { efforts: [{ id: 'high', name: 'High' }, { id: 'max', name: 'Max' }] } },
-              { id: 'chat', name: 'Chat' },
-            ],
-          }],
-        }),
-        selectModel: async (req: { payload: unknown }) => {
-          selectModelCalls.push(req.payload)
-          return rpcOk({ selected: { provider: 'deepseek', model: 'reasoner' } })
-        },
       },
     },
     get(name: string) {
       if (name === 'sessionController') {
         return {
+          // S 态公开会话解析（/model 仅会话路径的入口）；page 供 /history。
+          resolveAgent: async () => ({ agent }),
           page: async () => ({
             records: [
               { event: { type: 'user/message', seq: 0, data: { source: { kind: 'user' }, message: { content: [{ type: 'text', text: '问题' }] } } } },
@@ -200,6 +213,22 @@ function harness(): Harness {
       }
       if (name === 'workspaceRegistry') {
         return { unarchiveSession: async (id: string) => { unarchiveCalls.push(id) } }
+      }
+      // S 态（DSH 0.3）模型服务：目录 + 校验；全局默认/配置仅存在性（/model 绝不触碰）。
+      if (name === 'modelController') {
+        return { catalog: async () => modelCatalog() }
+      }
+      if (name === 'llm') {
+        return {
+          isModelInCatalog: async () => true,
+          resolveCallConfig: async (c: Record<string, unknown>) => ({ ...c }),
+        }
+      }
+      if (name === 'agentDefaultModel') {
+        return { currentSelection: async () => ({ provider: 'g', model: 'gm' }), saveSelection: async () => {} }
+      }
+      if (name === 'configEditor') {
+        return { edit: async () => {} }
       }
       return undefined
     },
@@ -226,7 +255,7 @@ function harness(): Harness {
     bridge,
     sent,
     answered,
-    selectModelCalls,
+    modelSelectCalls,
     unarchiveCalls,
     emit: async (sessionId: string, event: unknown): Promise<void> => {
       sessionListener?.({ id: SessionId(sessionId) }, event)
@@ -368,7 +397,7 @@ test('M6：旧格式回调（sid:0/unarc:0/me:0/bind:x 等）一律提示过期�
   assert.equal(h.sent.filter((m) => m.text === MSG.PICKER_STALE).length, legacy.length)
   // 无副作用：未绑定、未切模型、未恢复归档、未改工具调用偏好。
   assert.ok(!h.sent.some((m) => m.text.startsWith('会话已绑定')), 'no bind happened')
-  assert.equal(h.selectModelCalls.length, 0, 'no model was selected')
+  assert.equal(h.modelSelectCalls.length, 0, 'no model was selected')
   assert.equal(h.unarchiveCalls.length, 0, 'nothing was unarchived')
   assert.ok(!h.sent.some((m) => m.text.includes('工具调用')), 'history tool pref untouched')
 })
@@ -392,9 +421,9 @@ test('M6：eff:<token> 切换成功后旧 model token 失效', async (t) => {
   // reasoner 有 2 个 effort → effort picker。
   assert.ok(h.sent.some((m) => m.text.includes('推理深度')), 'effort picker shown')
   await click(h, (b) => b.callback_data!.startsWith('eff:') && b.callback_data!.endsWith(':1'))
-  assert.equal(h.selectModelCalls.length, 1, 'effort applied')
-  assert.deepEqual(h.selectModelCalls[0], {
-    sessionId: 'cb-alpha',
+  assert.equal(h.modelSelectCalls.length, 1, 'effort applied')
+  // 仅会话写：agent.model.select 收到裸 normalized（无 sessionId）。
+  assert.deepEqual(h.modelSelectCalls[0], {
     provider: 'deepseek',
     model: 'reasoner',
     reasoningEffort: 'max',
@@ -403,7 +432,7 @@ test('M6：eff:<token> 切换成功后旧 model token 失效', async (t) => {
   h.sent.length = 0
   await h.bridge.processUpdate(callbackUpdate(10, 1, staleModelButton, nextUid()))
   assert.ok(h.sent.some((m) => m.text === MSG.PICKER_STALE), 'stale model token goes stale')
-  assert.equal(h.selectModelCalls.length, 1, 'stale model token does not re-apply')
+  assert.equal(h.modelSelectCalls.length, 1, 'stale model token does not re-apply')
 })
 
 test('M6：归档列表的 unarc 按钮跨快照过期', async (t) => {

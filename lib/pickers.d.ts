@@ -71,7 +71,7 @@ export interface PickersDeps {
     onBindingStale: (ref: ChatRef) => void;
     /** Resume / fetch the live agent of a session; undefined on failure. */
     ensureLiveAgent: (sessionId: string) => Promise<Agent | undefined>;
-    /** Warn-level diagnostics (model picker / selectModel failures). */
+    /** Warn-level diagnostics (model picker / model selection failures). */
     warn: (message: string) => void;
     /** Error redaction before logging (token never reaches the log). */
     redact: (value: unknown) => string;

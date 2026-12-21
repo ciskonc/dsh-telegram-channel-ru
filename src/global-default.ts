@@ -11,9 +11,9 @@
  *   与 N3（超时后若可能已写入则冻结新保存，直到迟到 op settle，审计 timeout-late）；
  * - `auditGlobalResult`：结构化审计（D21，字段白名单，不含凭据/路径/原始消息）。
  *
- * **无会话写**：本模块不出现 `agent.model.select` / `resolveAgent` / `session.append`；
- * 实际持久化由 `agentDefaultModel.saveSelection` 经宿主 `configEditor` 完成，插件
- * 不直接调用 `configEditor.edit`、不操作 profile 路径。
+ * **无会话写**：本模块只编排全局默认的读取、确认、保存与审计，不触碰任何会话
+ * 日志或会话模型写原语；实际持久化经宿主的全局默认服务完成，插件不直接编辑配置、
+ * 不操作 profile 路径。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import {

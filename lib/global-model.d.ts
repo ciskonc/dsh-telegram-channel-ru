@@ -10,9 +10,9 @@
  *   （超时覆盖校验+保存+回读，N2）+ 漂移复核 + 回读确认 + 结构化审计（D21）；
  * - N3：超时后迟到 op settle 前冻结新保存（`model/save-frozen`），审计 timeout-late。
  *
- * **无会话写**：本模块不出现 `agent.model.select` / `resolveAgent` / `session.append`；
- * 不 import `models` 的会话写函数（只用纯函数 normalizeSelection/sameSelection/formatModel
- * 与类型）。实际写入由 `global-default.saveGlobalDefault` → `agentDefaultModel.saveSelection`。
+ * **无会话写**：本模块只编排全局默认的读取、选择、确认与审计，不触碰任何会话
+ * 日志或会话模型写原语（只用 models 的纯函数与类型）。实际写入由 global-default
+ * 的全局默认保存函数完成。
  *
  * 回调前缀（固定载荷语义，M6 token）：
  * - `gmd:<token>:<i>` 选模型候选；`geff:<token>:<i>` 选推理深度；
