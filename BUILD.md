@@ -108,14 +108,15 @@ dsh plugin --profile web add dsh-telegram-channel-zh
 ## 版本与兼容性
 
 DSH 会把 peer 依赖 `@deepseek-ai/dsh*` 与运行时版本比对。自 0.8.0 起，版本
-范围以 0.2.x 运行时为准（`^0.2.1-alpha.2`），因此 0.2.x 宿主**不需要**
-`allow-version` 豁免。
+范围以 0.2.x 运行时为准（`^0.2.1-alpha.2`）；**自 0.15.0 起**放宽为
+`^0.2.1-alpha.2 || ^0.3.0-rc.1`，因此 0.2.x 宿主**不需要**
+`allow-version` 豁免，`0.3.0-rc.1` 亦满足（`@deepseek-ai/dsh-agent` /
+`dsh-llm` / `dsh-session` 三项均放宽；cordis 与 schemastery 两版宿主本就
+满足，范围不变）。
 
-**DSH 0.3.0-rc.1 不满足该范围**（semver 上限 `<0.3.0` 不匹配预发布版，
-`@deepseek-ai/dsh-agent` / `dsh-llm` / `dsh-session` 三项均不满足；cordis
-与 schemastery 满足）。在 0.3 宿主上 DSH 将**拒绝加载**插件——此时要么由
-维护者放宽 peer 范围（属发版决策，需单独评估 + 0.3 实例冒烟），要么签发
-豁免：
+**0.3 运行时冒烟尚未做**：peer 范围已放宽，但把插件实际装进 0.3 宿主验证
+加载仍待部署（101 或隔离实例）时执行。**旧版本 0.14.x 加载到 0.3 宿主
+仍需豁免**（其 peer 上限 `<0.3.0` 不匹配预发布版，DSH 将**拒绝加载**）：
 
 ```bash
 dsh plugin --profile web allow-version dsh-telegram-channel-zh@<version> \
@@ -125,14 +126,16 @@ dsh plugin --profile web allow-version dsh-telegram-channel-zh@<version> \
 豁免累积存放在 `~/.dsh/profiles/web/compatibility.json`。
 
 > 插件代码本身与 0.3 兼容（设置路由始终传 `auth: 'required'`，0.2 忽略该
-> 未知字段、0.3 读取并做宿主鉴权）；阻塞点仅在 peer 版本范围。
+> 未知字段、0.3 读取并做宿主鉴权）；此前的唯一阻塞点是 peer 版本范围，
+> 自 0.15.0 起已放宽（运行时冒烟待部署时验证）。
 
 ## 发布
 
-> **当前状态（2026-12-21）**：`main` @ `edbf436` 上的全部变更**尚未发版**。
-> 版本号（0.14.1 还是 0.15.0）待用户决策；发版前需同步 `package.json` /
-> `package-lock.json` 版本与 CHANGELOG，并打 tag——这些动作一律先取得用户
-> 同意，本文档轨道不代为修改版本号、不打 tag。
+> **当前状态（2026-12-21）**：发版准备版本号已定为 **0.15.0**
+> （`package.json` / `package-lock.json` / CHANGELOG 已同步，门禁全绿）。
+> **tag 与 npm 首包发布暂缓**：npm 账号待解封，且首次发布必须手动
+> `npm publish --provenance --access public`（Trusted Publisher 只能为
+> 「已存在」的包配置）；待账号解封后按下方流程手动首包，再打 tag。
 
 ```bash
 npm version minor --no-git-tag-version   # 或 major/patch——提升版本号（用户授权后）

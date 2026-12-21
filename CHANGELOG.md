@@ -2,12 +2,14 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 SemVer。
 
-## 未发布
+## 0.15.0 — 2026-12-21
 
-> 基线：`main` @ `edbf436`（v0.14.0 之后的全部提交，尚未发版）。版本号
-> 待用户决策（0.14.1 或 0.15.0）；本节即发版时的 CHANGELOG 草稿。
-> 本轮主线：对抗审查发现的安全缺陷修复（H3–H5、M1–M11）、发布/部署前
-> 加固、单元测试补齐、`bridge.ts` 三阶段拆分，以及配套文档。
+> 基线：`main` @ `a10bb63`（v0.14.0 之后的全部提交）。版本号经用户决策取
+> **0.15.0**（0.14.0 之后累积了未发版的新功能/行为变化与 Track R 重构，
+> 按 minor 升）。**tag 与 npm 首包发布暂缓**（npm 账号待解封，见下方
+> 「发布说明」）。本轮主线：对抗审查发现的安全缺陷修复（H3–H5、M1–M11）、
+> 发布/部署前加固、单元测试补齐、`bridge.ts` 三阶段拆分、DSH 0.3 peer
+> 兼容，以及配套文档。
 
 ### 安全
 
@@ -81,7 +83,7 @@
   `catalog.ts` 磁盘路径（zstd JSONL 会话日志、缓存、标题解析）。
 - **版本一致性测试（Track E）**：`tests/version-sync.test.ts` 断言
   `package.json` 与 `package-lock.json` 版本一致；package-lock 版本号
-  同步至 0.14.0。
+  同步至 0.15.0；并新增 peer 范围兼容断言（0.15.0，见下）。
 
 ### 变更（行为变化）
 
@@ -157,17 +159,47 @@
 `createResolveRateLimiter`（`settings-api.ts`）后，入口导出共 **50 键**
 （`tests/lib/consistency.test.ts` 守护 `lib/` 与 `src/` 键集一致）。
 
+### 兼容（DSH 0.3 peer）
+
+- **peer 范围放宽兼容 DSH 0.3**：`@deepseek-ai/dsh-agent|dsh-llm|dsh-session`
+  的 peerDependencies 由 `^0.2.1-alpha.2` 放宽为
+  `^0.2.1-alpha.2 || ^0.3.0-rc.1`（`tests/version-sync.test.ts` 静态断言；
+  仓库无 semver 包，运行时满足性待 0.3 宿主实测，见「发布说明」）。
+  cordis / schemastery 范围不变（两版宿主均满足）；devDependencies 保持
+  0.2 精确版本（测试 / 类型检查环境基于 0.2）。0.2.x 仍为当前部署基线。
+
 ### 测试
 
-- **330 个测试：329 通过 + 1 跳过**（zstd 原生模块不可用时的回退用例）；
-  `npm run check`（typecheck → build → test → test:lib）全绿；
-  `npm run test:browser` 38/38（Windows 需设 `CHROME_PATH`）。
+- **331 个测试：330 通过 + 1 跳过**（zstd 原生模块不可用时的回退用例；
+  含 0.15.0 新增的 peer 范围兼容断言）；`npm run check`（typecheck →
+  build → test → test:lib）全绿；`npm run test:browser` 38/38（Windows
+  需设 `CHROME_PATH`）。
 - 新增测试文件：`bindings-store.test.ts`、`callbacks.test.ts`、
   `status.test.ts`、`models.test.ts`、`catalog.disk.test.ts`、
   `version-sync.test.ts`、`track-r-modules.test.ts`、
   `track-r3-abort.test.ts`。
 - 原已知 flaky「H4 nonce replayed from another chat」已由 P2-4 消除根因
   （固定 sleep 改为 sink 静默轮询）；如仍偶发时序失败，先重跑再判断。
+
+### 发布说明（0.15.0 决策记录，2026-12-21）
+
+- **版本号 = 0.15.0**：0.14.0 之后累积了未发版的新功能与行为变化
+  （pushMode 三模式、`/notify` 默认 `bound`、旧按钮一次性失效、
+  `settings/resolve` 上游错误 502 等）与 Track R 大型重构，按 SemVer 取
+  minor。`package.json` 与 `package-lock.json` 已同步，`tests/version-sync.test.ts`
+  守护一致性。
+- **DSH 0.3 peer 兼容**：peer 范围放宽为 `^0.2.1-alpha.2 || ^0.3.0-rc.1`
+  （见上「兼容」节）。**0.3 运行时实际加载冒烟未做**——本会话无 101 SSH
+  凭据、本机 0.3 DSH 的 profile 不宜改动；待部署到 0.3 宿主（101 或隔离
+  实例）时验证。旧版本 0.14.x 加载到 0.3 宿主仍需 `allow-version` 豁免。
+- **tag 与 npm 首包发布暂缓**：本机 `npm whoami` 未登录（ENEEDAUTH），且
+  npm 账号自 2026-12-12 起不可发布新包；Trusted Publishing 只能为「已存在」
+  的包配置，首次发布必须手动 `npm publish --provenance --access public`。
+  因此本轮**不打 tag、不推 tag、不触发 publish workflow**；待 npm 账号解封
+  后按 `docs/PROJECT-NOTES.md` §3 流程：手动首包 → 绑定 Trusted Publisher →
+  打 tag `v0.15.0` → CI 验证。
+- **101 部署待办**：部署 0.15.0、复核 hosts 绑定去留、pushMode 三档实测
+  均待用户在可访问 101 时执行（本会话无 101 凭据，未触碰 101）。
 
 ## 0.14.0 — 2026-12-12
 

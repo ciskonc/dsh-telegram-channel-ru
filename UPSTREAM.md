@@ -84,10 +84,10 @@ systemctl restart dsh        # 插件仅在启动时挂载
 > 开发时需要回到 `link:` 时有用。
 
 自 0.8.0 起，peer 范围 `@deepseek-ai/dsh*` 以 0.2.x 运行时为准
-（`^0.2.1-alpha.2`），因此 0.2.x 宿主不再需要 `allow-version` 豁免。
-**DSH 0.3.0-rc.1 不满足该范围**（`dsh-agent` / `dsh-llm` / `dsh-session`
-的 semver 上限 `<0.3.0` 不匹配预发布版），在 0.3 宿主上会被拒绝加载——
-此时签发豁免（放宽 peer 范围属发版决策，另行评估）：
+（`^0.2.1-alpha.2`），因此 0.2.x 宿主不再需要 `allow-version` 豁免；
+**自 0.15.0 起**放宽为 `^0.2.1-alpha.2 || ^0.3.0-rc.1`（0.3 运行时冒烟
+待部署时验证）。**旧版本 0.14.x 加载到 0.3 宿主仍需豁免**（其 semver
+上限 `<0.3.0` 不匹配预发布版，会被拒绝加载）：
 
 ```bash
 dsh plugin --profile web allow-version dsh-telegram-channel-zh@<version> \

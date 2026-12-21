@@ -443,10 +443,14 @@ sessionId, mode: 'queue', content })` 发送，content 部件与 Web 界面相�
 停止，而不是留着空烧令牌。
 
 自 `0.8.0` 起，peer 依赖 `@deepseek-ai/dsh*` 的版本范围以运行时
-`0.2.1-alpha.2`（`^0.2.1-alpha.2`）为准，因此 0.2.x 宿主**不需要**
-`allow-version` 豁免。**DSH 0.3.0-rc.1 不满足该范围**（semver 上限
-`<0.3.0` 不匹配预发布版）：在 0.3 宿主上插件会被拒绝加载——此时要么由
-维护者放宽 peer 范围（属发版决策），要么签发豁免（见 [BUILD.md](BUILD.md)）：
+`0.2.1-alpha.2` 为准；**自 0.15.0 起**放宽为
+`^0.2.1-alpha.2 || ^0.3.0-rc.1`，因此 0.2.x 宿主**不需要**
+`allow-version` 豁免，`0.3.0-rc.1` 亦满足。0.2.x 仍为当前部署基线；
+**0.3 运行时冒烟（把插件装进 0.3 宿主验证加载）尚未做**，待部署到
+0.3 宿主时验证。
+
+**旧版本 0.14.x 加载到 0.3 宿主仍需豁免**（其 peer 上限 `<0.3.0` 不匹配
+预发布版，宿主会拒绝加载）：
 
 ```bash
 dsh plugin --profile web allow-version dsh-telegram-channel-zh@<version> \
