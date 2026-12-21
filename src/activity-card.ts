@@ -2,7 +2,7 @@
  * activity-card.ts —— 活动卡编排（Track R 阶段 2，迁自 bridge.ts）。
  *
  * 职责：
- * - ActivityCard 状态与每聊天一张卡的 Map 所有权（原 bridge.activityCards）；
+ * - ActivityCard 状态与每对话一张卡的 Map 所有权（原 bridge.activityCards）；
  * - pushMode 三模式的发送编排：result（卡只留状态行）、edit（打字机卡就地编辑）、
  *   stream（无卡，调用方按步发送）；
  * - 去抖（ACTIVITY_EDIT_INTERVAL_MS 约每秒一次编辑）、消息顺序（首块建消息并
@@ -12,16 +12,22 @@
  *
  * 约束：本模块不得 import bridge（避免循环依赖）；client / pushMode / logger /
  * redact 经构造显式注入。卡片字段（stream/toolCount/reasoningCount/
- * reasoningBlocks/messageId）供 event-mirror 读取，经 get(chatId) 暴露。
+ * reasoningBlocks/messageId）供 event-mirror 读取，经 get(ref) 暴露。
+ *
+ * 阶段 2（话题化）：cards 以 convKey 为键，方法参数为 ChatRef——同 chatId 的
+ * 不同话题各一张卡，互不覆盖；发送（sendMessage）带 threadId，编辑/删除
+ * （editMessageText/deleteMessage）仍用 chatId+messageId 定位（R2，消息本就
+ * 在话题内，Bot API 这些方法不接受 message_thread_id）。
  */
 import { escapeHtml } from './format.js'
 import { spoilerBlock } from './render.js'
 import type { TelegramClientLike } from './client.js'
 import type { PushMode } from './config.js'
+import { convKey, type ChatRef } from './topic-key.js'
 
 /**
- * One live card per chat: the single message that the agent's work updates
- * in place, instead of a dozen separate messages.
+ * One live card per conversation: the single message that the agent's work
+ * updates in place, instead of a dozen separate messages.
  *
  * `stream` holds the assistant text as it arrives (`assistant/chunk` carries
  * deltas at runtime even though the typed event union does not list it), so
@@ -88,26 +94,28 @@ export interface ActivityCardDeps {
 }
 
 /**
- * The live-card board: one card per chat, created on demand, updated in place.
- * Ownership of the card Map moved here from bridge (Track R 阶段 2); every
- * former bridge method keeps its exact semantics.
+ * The live-card board: one card per conversation, created on demand, updated
+ * in place. Ownership of the card Map moved here from bridge (Track R 阶段 2);
+ * every former bridge method keeps its exact semantics.
  */
 export class ActivityCardBoard {
-  private readonly cards = new Map<number, ActivityCard>()
+  /** convKey → 该对话的活动卡（阶段 2 话题化：同 chatId 不同话题各一张）。 */
+  private readonly cards = new Map<string, ActivityCard>()
   private readonly deps: ActivityCardDeps
 
   constructor(deps: ActivityCardDeps) {
     this.deps = deps
   }
 
-  /** The card of a chat, if any; the event mirror reads card fields via this. */
-  get(chatId: number): ActivityCard | undefined {
-    return this.cards.get(chatId)
+  /** The card of a conversation, if any; the event mirror reads card fields via this. */
+  get(ref: ChatRef): ActivityCard | undefined {
+    return this.cards.get(convKey(ref.chatId, ref.threadId))
   }
 
-  /** The card of a chat, created on demand. */
-  activityFor(chatId: number): ActivityCard {
-    const existing = this.cards.get(chatId)
+  /** The card of a conversation, created on demand. */
+  activityFor(ref: ChatRef): ActivityCard {
+    const key = convKey(ref.chatId, ref.threadId)
+    const existing = this.cards.get(key)
     if (existing !== undefined) return existing
     const card: ActivityCard = {
       status: '⏳ 工作中…',
@@ -122,7 +130,7 @@ export class ActivityCardBoard {
       reasoningCount: 0,
       reasoningBlocks: [],
     }
-    this.cards.set(chatId, card)
+    this.cards.set(key, card)
     return card
   }
 
@@ -131,16 +139,17 @@ export class ActivityCardBoard {
    * history — one card per turn keeps the thread readable and stops the body
    * from growing past Telegram's 4096-character limit.
    */
-  startActivity(chatId: number, status: string): ActivityCard {
-    const previous = this.cards.get(chatId)
+  startActivity(ref: ChatRef, status: string): ActivityCard {
+    const key = convKey(ref.chatId, ref.threadId)
+    const previous = this.cards.get(key)
     if (previous !== undefined) {
       // Flush whatever the previous turn had, then let it be history.
-      void this.flushActivity(chatId)
-      this.cards.delete(chatId)
+      void this.flushActivity(ref)
+      this.cards.delete(key)
     }
-    const card = this.activityFor(chatId)
+    const card = this.activityFor(ref)
     card.status = status
-    this.scheduleActivity(chatId)
+    this.scheduleActivity(ref)
     return card
   }
 
@@ -159,18 +168,18 @@ export class ActivityCardBoard {
    * that is the practical limit for editing a single message. The newest state
    * wins: a burst of events coalesces into one write.
    */
-  scheduleActivity(chatId: number): void {
-    const card = this.cards.get(chatId)
+  scheduleActivity(ref: ChatRef): void {
+    const card = this.cards.get(convKey(ref.chatId, ref.threadId))
     if (card === undefined) return
     const wait = ACTIVITY_EDIT_INTERVAL_MS - (Date.now() - card.lastEditAt)
     if (wait <= 0) {
-      void this.flushActivity(chatId)
+      void this.flushActivity(ref)
       return
     }
     if (card.timer !== undefined) return
     card.timer = setTimeout(() => {
       card.timer = undefined
-      void this.flushActivity(chatId)
+      void this.flushActivity(ref)
     }, wait)
     if (typeof (card.timer as { unref?: () => void }).unref === 'function') {
       (card.timer as { unref: () => void }).unref()
@@ -181,8 +190,8 @@ export class ActivityCardBoard {
    * Send or edit the card. A failed edit (the message was deleted, or Telegram
    * rejected it) falls back to a fresh card so the work is never lost.
    */
-  async flushActivity(chatId: number, retried = false): Promise<void> {
-    const card = this.cards.get(chatId)
+  async flushActivity(ref: ChatRef, retried = false): Promise<void> {
+    const card = this.cards.get(convKey(ref.chatId, ref.threadId))
     if (card === undefined) return
     if (card.timer !== undefined) {
       clearTimeout(card.timer)
@@ -195,17 +204,18 @@ export class ActivityCardBoard {
       if (card.messageId === undefined) {
         // The progress card is silent on purpose: it must not ping the phone.
         // The final answer is delivered as a notifying message at turn/end.
-        const sent = await this.deps.client.sendMessage(chatId, body, parseMode, undefined, true)
+        const sent = await this.deps.client.sendMessage(ref.chatId, body, parseMode, undefined, true, ref.threadId)
         const id = sent?.message_id
         if (typeof id !== 'number') return
         card.messageId = id
       } else {
-        const edited = await this.deps.client.editMessageText?.(chatId, card.messageId, body, parseMode)
+        // R2：edit 用 chatId+messageId 定位（消息本就在话题内），不带 thread。
+        const edited = await this.deps.client.editMessageText?.(ref.chatId, card.messageId, body, parseMode)
         if (edited === false) {
           // The message is gone (deleted, or too old to edit): start over.
           card.messageId = undefined
           if (!retried) {
-            await this.flushActivity(chatId, true)
+            await this.flushActivity(ref, true)
             return
           }
         }
@@ -218,14 +228,14 @@ export class ActivityCardBoard {
   }
 
   /** Replace the status line of the card. */
-  setActivityStatus(chatId: number, status: string): void {
-    const card = this.cards.get(chatId)
+  setActivityStatus(ref: ChatRef, status: string): void {
+    const card = this.cards.get(convKey(ref.chatId, ref.threadId))
     if (card === undefined) return
     // Only `edit` rewrites the card mid-turn; `result` keeps its first status.
     if (this.deps.pushMode !== 'edit') return
     if (card.status === status) return
     card.status = status
-    this.scheduleActivity(chatId)
+    this.scheduleActivity(ref)
   }
 
   /**
@@ -233,15 +243,15 @@ export class ActivityCardBoard {
    * blocks are dropped when the card would grow too long.
    */
   async addActivityBlock(
-    chatId: number,
+    ref: ChatRef,
     html: string,
     callId?: string,
     args?: string,
   ): Promise<void> {
     // A tool call may arrive without a turn/start (a resumed session, a host
     // quirk): create the card on demand rather than dropping the event.
-    const isNew = this.cards.get(chatId) === undefined
-    const card = this.activityFor(chatId)
+    const isNew = this.cards.get(convKey(ref.chatId, ref.threadId)) === undefined
+    const card = this.activityFor(ref)
     card.blocks.push(html)
     while (card.blocks.length > ACTIVITY_MAX_BLOCKS) {
       const dropped = card.blocks.shift()
@@ -256,38 +266,40 @@ export class ActivityCardBoard {
     }
     // The first block creates the message: that send is awaited, so the caller
     // knows the card exists. Later edits are throttled and fire-and-forget.
-    if (isNew) await this.flushActivity(chatId)
-    else this.scheduleActivity(chatId)
+    if (isNew) await this.flushActivity(ref)
+    else this.scheduleActivity(ref)
   }
 
   /**
    * Update the summary line of a tool call once its result arrives: one line
    * that says what happened, with the arguments kept in the folded detail.
    */
-  updateActivityTool(chatId: number, callId: string, summary: string, outcome: string): void {
-    const card = this.cards.get(chatId)
+  updateActivityTool(ref: ChatRef, callId: string, summary: string, outcome: string): void {
+    const card = this.cards.get(convKey(ref.chatId, ref.threadId))
     if (card === undefined) return
     const entry = card.toolBlocks.get(callId)
     if (entry === undefined) return
     const detail = [entry.args, outcome].filter((part) => part.length > 0).join('\n\n')
     card.blocks[entry.index] = spoilerBlock(`🛠 ${summary}`, detail)
-    this.scheduleActivity(chatId)
+    this.scheduleActivity(ref)
   }
 
-  /** Drop a chat's card (the chat is gone, or the plugin is stopping). */
-  clearActivity(chatId: number): void {
-    const card = this.cards.get(chatId)
+  /** Drop a conversation's card (the conversation is gone, or the plugin is stopping). */
+  clearActivity(ref: ChatRef): void {
+    const key = convKey(ref.chatId, ref.threadId)
+    const card = this.cards.get(key)
     if (card?.timer !== undefined) clearTimeout(card.timer)
-    this.cards.delete(chatId)
+    this.cards.delete(key)
   }
 
   /** End-of-turn cleanup: forget the card and delete its silent Telegram message. */
-  async disposeCard(chatId: number): Promise<void> {
-    const card = this.cards.get(chatId)
-    this.clearActivity(chatId)
+  async disposeCard(ref: ChatRef): Promise<void> {
+    const card = this.cards.get(convKey(ref.chatId, ref.threadId))
+    this.clearActivity(ref)
     if (card?.messageId !== undefined && this.deps.client.deleteMessage !== undefined) {
       try {
-        await this.deps.client.deleteMessage(chatId, card.messageId)
+        // R2：delete 用 chatId+messageId 定位（消息本就在话题内），不带 thread。
+        await this.deps.client.deleteMessage(ref.chatId, card.messageId)
       } catch {
         // The message may already be gone (deleted by the user); nothing to do.
       }

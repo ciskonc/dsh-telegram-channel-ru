@@ -17,6 +17,7 @@ import {
   type BindingsState,
   type KnownPerson,
   type StoreLog,
+  type TopicsState,
 } from './bindings-store.js'
 import { DeliveryLayer, redactToken } from './render.js'
 import { PollLoopRunner } from './polling.js'
@@ -52,6 +53,7 @@ import {
   type TelegramClientLike,
   type TelegramUpdate,
 } from './client.js'
+import { convKey, targetOf, type ChatRef } from './topic-key.js'
 // MSG / 回调前缀常量 / parseCommand / formatLastTurn / loadLastTurn / describeAgent /
 // displayLabel / loadSessionModels / formatStatusText / StatusInfo 已随命令处理迁至
 // update-router.ts（Track R 阶段 3）；bridge 不再使用。
@@ -77,6 +79,12 @@ export interface TelegramBridgeOptions {
    * topic runtime (activation, boards, migration) lands in a later stage.
    */
   topicsMode?: boolean
+  /**
+   * 私聊话题运行时是否激活（D2）。阶段 2 默认 false——入站 thread 一律归一为
+   * undefined，行为与旧版逐字一致；阶段 3 激活成功后置 true。测试可经此构造
+   * 项直接置 true 模拟话题路由（生产路径不传，由激活逻辑决定）。
+   */
+  topicsActive?: boolean
   /**
    * How long a finished session must stay idle before the bot announces it.
    * Tests set this to 0; production uses the default.
@@ -196,8 +204,21 @@ export class TelegramBridge {
   private readonly bindings = new Map<string, Binding>()
   /** 选择器（Track R 阶段 2）：pickers/pendingModels/titleCache 所有权与选择器发送已迁至 PickersBoard。 */
   private readonly pickers: PickersBoard
-  /** chatId → ждём путь нового проекта следующим сообщением. */
-  private readonly pendingProject = new Set<number>()
+  /**
+   * convKey → ждём путь нового проекта следующим сообщением（阶段 2 话题化：
+   * /newproject 等待路径按当前对话 convKey，主线程为 `chatId:0`）。
+   */
+  private readonly pendingProject = new Set<string>()
+  /**
+   * 私聊话题状态（阶段 2 引入，随 bindings 文件 `topics` 键持久化）。阶段 2
+   * 只读写；阶段 3 的话题运行时（激活/总览板/迁移）才使用。
+   */
+  private topics?: TopicsState
+  /**
+   * 私聊话题运行时是否激活（D2）。阶段 2 默认 false；阶段 3 激活成功置 true。
+   * false 时入站 thread 归一为 undefined、出站强制不带 thread（normalizeRef）。
+   */
+  private readonly topicsActive: boolean
   /** chatId → какие события присылать: всё, только ошибки или ничего. */
   private readonly notifyPrefs = new Map<string, 'all' | 'errors' | 'off'>()
   /** chatId → за какими сессиями следить: только за привязанной или за всеми. */
@@ -302,6 +323,8 @@ export class TelegramBridge {
     this.pushMode = options.pushMode ?? DEFAULT_PUSH_MODE
     // Only an explicit `true` opts in (D1); the topic runtime lands in a later stage.
     this.topicsMode = options.topicsMode === true
+    // 阶段 2：topicsActive 仅由构造项决定（测试缝隙）；阶段 3 由激活逻辑置位。
+    this.topicsActive = options.topicsActive === true
     // Bounded stop wait (M1/M2); a test seam, not a Config field.
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5000
     // 会话操作收敛（Track R 阶段 3）：agent/目录辅助与 lastCatalog/subagentSessions/
@@ -346,16 +369,17 @@ export class TelegramBridge {
     this.media = new MediaHandler({
       client: this.client,
       ctx: this.ctx,
-      bindingFor: (chatId) => this.bindings.get(String(chatId)),
-      onBindingStale: (chatId) => { this.bindings.delete(String(chatId)) },
+      // 阶段 2 话题化：绑定读写按当前对话 convKey。
+      bindingFor: (ref) => this.bindings.get(convKey(ref.chatId, ref.threadId)),
+      onBindingStale: (ref) => { this.bindings.delete(convKey(ref.chatId, ref.threadId)) },
       ensureLiveAgent: (sessionId) => this.sessionOps.ensureLiveAgent(sessionId),
       isBusy: (sessionId, agent) => this.busySessions.has(sessionId)
         || Boolean((agent as { phase?: { kind?: string } })?.phase?.kind
           && (agent as { phase?: { kind?: string } })?.phase?.kind !== 'idle'),
       // 延迟回调：handleTextDocument 调用时 router 已装配（pollRunner 的
       // processUpdate 回调同此模式）。Track R 阶段 3：followupBound 迁至 UpdateRouter。
-      deliverBoundText: (chatId, text) => this.router.followupBound(chatId, text),
-      enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
+      deliverBoundText: (ref, text) => this.router.followupBound(ref, text),
+      enqueueNotice: (ref, text) => this.enqueueNotice(ref.chatId, text, undefined, ref.threadId),
       redact: (value) => this.redact(value),
       logError: (message) => { this.ctx.logger.error(message) },
     })
@@ -368,8 +392,9 @@ export class TelegramBridge {
       ctx: this.ctx,
       resolveCatalog: () => this.sessionOps.resolveCatalog(),
       projectLabel: (sessionId, cwd) => this.sessionOps.projectLabel(sessionId, cwd),
-      bindingFor: (chatId) => this.bindings.get(String(chatId)),
-      onBindingStale: (chatId) => { this.bindings.delete(String(chatId)) },
+      // 阶段 2 话题化：绑定读写按当前对话 convKey。
+      bindingFor: (ref) => this.bindings.get(convKey(ref.chatId, ref.threadId)),
+      onBindingStale: (ref) => { this.bindings.delete(convKey(ref.chatId, ref.threadId)) },
       ensureLiveAgent: (sessionId) => this.sessionOps.ensureLiveAgent(sessionId),
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
@@ -380,10 +405,10 @@ export class TelegramBridge {
     this.history = new HistoryPages({
       client: this.client,
       ctx: this.ctx,
-      ownsSession: (chatId, sessionId) => this.ownsSession(chatId, sessionId),
+      ownsSession: (ref, sessionId) => this.ownsSession(ref, sessionId),
       showHistoryTools: (chatId) => this.showHistoryTools(chatId),
       showReasoning: (chatId) => this.showReasoning(chatId),
-      sendHtml: (chatId, html) => this.sendHtml(chatId, html),
+      sendHtml: (ref, html) => this.sendHtml(ref.chatId, html, undefined, ref.threadId),
       redact: (value) => this.redact(value),
       warn: (message) => { this.ctx.logger.warn(message) },
     })
@@ -400,7 +425,7 @@ export class TelegramBridge {
       lastPromptBySession: this.lastPromptBySession,
       completionNoticeDelayMs: this.completionNoticeDelayMs,
       isSubagentSession: (sessionId) => this.sessionOps.isSubagentSessionId(sessionId),
-      enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
+      enqueueNotice: (ref, text, keyboard) => this.enqueueNotice(ref.chatId, text, keyboard, ref.threadId),
     })
     // 事件镜像收敛（Track R 阶段 2）：onSessionEvent 归一化与生命周期/工具/推理
     // 镜像迁入 EventMirror；reasoningBuffers/thinkingSessions/callNames/chunkShapes
@@ -414,20 +439,24 @@ export class TelegramBridge {
       lastTodos: this.lastTodos,
       isStopped: () => this.stopped,
       isSubagentSession: (sessionId, session) => this.sessionOps.isSubagentSessionId(sessionId, session),
-      targetsFor: (sessionId) => [...this.bindings.values()].filter((b) => b.sessionId === sessionId),
-      lifecycleTargetsFor: (sessionId) => this.notice.lifecycleTargets(sessionId),
-      startTypingHeartbeat: (chatId) => this.heartbeats.start(chatId),
-      stopTypingHeartbeat: (chatId) => this.heartbeats.stop(chatId),
+      // 阶段 2 话题化：出站目标带 Binding.threadId，并经 normalizeRef 归一化
+      // （topicsActive=false 时强制不带 thread，D2）。
+      targetsFor: (sessionId) => [...this.bindings.values()]
+        .filter((b) => b.sessionId === sessionId)
+        .map((b) => this.normalizeRef(targetOf(b))),
+      lifecycleTargetsFor: (sessionId) => this.notice.lifecycleTargets(sessionId).map((ref) => this.normalizeRef(ref)),
+      startTypingHeartbeat: (ref) => this.heartbeats.start(ref),
+      stopTypingHeartbeat: (ref) => this.heartbeats.stop(ref),
       showReasoning: (chatId) => this.showReasoning(chatId),
       notificationMode: (chatId) => this.notificationMode(chatId),
-      scheduleCompletionNotice: (sessionId, chatId, label, startsAtSchedule) => this.notice.scheduleCompletionNotice(sessionId, chatId, label, startsAtSchedule),
-      turnNoticeKeyboard: (sessionId, kind, chatId) => this.notice.turnNoticeKeyboard(sessionId, kind, chatId),
+      scheduleCompletionNotice: (sessionId, ref, label, startsAtSchedule) => this.notice.scheduleCompletionNotice(sessionId, ref, label, startsAtSchedule),
+      turnNoticeKeyboard: (sessionId, kind, ref) => this.notice.turnNoticeKeyboard(sessionId, kind, ref),
       sessionLabelFor: (sessionId) => this.sessionOps.sessionLabelFor(sessionId),
       catalogHasSession: (sessionId) => this.sessionOps.catalogHasSession(sessionId),
       prefetchCatalog: () => this.sessionOps.prefetchCatalog(),
-      enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
-      deliver: (chatId, markdown) => this.delivery.deliverRich(chatId, markdown),
-      sendHtml: (chatId, html) => this.sendHtml(chatId, html),
+      enqueueNotice: (ref, text, keyboard) => this.enqueueNotice(ref.chatId, text, keyboard, ref.threadId),
+      deliver: (ref, markdown) => this.delivery.deliverRich(ref.chatId, markdown, ref.threadId),
+      sendHtml: (ref, html) => this.sendHtml(ref.chatId, html, undefined, ref.threadId),
     })
     // 提问镜像收敛（Track R 阶段 3）：ask_user_question 镜像、双路径竞速、
     // pendingAsks 所有权与 H4 广播收敛迁入 QuestionsBoard；isSubagentSessionId /
@@ -436,10 +465,11 @@ export class TelegramBridge {
     this.questions = new QuestionsBoard({
       client: this.client,
       isSubagentSession: (sessionId, session) => this.sessionOps.isSubagentSessionId(sessionId, session),
-      boundChatsFor: (sessionId) => this.sessionOps.boundChatsFor(sessionId),
+      // 阶段 2 话题化：回答面目标带 threadId，经 normalizeRef 归一化（D2）。
+      boundChatsFor: (sessionId) => this.sessionOps.boundChatsFor(sessionId).map((ref) => this.normalizeRef(ref)),
       notificationMode: (chatId) => this.notificationMode(chatId),
       sessionLabel: (sessionId) => this.sessionOps.sessionLabel(sessionId),
-      enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
+      enqueueNotice: (ref, text) => this.enqueueNotice(ref.chatId, text, undefined, ref.threadId),
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
     })
@@ -448,8 +478,12 @@ export class TelegramBridge {
     // 行为不变（abort 监听器生命周期的修复在后续单独 commit）。
     this.approvals = new ApprovalsBoard({
       client: this.client,
-      bindings: this.bindings,
-      enqueueNotice: (chatId, text) => this.enqueueNotice(chatId, text),
+      // 阶段 2 话题化：审批目标由绑定派生（带 threadId），经 normalizeRef 归一化
+      // （D2）；approvals 不再直接持有 bindings Map。
+      targetsFor: (sessionId) => [...this.bindings.values()]
+        .filter((b) => b.sessionId === sessionId)
+        .map((b) => this.normalizeRef(targetOf(b))),
+      enqueueNotice: (ref, text) => this.enqueueNotice(ref.chatId, text, undefined, ref.threadId),
       warn: (message) => { this.ctx.logger.warn(message) },
       redact: (value) => this.redact(value),
     })
@@ -481,11 +515,12 @@ export class TelegramBridge {
       notice: this.notice,
       sessionOps: this.sessionOps,
       isStopped: () => this.stopped,
+      topicsActive: () => this.topicsActive,
       rememberChat: (chatId) => this.rememberChat(chatId),
       rememberPerson: (from) => this.rememberPerson(from),
       saveBindings: () => this.saveBindings(),
-      enqueueNotice: (chatId, text, keyboard) => this.enqueueNotice(chatId, text, keyboard),
-      deliver: (chatId, markdown) => this.delivery.deliverRich(chatId, markdown),
+      enqueueNotice: (ref, text, keyboard) => this.enqueueNotice(ref.chatId, text, keyboard, ref.threadId),
+      deliver: (ref, markdown) => this.delivery.deliverRich(ref.chatId, markdown, ref.threadId),
       redact: (value) => this.redact(value),
       notificationMode: (chatId) => this.notificationMode(chatId),
       showReasoning: (chatId) => this.showReasoning(chatId),
@@ -493,7 +528,7 @@ export class TelegramBridge {
       modeFor: (chatId) => this.modeFor(chatId),
       getRenderingMode: () => this.renderingMode,
       setRenderingMode: (mode) => { this.renderingMode = mode },
-      ownsSession: (chatId, sessionId) => this.ownsSession(chatId, sessionId),
+      ownsSession: (ref, sessionId) => this.ownsSession(ref, sessionId),
     })
     // 轮询循环收敛（Track R 阶段 1）：offset/polling/processUpdate/日志/sleep 注入 PollLoopRunner。
     // offset 所有权显式化——runner 经 getOffset/setOffset 回调读写 this.offset，
@@ -781,7 +816,8 @@ export class TelegramBridge {
       allowAllUsers: this.allowAllUsers,
       users: this.effectiveEntries().map((user) => {
         const person = this.people.get(user.id)
-        const bound = this.bindings.has(String(user.id))
+        // 阶段 2 话题化：绑定键是 convKey，任意话题绑定都算该用户已绑定。
+        const bound = [...this.bindings.values()].some((b) => b.chatId === user.id)
         return {
           ...user,
           ...(person?.name === undefined ? {} : { name: user.name ?? person.name }),
@@ -880,12 +916,38 @@ export class TelegramBridge {
   // notifyScopeFor 已迁至 NoticeActions（Track R 阶段 3）。
 
   /**
-   * H4: does this chat actually own (is bound to) this session? The single
-   * ownership predicate every notification action is checked against —
+   * H4: does this conversation actually own (is bound to) this session? The
+   * single ownership predicate every notification action is checked against —
    * callback buttons, entry-point guards and the nonce table alike.
+   *
+   * 阶段 2 话题化：按当前对话 convKey 精确查。D16 回滚折叠：topicsActive=false
+   * 且主线程槽位（:0）无绑定时，退回同 chatId 下 threadId 最小的话题绑定（仅
+   * 运行时解析，不写回磁盘）——阶段 2 默认无话题绑定，该分支实际不触发；阶段 3
+   * 话题绑定存在时为 legacy 按钮/命令提供兼容。
    */
-  private ownsSession(chatId: number, sessionId: string): boolean {
-    return this.bindings.get(String(chatId))?.sessionId === sessionId
+  private ownsSession(ref: ChatRef, sessionId: string): boolean {
+    const binding = this.bindings.get(convKey(ref.chatId, ref.threadId))
+    if (binding !== undefined) return binding.sessionId === sessionId
+    if (!this.topicsActive && ref.threadId === undefined) {
+      let fallback: Binding | undefined
+      for (const b of this.bindings.values()) {
+        if (b.chatId !== ref.chatId || b.threadId === undefined) continue
+        if (fallback === undefined || b.threadId < (fallback.threadId ?? Number.MAX_SAFE_INTEGER)) fallback = b
+      }
+      return fallback?.sessionId === sessionId
+    }
+    return false
+  }
+
+  /**
+   * 出站目标归一化（D2）：topicsActive=false 时强制 threadId=undefined——即使
+   * Binding 残留 threadId 也不带 message_thread_id（话题未开/已关时避免报错，
+   * 退回主线程槽位）。激活后原样返回。所有「从 Binding 派生出站目标」的注入
+   * （targetsFor/boundChatsFor/lifecycleTargets）都经此归一化，保证关闭话题时
+   * 行为与旧版逐字一致。
+   */
+  private normalizeRef(ref: ChatRef): ChatRef {
+    return this.topicsActive ? ref : { chatId: ref.chatId }
   }
 
   // cancelCompletionNotice / scheduleCompletionNotice（完成通知调度）已迁至
@@ -960,13 +1022,13 @@ export class TelegramBridge {
    * Falls back to plain text when the send fails — a notice is never lost.
    * （实现已迁至 render.ts。）
    */
-  private async deliverNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
-    await this.delivery.deliverNotice(chatId, text, keyboard)
+  private async deliverNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void> {
+    await this.delivery.deliverNotice(chatId, text, keyboard, messageThreadId)
   }
 
   /** Serialized per-chat notice chain — bursts can't race into Telegram 429s.（实现已迁至 render.ts。） */
-  private enqueueNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
-    return this.delivery.enqueueNotice(chatId, text, keyboard)
+  private enqueueNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void> {
+    return this.delivery.enqueueNotice(chatId, text, keyboard, messageThreadId)
   }
 
   // startTypingHeartbeat/stopTypingHeartbeat/stopAllHeartbeats 已迁至 heartbeat.ts
@@ -1014,9 +1076,9 @@ export class TelegramBridge {
   // clearActivity/disposeCard 与 activityCards Map）已迁至 activity-card.ts
   // （Track R 阶段 2）；bridge 经 this.activity（ActivityCardBoard）调用，行为不变。
 
-  private async sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
+  private async sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void> {
     // 实现已迁至 render.ts（DeliveryLayer.sendHtml）。
-    await this.delivery.sendHtml(chatId, html, keyboard)
+    await this.delivery.sendHtml(chatId, html, keyboard, messageThreadId)
   }
 
   // spoilerBlock 方法已删除：实现一直在 render.ts，onSessionEvent/flushReasoning/
@@ -1056,6 +1118,9 @@ export class TelegramBridge {
       people: this.people,
       getOffset: () => this.offset,
       setOffset: (offset) => { this.offset = offset },
+      // 私聊话题状态（阶段 2 引入）：bridge 拥有，经回调交接（与 offset 同模式）。
+      getTopics: () => this.topics,
+      setTopics: (topics) => { this.topics = topics },
     }
   }
 

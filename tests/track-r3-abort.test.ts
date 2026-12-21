@@ -30,7 +30,7 @@ test('questions: TG 按钮回答 settle 后移除 abort 监听器', async () => 
       editMessageReplyMarkup: async () => true,
     } as never,
     isSubagentSession: () => false,
-    boundChatsFor: () => [10],
+    boundChatsFor: () => [{ chatId: 10 }],
     notificationMode: () => 'all',
     sessionLabel: () => '会话',
     enqueueNotice: async () => {},
@@ -47,7 +47,7 @@ test('questions: TG 按钮回答 settle 后移除 abort 监听器', async () => 
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(counter.added, 1, '注册了一个 abort 监听器')
   // TG 按钮选 A（q:0:0）→ 单选即终答 → maybeResolveAsk → ask.resolve → detach。
-  await board.handleCallback(10, 'cb1', `${ASK_CB}0:0`)
+  await board.handleCallback({ chatId: 10 }, 'cb1', `${ASK_CB}0:0`)
   assert.equal(counter.removed, 1, 'TG 回答 settle 后移除了 abort 监听器')
   const answer = await handlePromise
   assert.deepEqual(answer, { answers: [{ id: 'q1', selected: ['A'] }] })
@@ -63,7 +63,7 @@ test('questions: /cancel 关闭提问通道时移除 abort 监听器', async () 
       editMessageReplyMarkup: async () => true,
     } as never,
     isSubagentSession: () => false,
-    boundChatsFor: () => [10],
+    boundChatsFor: () => [{ chatId: 10 }],
     notificationMode: () => 'all',
     sessionLabel: () => '会话',
     enqueueNotice: async () => {},
@@ -79,22 +79,21 @@ test('questions: /cancel 关闭提问通道时移除 abort 监听器', async () 
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(counter.added, 1)
   // /cancel 不 settle ask（promise 留给 GUI），但应移除监听器。
-  assert.equal(board.cancelForChat(10), true, '确实关闭了一个提问')
+  assert.equal(board.cancelForChat({ chatId: 10 }), true, '确实关闭了一个提问')
   assert.equal(counter.removed, 1, '/cancel 后移除了 abort 监听器')
-  assert.equal(board.cancelForChat(10), false, '重复 /cancel 无提问可关')
+  assert.equal(board.cancelForChat({ chatId: 10 }), false, '重复 /cancel 无提问可关')
 })
 
 test('approvals: 按钮回答 settle 后移除 abort 监听器', async () => {
   const counter = { added: 0, removed: 0 }
   const signal = makeSignal(counter)
-  const bindings = new Map([['10', { chatId: 10, sessionId: 's-1', label: '会话' }]])
   const board = new ApprovalsBoard({
     client: {
       sendMessage: async () => ({ message_id: 1 }),
       answerCallbackQuery: async () => {},
       editMessageReplyMarkup: async () => true,
     } as never,
-    bindings,
+    targetsFor: (sessionId: string) => (sessionId === 's-1' ? [{ chatId: 10 }] : []),
     enqueueNotice: async () => {},
     warn: () => {},
     redact: (value: unknown) => String(value),
@@ -105,7 +104,7 @@ test('approvals: 按钮回答 settle 后移除 abort 监听器', async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(counter.added, 1, '注册了一个 abort 监听器')
   // 允许（ap:1）→ ask.resolve → detach。
-  await board.handleCallback(10, 'cb1', `${APPROVAL_CB}1`)
+  await board.handleCallback({ chatId: 10 }, 'cb1', `${APPROVAL_CB}1`)
   assert.equal(counter.removed, 1, '审批 settle 后移除了 abort 监听器')
   assert.equal(await handlePromise, 'allowed-once')
 })
@@ -113,14 +112,13 @@ test('approvals: 按钮回答 settle 后移除 abort 监听器', async () => {
 test('approvals: /cancel 关闭审批通道时移除 abort 监听器', async () => {
   const counter = { added: 0, removed: 0 }
   const signal = makeSignal(counter)
-  const bindings = new Map([['10', { chatId: 10, sessionId: 's-1', label: '会话' }]])
   const board = new ApprovalsBoard({
     client: {
       sendMessage: async () => ({ message_id: 1 }),
       answerCallbackQuery: async () => {},
       editMessageReplyMarkup: async () => true,
     } as never,
-    bindings,
+    targetsFor: (sessionId: string) => (sessionId === 's-1' ? [{ chatId: 10 }] : []),
     enqueueNotice: async () => {},
     warn: () => {},
     redact: (value: unknown) => String(value),
@@ -129,7 +127,7 @@ test('approvals: /cancel 关闭审批通道时移除 abort 监听器', async () 
   void board.handleRequest(request as never, () => new Promise(() => {}))
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(counter.added, 1)
-  assert.equal(board.cancelForChat(10), true, '确实关闭了一个审批')
+  assert.equal(board.cancelForChat({ chatId: 10 }), true, '确实关闭了一个审批')
   assert.equal(counter.removed, 1, '/cancel 后移除了 abort 监听器')
 })
 
@@ -139,14 +137,13 @@ test('approvals: /cancel 关闭审批通道时移除 abort 监听器', async () 
 test('approvals: GUI 路径失败后移除 abort 监听器（P2-2）', async () => {
   const counter = { added: 0, removed: 0 }
   const signal = makeSignal(counter)
-  const bindings = new Map([['10', { chatId: 10, sessionId: 's-1', label: '会话' }]])
   const board = new ApprovalsBoard({
     client: {
       sendMessage: async () => ({ message_id: 1 }),
       answerCallbackQuery: async () => {},
       editMessageReplyMarkup: async () => true,
     } as never,
-    bindings,
+    targetsFor: (sessionId: string) => (sessionId === 's-1' ? [{ chatId: 10 }] : []),
     enqueueNotice: async () => {},
     warn: () => {},
     redact: (value: unknown) => String(value),

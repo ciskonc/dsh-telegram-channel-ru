@@ -30,6 +30,7 @@ import { describeAgent, isSubagentSession, workspaceName } from './label.js'
 import { debugLog, serviceOf, type ProjectionRegistryHost } from './host-api.js'
 import type { StatusRuntime, StatusWorkspace } from './status.js'
 import type { Binding } from './bindings-store.js'
+import { targetOf, type ChatRef } from './topic-key.js'
 
 /** Cap for the learned subagent-session ids; a session list, not a log. */
 const SUBAGENT_CACHE_LIMIT = 500
@@ -187,17 +188,20 @@ export class SessionOps {
   }
 
   /**
-   * H4: chats actually bound to this session — the answer surface for
+   * H4: conversations actually bound to this session — the answer surface for
    * ask_user_question and approvals. Broadcast observers (/notify every) are
    * deliberately excluded: answerable buttons must never reach a chat that
    * does not own the session.
+   *
+   * 阶段 2 话题化：返回 ChatRef[]（带 Binding.threadId）；是否真正带 thread
+   * 出站由 bridge 注入层的 normalizeRef 决定（topicsActive=false 时强制不带）。
    */
-  boundChatsFor(sessionId: string): number[] {
-    const chats: number[] = []
+  boundChatsFor(sessionId: string): ChatRef[] {
+    const refs: ChatRef[] = []
     for (const b of this.deps.bindings.values()) {
-      if (b.sessionId === sessionId && b.chatId > 0) chats.push(b.chatId)
+      if (b.sessionId === sessionId && b.chatId > 0) refs.push(targetOf(b))
     }
-    return chats
+    return refs
   }
 
   /** 目录是否已收录该会话（EventMirror 的 catalogHasSession 注入用）。 */

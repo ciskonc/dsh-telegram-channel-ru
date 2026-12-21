@@ -31,6 +31,7 @@ import { MSG } from './commands.js'
 import { boundedSet, CACHE_LIMIT } from './bounded.js'
 import { newPickerToken } from './pickers.js'
 import type { InlineKeyboardButton, InlineKeyboardMarkup, TelegramClientLike } from './client.js'
+import { convKey, type ChatRef } from './topic-key.js'
 
 /** Пролистать историю назад: hist:<token>:<beforeSeq>. */
 export const HIST_CB = 'hist:'
@@ -56,16 +57,16 @@ export interface HistoryPageDeps {
   /** Cordis context for sessionController / sessionQuery host resolution. */
   ctx: Context
   /**
-   * H4：history is readable only by the chat bound to the session. Injected so
+   * H4：history is readable only by the conversation bound to the session. Injected so
    * the ownership predicate stays owned by bridge (bindings map).
    */
-  ownsSession: (chatId: number, sessionId: string) => boolean
+  ownsSession: (ref: ChatRef, sessionId: string) => boolean
   /** Whether this chat wants tool calls in /history (bridge reasoningPrefs/historyToolPrefs). */
   showHistoryTools: (chatId: number) => boolean
   /** Whether this chat mirrors the model's reasoning (bridge reasoningPrefs). */
   showReasoning: (chatId: number) => boolean
-  /** Send pre-rendered HTML (bridge DeliveryLayer.sendHtml). */
-  sendHtml: (chatId: number, html: string) => Promise<void>
+  /** Send pre-rendered HTML (bridge DeliveryLayer.sendHtml); thread-aware. */
+  sendHtml: (ref: ChatRef, html: string) => Promise<void>
   /** Error redaction before logging (token never reaches the log). */
   redact: (value: unknown) => string
   /** Warn-level diagnostics (history page / snapshot failures). */
@@ -78,31 +79,32 @@ export interface HistoryPageDeps {
  */
 export class HistoryPages {
   private readonly deps: HistoryPageDeps
-  /** chatId → курсор для листания истории (beforeSeq) и признак «есть ещё». */
+  /** convKey → курсор для листания истории (beforeSeq) и признак «есть ещё»（阶段 2 话题化）. */
   private readonly cursors = new Map<string, HistoryCursor>()
 
   constructor(deps: HistoryPageDeps) {
     this.deps = deps
   }
 
-  /** The current cursor snapshot of a chat, if any (handleCallback reads it). */
-  getCursor(chatId: number): HistoryCursor | undefined {
-    return this.cursors.get(String(chatId))
+  /** The current cursor snapshot of a conversation, if any (handleCallback reads it). */
+  getCursor(ref: ChatRef): HistoryCursor | undefined {
+    return this.cursors.get(convKey(ref.chatId, ref.threadId))
   }
 
-  /** Send a history page to the chat: paging plus a tool-calls on/off toggle. */
-  async sendPage(chatId: number, sessionId: string, beforeSeq?: number): Promise<void> {
-    // H4 defense-in-depth: history is readable only by the chat bound to the
+  /** Send a history page to the conversation: paging plus a tool-calls on/off toggle. */
+  async sendPage(ref: ChatRef, sessionId: string, beforeSeq?: number): Promise<void> {
+    // H4 defense-in-depth: history is readable only by the conversation bound to the
     // session — a nonce or legacy button from anywhere else goes stale here.
-    if (!this.deps.ownsSession(chatId, sessionId)) {
-      await this.deps.client.sendMessage(chatId, MSG.PICKER_STALE)
+    if (!this.deps.ownsSession(ref, sessionId)) {
+      await this.deps.client.sendMessage(ref.chatId, MSG.PICKER_STALE, undefined, undefined, undefined, ref.threadId)
       return
     }
-    const tools = this.deps.showHistoryTools(chatId)
+    const tools = this.deps.showHistoryTools(ref.chatId)
     // M6：每页一个新 token，开头就建条目——空页/无更多页也带可校验的 token。
     const token = newPickerToken()
-    const known = this.cursors.get(String(chatId))
-    boundedSet(this.cursors, String(chatId), {
+    const key = convKey(ref.chatId, ref.threadId)
+    const known = this.cursors.get(key)
+    boundedSet(this.cursors, key, {
       sessionId,
       token,
       ...(known?.sessionId === sessionId
@@ -120,24 +122,24 @@ export class HistoryPages {
       : undefined
     const page = await this.fetchHistoryPage(sessionId, beforeSeq, 10, {
       tools,
-      reasoning: this.deps.showReasoning(chatId),
+      reasoning: this.deps.showReasoning(ref.chatId),
     }, cursor)
     if (!page) {
-      await this.deps.client.sendMessage(chatId, '历史不可用：宿主未返回会话页面。')
+      await this.deps.client.sendMessage(ref.chatId, '历史不可用：宿主未返回会话页面。', undefined, undefined, undefined, ref.threadId)
       return
     }
     if (page.blocks.length === 0) {
       const empty = beforeSeq === undefined ? '该会话还没有消息。' : '没有更早的消息。'
       // Nothing rendered, but the toggle still has to be reachable (the last page
       // may hold nothing except hidden tool calls).
-      await this.deps.client.sendMessage(chatId, empty, undefined, this.historyKeyboard(false, tools, undefined, token))
+      await this.deps.client.sendMessage(ref.chatId, empty, undefined, this.historyKeyboard(false, tools, undefined, token), undefined, ref.threadId)
       return
     }
     // Group events into messages below the Telegram limit.
     let buffer = ''
     const flush = async (): Promise<void> => {
       if (!buffer.trim()) return
-      await this.deps.sendHtml(chatId, buffer)
+      await this.deps.sendHtml(ref, buffer)
       buffer = ''
     }
     for (const block of page.blocks) {
@@ -145,7 +147,7 @@ export class HistoryPages {
       buffer = buffer ? `${buffer}\n\n${block}` : block
     }
     await flush()
-    boundedSet(this.cursors, String(chatId), {
+    boundedSet(this.cursors, key, {
       sessionId,
       token,
       beforeSeq: page.earliestSeq,
@@ -153,10 +155,12 @@ export class HistoryPages {
       ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
     }, CACHE_LIMIT)
     await this.deps.client.sendMessage(
-      chatId,
+      ref.chatId,
       page.hasMore ? '已显示最新消息。更早的：' : '已显示全部会话历史。',
       undefined,
       this.historyKeyboard(page.hasMore, tools, page.earliestSeq, token),
+      undefined,
+      ref.threadId,
     )
   }
 

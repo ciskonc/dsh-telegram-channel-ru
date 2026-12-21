@@ -4,6 +4,7 @@ import { type CatalogSnapshot, type SessionRow, type WorkspaceRow } from './cata
 import { type ModelOption } from './models.js';
 import type { Binding } from './bindings-store.js';
 import type { TelegramClientLike } from './client.js';
+import { type ChatRef } from './topic-key.js';
 export declare const WS_CB = "ws:";
 export declare const SID_CB = "sid:";
 export declare const BACK_WS_CB = "wb";
@@ -64,10 +65,10 @@ export interface PickersDeps {
     resolveCatalog: () => Promise<CatalogSnapshot>;
     /** Project (workspace) label of a session, for the archived picker body. */
     projectLabel: (sessionId: string, cwd?: string) => string | undefined;
-    /** Binding of a chat, if any; undefined when unbound. */
-    bindingFor: (chatId: number) => Binding | undefined;
-    /** Drop a chat's binding when its session can no longer be resumed. */
-    onBindingStale: (chatId: number) => void;
+    /** Binding of a conversation, if any; undefined when unbound（阶段 2 话题化）. */
+    bindingFor: (ref: ChatRef) => Binding | undefined;
+    /** Drop a conversation's binding when its session can no longer be resumed. */
+    onBindingStale: (ref: ChatRef) => void;
     /** Resume / fetch the live agent of a session; undefined on failure. */
     ensureLiveAgent: (sessionId: string) => Promise<Agent | undefined>;
     /** Warn-level diagnostics (model picker / selectModel failures). */
@@ -84,28 +85,29 @@ export declare function ruCount(n: number, one: string, few: string, many: strin
  */
 export declare class PickersBoard {
     private readonly deps;
+    /** convKey → picker 快照（阶段 2 话题化：同 chatId 不同话题各一份，token 不串）。 */
     private readonly pickers;
     /** Session names fetched from host projections, keyed by id and updatedAt. */
     private readonly titleCache;
-    /** chatId → model awaiting reasoning-effort pick (kept outside picker so list refreshes won't drop it). */
+    /** convKey → model awaiting reasoning-effort pick (kept outside picker so list refreshes won't drop it). */
     private readonly pendingModels;
     constructor(deps: PickersDeps);
-    /** The current picker snapshot of a chat, if any (handleCallback reads it). */
-    get(chatId: number): PickerState | undefined;
+    /** The current picker snapshot of a conversation, if any (handleCallback reads it). */
+    get(ref: ChatRef): PickerState | undefined;
     /**
      * M6：所有 picker 快照写入的唯一入口——每次写入生成新 token，旧按钮全部
      * 按过期处理。返回写入的快照（生成按钮时用它的 token）。
      */
-    setPicker(chatId: number, state: Omit<PickerState, 'token'>): PickerState;
+    setPicker(ref: ChatRef, state: Omit<PickerState, 'token'>): PickerState;
     /** M6：保留内容、刷新 token——模型切换成功后旧 mdl:/eff: 按钮全部失效。 */
-    invalidatePicker(chatId: number): void;
-    /** Drop a chat's picker snapshot (unbind / new project / stop). */
-    deletePicker(chatId: number): void;
+    invalidatePicker(ref: ChatRef): void;
+    /** Drop a conversation's picker snapshot (unbind / new project / stop). */
+    deletePicker(ref: ChatRef): void;
     /**
      * M6：记下等待推理深度选择的模型（mdl: 点击多 effort 时）。同时写回当前
      * picker 的 pendingModel，供 eff: 回调读取。
      */
-    setPendingModel(chatId: number, option: ModelOption): void;
+    setPendingModel(ref: ChatRef, option: ModelOption): void;
     /** stop() / unbind cleanup: drop picker and pending-model state. */
     clear(): void;
     /**
@@ -122,15 +124,15 @@ export declare class PickersBoard {
      * like the Web sidebar instead of "workspace · date".
      */
     private ensureSessionNames;
-    sendWorkspacePicker(chatId: number, existing?: CatalogSnapshot): Promise<void>;
-    sendSessionPicker(chatId: number, workspaceIndex: number): Promise<void>;
+    sendWorkspacePicker(ref: ChatRef, existing?: CatalogSnapshot): Promise<void>;
+    sendSessionPicker(ref: ChatRef, workspaceIndex: number): Promise<void>;
     /** Archived sessions of one workspace, each with a restore button. */
-    sendArchivedInWorkspace(chatId: number, workspaceIndex: number): Promise<void>;
+    sendArchivedInWorkspace(ref: ChatRef, workspaceIndex: number): Promise<void>;
     /** List archived sessions with one-tap restore. */
-    sendArchivedPicker(chatId: number): Promise<void>;
-    sendModelPicker(chatId: number): Promise<void>;
-    sendEffortPicker(chatId: number, option: ModelOption): Promise<void>;
-    applyModel(chatId: number, callbackId: string, option: ModelOption, reasoningEffort?: string): Promise<void>;
+    sendArchivedPicker(ref: ChatRef): Promise<void>;
+    sendModelPicker(ref: ChatRef): Promise<void>;
+    sendEffortPicker(ref: ChatRef, option: ModelOption): Promise<void>;
+    applyModel(ref: ChatRef, callbackId: string, option: ModelOption, reasoningEffort?: string): Promise<void>;
     /** /find <text>: search session titles and folders, then bind with a button. */
-    sendFindResults(chatId: number, query?: string): Promise<void>;
+    sendFindResults(ref: ChatRef, query?: string): Promise<void>;
 }

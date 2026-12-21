@@ -17,20 +17,30 @@
 import type { ApprovalRequest } from './host-api.js';
 import type { TelegramClientLike } from './client.js';
 import type { TgAnswerHandle } from './questions.js';
-import type { Binding } from './bindings-store.js';
+import { type ChatRef } from './topic-key.js';
 /** chatId → pending approval request mirrored to Telegram. */
 export interface TgPendingApproval {
     toolName: string;
     ask: TgAnswerHandle;
     messageId?: number;
+    /**
+     * 该审批投递到的对话（阶段 2 话题化）：entry 自带 chatId/threadId，后续
+     * 发送/清理都用它，绝不从 convKey 反解。
+     */
+    chatId: number;
+    threadId?: number;
 }
 export interface ApprovalsDeps {
     /** Telegram client used to send approval prompts and edit keyboards. */
     client: TelegramClientLike;
-    /** 绑定表（chatId 键）：审批目标聊天由绑定计算（H4）。 */
-    bindings: Map<string, Binding>;
-    /** Serialized per-chat notice chain (bridge DeliveryLayer). */
-    enqueueNotice: (chatId: number, text: string) => Promise<void>;
+    /**
+     * 会话的出站目标（绑定聊天，H4）：bridge 注入，已按 topicsActive 归一化
+     * （false 时 threadId 一律 undefined）。阶段 2 话题化：每个绑定对话一个
+     * ChatRef（带 Binding.threadId）。
+     */
+    targetsFor: (sessionId: string) => ChatRef[];
+    /** Serialized per-chat notice chain (bridge DeliveryLayer); thread-aware. */
+    enqueueNotice: (ref: ChatRef, text: string) => Promise<void>;
     /** Warn-level diagnostics (approval prompt failures). */
     warn: (message: string) => void;
     /** Error redaction before logging (token never reaches the log). */
@@ -42,7 +52,7 @@ export interface ApprovalsDeps {
  */
 export declare class ApprovalsBoard {
     private readonly deps;
-    /** chatId → pending approval mirrored to Telegram. */
+    /** convKey → pending approval mirrored to Telegram（阶段 2 话题化）. */
     private readonly pendingApprovalsTG;
     constructor(deps: ApprovalsDeps);
     /**
@@ -50,20 +60,22 @@ export declare class ApprovalsBoard {
      * remains the Web answer path; whichever settles first wins.
      */
     handleRequest(req: ApprovalRequest, next: () => Promise<string>): Promise<string>;
+    /** entry → 投递目标（chatId/threadId 存在 entry 里，绝不从 convKey 反解）。 */
+    private refOf;
     private handleTgApproval;
     private clearApprovalKeyboard;
     /** handleCallback 的 APPROVAL_CB 分支（原 handleApprovalCallback）。 */
-    handleCallback(chatId: number, callbackId: string, data: string): Promise<void>;
+    handleCallback(ref: ChatRef, callbackId: string, data: string): Promise<void>;
     /**
      * processUpdate 的 'plain' 分支：若该聊天有待审批请求，'A'/'B' 文本回答允许/
      * 拒绝，其余提示用法。返回是否消费了该文本。
      */
-    consumeText(chatId: number, text: string): Promise<boolean>;
+    consumeText(ref: ChatRef, text: string): Promise<boolean>;
     /**
      * processUpdate 的 'cancel' 分支：关闭该聊天的 TG 审批通道（清 pending + 键盘）。
      * 返回是否确实有审批被关闭。
      */
-    cancelForChat(chatId: number): boolean;
+    cancelForChat(ref: ChatRef): boolean;
     /** stop() cleanup: drop all pending approvals. */
     clear(): void;
 }

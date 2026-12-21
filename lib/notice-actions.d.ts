@@ -1,8 +1,14 @@
 import type { InlineKeyboardMarkup } from './client.js';
 import type { Binding } from './bindings-store.js';
+import { type ChatRef } from './topic-key.js';
 /** nonce → 通知按钮承诺的动作（H4 表条目）。 */
 export interface NoticeActionEntry {
     chatId: number;
+    /**
+     * 发按钮时的话题（阶段 2 话题化）：H4 点击校验必须 chatId 与 threadId
+     * 同时匹配——A 话题发的 nonce 在 B 话题点击按过期处理。主线程为 undefined。
+     */
+    threadId?: number;
     sessionId: string;
     kind: 'retry' | 'continue' | 'hist';
     expiresAt: number;
@@ -27,8 +33,8 @@ export interface NoticeActionsDeps {
     completionNoticeDelayMs: number;
     /** 是否子代理会话（bridge subagentSessions/catalog；子代理不广播）。 */
     isSubagentSession: (sessionId: string) => boolean;
-    /** 串行通知链（bridge DeliveryLayer.enqueueNotice）。 */
-    enqueueNotice: (chatId: number, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>;
+    /** 串行通知链（bridge DeliveryLayer.enqueueNotice）；thread-aware。 */
+    enqueueNotice: (ref: ChatRef, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>;
 }
 /**
  * 通知动作板：nonce 表、完成通知调度、生命周期目标计算。所有权与语义自
@@ -64,7 +70,7 @@ export declare class NoticeActions {
      * then the oldest inserted entry is evicted).
      */
     private issueNoticeNonce;
-    turnNoticeKeyboard(sessionId: string, kind: 'error' | 'completed' | 'max-tokens', chatId: number): InlineKeyboardMarkup | undefined;
+    turnNoticeKeyboard(sessionId: string, kind: 'error' | 'completed' | 'max-tokens', ref: ChatRef): InlineKeyboardMarkup | undefined;
     /** Cancel a pending "session completed" announcement — the session kept working. */
     cancelCompletionNotice(sessionId: string): void;
     /**
@@ -76,7 +82,7 @@ export declare class NoticeActions {
      * new turn started in the meantime (`starts` moved past `startsAtSchedule`),
      * the session was not finished after all and nothing is announced.
      */
-    scheduleCompletionNotice(sessionId: string, chatId: number, label: string, startsAtSchedule: number): void;
+    scheduleCompletionNotice(sessionId: string, ref: ChatRef, label: string, startsAtSchedule: number): void;
     /**
      * Chats that must hear about lifecycle events of this session: those bound
      * to it, plus every chat that explicitly follows "every session"
@@ -87,7 +93,14 @@ export declare class NoticeActions {
      * is explicitly bound to it (which the bot never creates), so subagents stay
      * invisible on the phone.
      */
-    lifecycleTargets(sessionId: string): number[];
+    /**
+     * Lifecycle targets as conversation refs (阶段 2 话题化): bound chats carry
+     * their Binding.threadId (the topic the session is bound in); broadcast
+     * observers (/notify every) target the main thread (threadId undefined —
+     * 阶段 3 会改投总览话题). Deduplicated by convKey so the same conversation
+     * is never notified twice.
+     */
+    lifecycleTargets(sessionId: string): ChatRef[];
     notifyScopeFor(chatId: number): 'bound' | 'every';
     /** stop() cleanup: drop pending completion timers and the nonce table (M1/H4). */
     clearNotices(): void;

@@ -1763,7 +1763,8 @@ function bindDirectly(bridge: TelegramBridge, chatId: number, sessionId: string)
   const internals = bridge as unknown as {
     bindings: Map<string, { chatId: number; sessionId: string; label: string }>
   }
-  internals.bindings.set(String(chatId), { chatId, sessionId, label: '演示会话' })
+  // 阶段 2 话题化：绑定键为 convKey；主线程绑定 = `${chatId}:0`（无 threadId）。
+  internals.bindings.set(`${chatId}:0`, { chatId, sessionId, label: '演示会话' })
 }
 
 test('/history renders a host page and passes the required AbortSignal', async () => {
@@ -2613,8 +2614,9 @@ test('H5: bindings and knownChats with a non-positive chat id are ignored on loa
       knownChats: Set<number>
     }
     state.loadBindings()
-    assert.deepEqual([...state.bindings.keys()], ['10'], 'only the positive chat id survives')
-    assert.equal(state.bindings.get('10')?.sessionId, 'sess-good')
+    // 阶段 2 键归一化：旧裸键 "10" 加载后写为 convKey "10:0"（主线程槽位）。
+    assert.deepEqual([...state.bindings.keys()], ['10:0'], 'only the positive chat id survives (normalized to convKey)')
+    assert.equal(state.bindings.get('10:0')?.sessionId, 'sess-good')
     assert.deepEqual([...state.knownChats], [10], 'only the positive chat id survives in knownChats')
   } finally {
     if (prev === undefined) delete process.env.DSH_TELEGRAM_BINDINGS_FILE
@@ -2716,12 +2718,12 @@ test('in-flight processUpdate does not truncate the bindings file when stop race
     // stop 与 in-flight processUpdate 并发：有界等待后继续；saveBindings 被 stopped 拦截
     await bridge.stop()
     const afterStop = JSON.parse(readFileSync(file, 'utf8')) as { bindings?: Record<string, unknown> }
-    assert.ok(afterStop.bindings?.['10'], 'the binding must survive the stop race (file not truncated)')
+    assert.ok(afterStop.bindings?.['10:0'], 'the binding must survive the stop race (file not truncated)')
     // 释放 in-flight 下载：processUpdate 恢复，但其后续 saveBindings 不得再写盘
     releaseFile?.()
     await b2Settle(150)
     const afterResume = JSON.parse(readFileSync(file, 'utf8')) as { bindings?: Record<string, unknown> }
-    assert.ok(afterResume.bindings?.['10'], 'the binding must survive even after the in-flight update resumes')
+    assert.ok(afterResume.bindings?.['10:0'], 'the binding must survive even after the in-flight update resumes')
   } finally {
     if (prev === undefined) delete process.env.DSH_TELEGRAM_BINDINGS_FILE
     else process.env.DSH_TELEGRAM_BINDINGS_FILE = prev
@@ -2846,7 +2848,8 @@ test('an oversized text document is refused before downloadFile', async () => {
     sleep: async () => {},
   })
   const state = bridge as unknown as { bindings: Map<string, { sessionId: string }> }
-  state.bindings.set('10', { chatId: 10, sessionId: 's-1', label: 'live' } as never)
+  // 阶段 2 话题化：绑定键为 convKey（主线程 = "10:0"）。
+  state.bindings.set('10:0', { chatId: 10, sessionId: 's-1', label: 'live' } as never)
   await bridge.processUpdate({
     update_id: 2,
     message: {

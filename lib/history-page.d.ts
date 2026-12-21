@@ -17,6 +17,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { TelegramClientLike } from './client.js';
+import { type ChatRef } from './topic-key.js';
 /** Пролистать историю назад: hist:<token>:<beforeSeq>. */
 export declare const HIST_CB = "hist:";
 /** Переключить вызовы инструментов в истории: ht:<token>:on | ht:<token>:off. */
@@ -39,16 +40,16 @@ export interface HistoryPageDeps {
     /** Cordis context for sessionController / sessionQuery host resolution. */
     ctx: Context;
     /**
-     * H4：history is readable only by the chat bound to the session. Injected so
+     * H4：history is readable only by the conversation bound to the session. Injected so
      * the ownership predicate stays owned by bridge (bindings map).
      */
-    ownsSession: (chatId: number, sessionId: string) => boolean;
+    ownsSession: (ref: ChatRef, sessionId: string) => boolean;
     /** Whether this chat wants tool calls in /history (bridge reasoningPrefs/historyToolPrefs). */
     showHistoryTools: (chatId: number) => boolean;
     /** Whether this chat mirrors the model's reasoning (bridge reasoningPrefs). */
     showReasoning: (chatId: number) => boolean;
-    /** Send pre-rendered HTML (bridge DeliveryLayer.sendHtml). */
-    sendHtml: (chatId: number, html: string) => Promise<void>;
+    /** Send pre-rendered HTML (bridge DeliveryLayer.sendHtml); thread-aware. */
+    sendHtml: (ref: ChatRef, html: string) => Promise<void>;
     /** Error redaction before logging (token never reaches the log). */
     redact: (value: unknown) => string;
     /** Warn-level diagnostics (history page / snapshot failures). */
@@ -60,13 +61,13 @@ export interface HistoryPageDeps {
  */
 export declare class HistoryPages {
     private readonly deps;
-    /** chatId → курсор для листания истории (beforeSeq) и признак «есть ещё». */
+    /** convKey → курсор для листания истории (beforeSeq) и признак «есть ещё»（阶段 2 话题化）. */
     private readonly cursors;
     constructor(deps: HistoryPageDeps);
-    /** The current cursor snapshot of a chat, if any (handleCallback reads it). */
-    getCursor(chatId: number): HistoryCursor | undefined;
-    /** Send a history page to the chat: paging plus a tool-calls on/off toggle. */
-    sendPage(chatId: number, sessionId: string, beforeSeq?: number): Promise<void>;
+    /** The current cursor snapshot of a conversation, if any (handleCallback reads it). */
+    getCursor(ref: ChatRef): HistoryCursor | undefined;
+    /** Send a history page to the conversation: paging plus a tool-calls on/off toggle. */
+    sendPage(ref: ChatRef, sessionId: string, beforeSeq?: number): Promise<void>;
     /**
      * One page of real session history: user/assistant messages, the model's
      * reasoning (spoiler) and — when the chat wants them — tool calls as spoilers.

@@ -42,6 +42,7 @@ import { MSG } from './commands.js'
 import { boundedSet, CACHE_LIMIT } from './bounded.js'
 import type { Binding } from './bindings-store.js'
 import type { InlineKeyboardMarkup, TelegramClientLike } from './client.js'
+import { convKey, type ChatRef } from './topic-key.js'
 
 // ── 回调前缀（迁自 bridge.ts；handleCallback 分发也经此导入）──────────────────
 
@@ -127,10 +128,10 @@ export interface PickersDeps {
   resolveCatalog: () => Promise<CatalogSnapshot>
   /** Project (workspace) label of a session, for the archived picker body. */
   projectLabel: (sessionId: string, cwd?: string) => string | undefined
-  /** Binding of a chat, if any; undefined when unbound. */
-  bindingFor: (chatId: number) => Binding | undefined
-  /** Drop a chat's binding when its session can no longer be resumed. */
-  onBindingStale: (chatId: number) => void
+  /** Binding of a conversation, if any; undefined when unbound（阶段 2 话题化）. */
+  bindingFor: (ref: ChatRef) => Binding | undefined
+  /** Drop a conversation's binding when its session can no longer be resumed. */
+  onBindingStale: (ref: ChatRef) => void
   /** Resume / fetch the live agent of a session; undefined on failure. */
   ensureLiveAgent: (sessionId: string) => Promise<Agent | undefined>
   /** Warn-level diagnostics (model picker / selectModel failures). */
@@ -158,10 +159,11 @@ export function ruCount(n: number, one: string, few: string, many: string): stri
  */
 export class PickersBoard {
   private readonly deps: PickersDeps
+  /** convKey → picker 快照（阶段 2 话题化：同 chatId 不同话题各一份，token 不串）。 */
   private readonly pickers = new Map<string, PickerState>()
   /** Session names fetched from host projections, keyed by id and updatedAt. */
   private readonly titleCache = new Map<string, { at: number; title: string }>()
-  /** chatId → model awaiting reasoning-effort pick (kept outside picker so list refreshes won't drop it). */
+  /** convKey → model awaiting reasoning-effort pick (kept outside picker so list refreshes won't drop it). */
   private readonly pendingModels = new Map<string, ModelOption>()
 
   constructor(deps: PickersDeps) {
@@ -170,39 +172,39 @@ export class PickersBoard {
 
   // ── picker 快照 / token 状态（M6 语义保持）──────────────────────────────────
 
-  /** The current picker snapshot of a chat, if any (handleCallback reads it). */
-  get(chatId: number): PickerState | undefined {
-    return this.pickers.get(String(chatId))
+  /** The current picker snapshot of a conversation, if any (handleCallback reads it). */
+  get(ref: ChatRef): PickerState | undefined {
+    return this.pickers.get(convKey(ref.chatId, ref.threadId))
   }
 
   /**
    * M6：所有 picker 快照写入的唯一入口——每次写入生成新 token，旧按钮全部
    * 按过期处理。返回写入的快照（生成按钮时用它的 token）。
    */
-  setPicker(chatId: number, state: Omit<PickerState, 'token'>): PickerState {
+  setPicker(ref: ChatRef, state: Omit<PickerState, 'token'>): PickerState {
     const next: PickerState = { ...state, token: newPickerToken() }
-    this.pickers.set(String(chatId), next)
+    this.pickers.set(convKey(ref.chatId, ref.threadId), next)
     return next
   }
 
   /** M6：保留内容、刷新 token——模型切换成功后旧 mdl:/eff: 按钮全部失效。 */
-  invalidatePicker(chatId: number): void {
-    const current = this.pickers.get(String(chatId))
-    if (current) this.setPicker(chatId, current)
+  invalidatePicker(ref: ChatRef): void {
+    const current = this.pickers.get(convKey(ref.chatId, ref.threadId))
+    if (current) this.setPicker(ref, current)
   }
 
-  /** Drop a chat's picker snapshot (unbind / new project / stop). */
-  deletePicker(chatId: number): void {
-    this.pickers.delete(String(chatId))
+  /** Drop a conversation's picker snapshot (unbind / new project / stop). */
+  deletePicker(ref: ChatRef): void {
+    this.pickers.delete(convKey(ref.chatId, ref.threadId))
   }
 
   /**
    * M6：记下等待推理深度选择的模型（mdl: 点击多 effort 时）。同时写回当前
    * picker 的 pendingModel，供 eff: 回调读取。
    */
-  setPendingModel(chatId: number, option: ModelOption): void {
-    boundedSet(this.pendingModels, String(chatId), option, CACHE_LIMIT)
-    const picker = this.pickers.get(String(chatId))
+  setPendingModel(ref: ChatRef, option: ModelOption): void {
+    boundedSet(this.pendingModels, convKey(ref.chatId, ref.threadId), option, CACHE_LIMIT)
+    const picker = this.pickers.get(convKey(ref.chatId, ref.threadId))
     if (picker) picker.pendingModel = option
   }
 
@@ -258,17 +260,17 @@ export class PickersBoard {
 
   // ── 选择器发送 ──────────────────────────────────────────────────────────────
 
-  async sendWorkspacePicker(chatId: number, existing?: CatalogSnapshot): Promise<void> {
+  async sendWorkspacePicker(ref: ChatRef, existing?: CatalogSnapshot): Promise<void> {
     const catalog = existing ?? await this.deps.resolveCatalog()
     // Все области реестра, включая пустые: в пустой можно сразу создать сессию.
     const workspaces = catalog.workspaces
     if (workspaces.length === 0) {
-      this.pickers.delete(String(chatId))
-      await this.deps.client.sendMessage(chatId, MSG.NO_PROJECTS)
+      this.pickers.delete(convKey(ref.chatId, ref.threadId))
+      await this.deps.client.sendMessage(ref.chatId, MSG.NO_PROJECTS, undefined, undefined, undefined, ref.threadId)
       return
     }
     const shown = workspaces.slice(0, MAX_BUTTONS)
-    const state = this.setPicker(chatId, { workspaces: shown, sessions: [], catalog })
+    const state = this.setPicker(ref, { workspaces: shown, sessions: [], catalog })
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: [
         ...shown.map((ws, i) => ([{
@@ -291,18 +293,18 @@ export class PickersBoard {
       '',
       '点击工作区按钮可打开其会话；空工作区可直接新建会话。「➕ 新建项目」可将文件夹加入注册表。',
     ].filter(Boolean).join('\n')
-    await this.deps.client.sendMessage(chatId, body, undefined, keyboard)
+    await this.deps.client.sendMessage(ref.chatId, body, undefined, keyboard, undefined, ref.threadId)
   }
 
-  async sendSessionPicker(chatId: number, workspaceIndex: number): Promise<void> {
-    const picker = this.pickers.get(String(chatId))
+  async sendSessionPicker(ref: ChatRef, workspaceIndex: number): Promise<void> {
+    const picker = this.pickers.get(convKey(ref.chatId, ref.threadId))
     const catalog = picker?.catalog ?? await this.deps.resolveCatalog()
     const workspaces = picker?.workspaces?.length
       ? picker.workspaces
       : catalog.workspaces
     const workspace = workspaces[workspaceIndex]
     if (!workspace) {
-      await this.deps.client.sendMessage(chatId, MSG.PICKER_STALE)
+      await this.deps.client.sendMessage(ref.chatId, MSG.PICKER_STALE, undefined, undefined, undefined, ref.threadId)
       return
     }
     const sessions = visibleSessionsForWorkspace(catalog, workspace)
@@ -314,7 +316,7 @@ export class PickersBoard {
     const hiddenEmpty = shownRaw.length - shown.length
     sessions.length = 0
     sessions.push(...shown)
-    const state = this.setPicker(chatId, { workspaces, workspaceIndex, sessions: shown, catalog })
+    const state = this.setPicker(ref, { workspaces, workspaceIndex, sessions: shown, catalog })
     const archivedCount = workspace.sessionIds
       .filter((sid) => isArchived(catalog.archivedIds, sid))
       .length
@@ -339,7 +341,7 @@ export class PickersBoard {
         MSG.NO_SESSIONS_IN_WS_EMPTY(workspace.title),
         ...(archivedCount > 0 ? ['', `该工作区的归档中：${ruCount(archivedCount, '会话', '会话', '会话')}。`] : []),
       ].join('\n')
-      await this.deps.client.sendMessage(chatId, body, undefined, keyboard)
+      await this.deps.client.sendMessage(ref.chatId, body, undefined, keyboard, undefined, ref.threadId)
       return
     }
     const body = [
@@ -357,17 +359,17 @@ export class PickersBoard {
       '',
       '点击按钮可绑定会话；🗄 将其移入归档。',
     ].filter(Boolean).join('\n')
-    await this.deps.client.sendMessage(chatId, body, undefined, keyboard)
+    await this.deps.client.sendMessage(ref.chatId, body, undefined, keyboard, undefined, ref.threadId)
   }
 
   /** Archived sessions of one workspace, each with a restore button. */
-  async sendArchivedInWorkspace(chatId: number, workspaceIndex: number): Promise<void> {
-    const picker = this.pickers.get(String(chatId))
+  async sendArchivedInWorkspace(ref: ChatRef, workspaceIndex: number): Promise<void> {
+    const picker = this.pickers.get(convKey(ref.chatId, ref.threadId))
     const catalog = picker?.catalog ?? await this.deps.resolveCatalog()
     const workspaces = picker?.workspaces?.length ? picker.workspaces : catalog.workspaces
     const workspace = workspaces[workspaceIndex]
     if (!workspace) {
-      await this.deps.client.sendMessage(chatId, MSG.PICKER_STALE)
+      await this.deps.client.sendMessage(ref.chatId, MSG.PICKER_STALE, undefined, undefined, undefined, ref.threadId)
       return
     }
     const rows: SessionRow[] = []
@@ -381,7 +383,7 @@ export class PickersBoard {
     const shownRaw = rows.slice(0, MAX_BUTTONS)
     await this.ensureSessionNames(shownRaw)
     const shown = shownRaw.filter((row) => !row.blank)
-    const state = this.setPicker(chatId, { workspaces, workspaceIndex, sessions: shown, catalog })
+    const state = this.setPicker(ref, { workspaces, workspaceIndex, sessions: shown, catalog })
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: [
         ...shown.map((row, i) => ([
@@ -404,11 +406,11 @@ export class PickersBoard {
         '',
         '点击按钮可从归档中恢复会话。',
       ].join('\n')
-    await this.deps.client.sendMessage(chatId, body, undefined, keyboard)
+    await this.deps.client.sendMessage(ref.chatId, body, undefined, keyboard, undefined, ref.threadId)
   }
 
   /** List archived sessions with one-tap restore. */
-  async sendArchivedPicker(chatId: number): Promise<void> {
+  async sendArchivedPicker(ref: ChatRef): Promise<void> {
     const catalog = await this.deps.resolveCatalog()
     const rows: SessionRow[] = []
     for (const rawId of catalog.archivedIds) {
@@ -425,11 +427,11 @@ export class PickersBoard {
     }
     rows.sort((a, b) => b.updatedAt - a.updatedAt)
     if (rows.length === 0) {
-      await this.deps.client.sendMessage(chatId, '归档为空。')
+      await this.deps.client.sendMessage(ref.chatId, '归档为空。', undefined, undefined, undefined, ref.threadId)
       return
     }
     const shown = rows.slice(0, MAX_BUTTONS)
-    const state = this.setPicker(chatId, { workspaces: [], sessions: shown, catalog })
+    const state = this.setPicker(ref, { workspaces: [], sessions: shown, catalog })
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: shown.map((row, i) => ([{
         text: truncateButton(`↩ ${i + 1}. ${row.title}`),
@@ -446,34 +448,34 @@ export class PickersBoard {
       '',
       '点击按钮可从归档中恢复会话。',
     ].join('\n')
-    await this.deps.client.sendMessage(chatId, body, undefined, keyboard)
+    await this.deps.client.sendMessage(ref.chatId, body, undefined, keyboard, undefined, ref.threadId)
   }
 
-  async sendModelPicker(chatId: number): Promise<void> {
-    const binding = this.deps.bindingFor(chatId)
+  async sendModelPicker(ref: ChatRef): Promise<void> {
+    const binding = this.deps.bindingFor(ref)
     if (!binding) {
-      await this.deps.client.sendMessage(chatId, MSG.NEED_BIND)
+      await this.deps.client.sendMessage(ref.chatId, MSG.NEED_BIND, undefined, undefined, undefined, ref.threadId)
       return
     }
     const agent = await this.deps.ensureLiveAgent(binding.sessionId)
     if (!agent) {
-      this.deps.onBindingStale(chatId)
-      await this.deps.client.sendMessage(chatId, MSG.GONE)
+      this.deps.onBindingStale(ref)
+      await this.deps.client.sendMessage(ref.chatId, MSG.GONE, undefined, undefined, undefined, ref.threadId)
       return
     }
     try {
       const snap = await loadSessionModels(this.deps.ctx, binding.sessionId)
       if (!snap.routable) {
-        await this.deps.client.sendMessage(chatId, MSG.MODEL_UNROUTABLE(formatModel(snap.current)))
+        await this.deps.client.sendMessage(ref.chatId, MSG.MODEL_UNROUTABLE(formatModel(snap.current)), undefined, undefined, undefined, ref.threadId)
         return
       }
       if (snap.options.length === 0) {
-        await this.deps.client.sendMessage(chatId, MSG.MODEL_EMPTY(formatModel(snap.current)))
+        await this.deps.client.sendMessage(ref.chatId, MSG.MODEL_EMPTY(formatModel(snap.current)), undefined, undefined, undefined, ref.threadId)
         return
       }
       const shown = snap.options.slice(0, MAX_BUTTONS)
-      const prev = this.pickers.get(String(chatId))
-      const state = this.setPicker(chatId, {
+      const prev = this.pickers.get(convKey(ref.chatId, ref.threadId))
+      const state = this.setPicker(ref, {
         workspaces: prev?.workspaces ?? [],
         sessions: prev?.sessions ?? [],
         catalog: prev?.catalog,
@@ -493,18 +495,18 @@ export class PickersBoard {
         '',
         '请选择模型（从下一轮开始生效）：',
       ].join('\n')
-      await this.deps.client.sendMessage(chatId, body, undefined, keyboard)
+      await this.deps.client.sendMessage(ref.chatId, body, undefined, keyboard, undefined, ref.threadId)
     } catch (err) {
       this.deps.warn(`dsh-telegram-channel: /model failed: ${this.deps.redact(err)}`)
       const detail = err instanceof Error ? err.message : String(err)
-      await this.deps.client.sendMessage(chatId, MSG.MODEL_UNAVAILABLE(detail))
+      await this.deps.client.sendMessage(ref.chatId, MSG.MODEL_UNAVAILABLE(detail), undefined, undefined, undefined, ref.threadId)
     }
   }
 
-  async sendEffortPicker(chatId: number, option: ModelOption): Promise<void> {
+  async sendEffortPicker(ref: ChatRef, option: ModelOption): Promise<void> {
     const efforts = option.efforts ?? []
     // M6：effort 按钮沿用当前 picker 的 token——mdl: 点击后 picker 仍是同一快照。
-    const token = this.pickers.get(String(chatId))?.token ?? newPickerToken()
+    const token = this.pickers.get(convKey(ref.chatId, ref.threadId))?.token ?? newPickerToken()
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: [
         ...efforts.map((e, i) => ([{
@@ -515,23 +517,25 @@ export class PickersBoard {
       ],
     }
     await this.deps.client.sendMessage(
-      chatId,
+      ref.chatId,
       `已选择：${option.label}\n现在请选择推理深度：`,
       undefined,
       keyboard,
+      undefined,
+      ref.threadId,
     )
   }
 
   async applyModel(
-    chatId: number,
+    ref: ChatRef,
     callbackId: string,
     option: ModelOption,
     reasoningEffort?: string,
   ): Promise<void> {
-    const binding = this.deps.bindingFor(chatId)
+    const binding = this.deps.bindingFor(ref)
     if (!binding) {
       await this.deps.client.answerCallbackQuery(callbackId, '未绑定')
-      await this.deps.client.sendMessage(chatId, MSG.NEED_BIND)
+      await this.deps.client.sendMessage(ref.chatId, MSG.NEED_BIND, undefined, undefined, undefined, ref.threadId)
       return
     }
     // Ensure session is live before selectModel (same as followup path).
@@ -542,26 +546,26 @@ export class PickersBoard {
         model: option.model,
         reasoningEffort,
       })
-      this.pendingModels.delete(String(chatId))
-      const picker = this.pickers.get(String(chatId))
+      this.pendingModels.delete(convKey(ref.chatId, ref.threadId))
+      const picker = this.pickers.get(convKey(ref.chatId, ref.threadId))
       if (picker) picker.pendingModel = undefined
       // M6：切换成功后 picker 快照作废——旧 mdl:/eff: token 全部失效。
-      this.invalidatePicker(chatId)
+      this.invalidatePicker(ref)
       await this.deps.client.answerCallbackQuery(callbackId, '已切换')
-      await this.deps.client.sendMessage(chatId, MSG.MODEL_SET(formatModel(selected)))
+      await this.deps.client.sendMessage(ref.chatId, MSG.MODEL_SET(formatModel(selected)), undefined, undefined, undefined, ref.threadId)
     } catch (err) {
       this.deps.warn(`dsh-telegram-channel: selectModel failed: ${this.deps.redact(err)}`)
       const detail = err instanceof Error ? err.message : String(err)
       await this.deps.client.answerCallbackQuery(callbackId, '切换失败')
-      await this.deps.client.sendMessage(chatId, MSG.MODEL_FAILED(detail))
+      await this.deps.client.sendMessage(ref.chatId, MSG.MODEL_FAILED(detail), undefined, undefined, undefined, ref.threadId)
     }
   }
 
   /** /find <text>: search session titles and folders, then bind with a button. */
-  async sendFindResults(chatId: number, query?: string): Promise<void> {
+  async sendFindResults(ref: ChatRef, query?: string): Promise<void> {
     const q = (query ?? '').trim()
     if (q.length === 0) {
-      await this.deps.client.sendMessage(chatId, MSG.FIND_USAGE)
+      await this.deps.client.sendMessage(ref.chatId, MSG.FIND_USAGE, undefined, undefined, undefined, ref.threadId)
       return
     }
     const catalog = await this.deps.resolveCatalog()
@@ -573,10 +577,10 @@ export class PickersBoard {
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
       .slice(0, MAX_BUTTONS)
     if (rows.length === 0) {
-      await this.deps.client.sendMessage(chatId, MSG.FIND_NONE(q))
+      await this.deps.client.sendMessage(ref.chatId, MSG.FIND_NONE(q), undefined, undefined, undefined, ref.threadId)
       return
     }
-    const state = this.setPicker(chatId, { workspaces: [], sessions: rows, catalog })
+    const state = this.setPicker(ref, { workspaces: [], sessions: rows, catalog })
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: rows.map((row, i) => ([{
         text: truncateButton(this.sessionButtonText(row, i)),
@@ -588,6 +592,6 @@ export class PickersBoard {
       '',
       ...rows.map((row, i) => `${i + 1}. ${row.title ?? row.sessionId}\n   ${row.cwd ?? ''}`),
     ].join('\n')
-    await this.deps.client.sendMessage(chatId, body, undefined, keyboard)
+    await this.deps.client.sendMessage(ref.chatId, body, undefined, keyboard, undefined, ref.threadId)
   }
 }

@@ -88,15 +88,15 @@ export class DeliveryLayer {
    * M7：先渲染后切分。renderHtmlChunks 保证每块 UTF-16 长度 ≤ maxMessageLength，
    * 避免「先切 markdown 再渲染」时 HTML 转义膨胀超限、被 Telegram 拒收而整条丢失。
    */
-  async deliverHtml(chatId: number, markdown: string): Promise<void> {
+  async deliverHtml(chatId: number, markdown: string, messageThreadId?: number): Promise<void> {
     const chunks = renderHtmlChunks(markdown, this.ctx.maxMessageLength)
     for (const chunk of chunks) {
       try {
-        await this.withRetry(() => this.ctx.client.sendMessage(chatId, chunk, 'HTML'))
+        await this.withRetry(() => this.ctx.client.sendMessage(chatId, chunk, 'HTML', undefined, undefined, messageThreadId))
       } catch {
         try {
           // HTML 发送失败：去标签降级为纯文本兜底（与 sendHtml 的 fallback 一致），不丢内容。
-          await this.withRetry(() => this.ctx.client.sendMessage(chatId, chunk.replace(/<[^>]+>/g, '')))
+          await this.withRetry(() => this.ctx.client.sendMessage(chatId, chunk.replace(/<[^>]+>/g, ''), undefined, undefined, undefined, messageThreadId))
         } catch (err) {
           this.ctx.logger.error(this.ctx.redact(err))
         }
@@ -112,7 +112,7 @@ export class DeliveryLayer {
    *   覆盖、saveBindings），改走 deliverHtml；
    * - rich 持久失败 → 记日志后降级 HTML，不丢消息。
    */
-  async deliverRich(chatId: number, markdown: string): Promise<void> {
+  async deliverRich(chatId: number, markdown: string, messageThreadId?: number): Promise<void> {
     if (this.ctx.modeFor(chatId) !== 'html') {
       let sentAny = false
       try {
@@ -120,7 +120,7 @@ export class DeliveryLayer {
         for (const chunk of chunks) {
           try {
             // Per-chunk retry: transient network blips must not drop a reply.
-            await this.withRetry(() => this.ctx.client.sendRichMessage(chatId, chunk))
+            await this.withRetry(() => this.ctx.client.sendRichMessage(chatId, chunk, messageThreadId))
             sentAny = true
           } catch (err) {
             if (!sentAny && isRichUnsupportedError(err)) {
@@ -134,7 +134,7 @@ export class DeliveryLayer {
                 if (mode === 'rich') this.ctx.renderPrefs.delete(key)
               }
               this.ctx.saveBindings()
-              await this.deliverHtml(chatId, markdown)
+              await this.deliverHtml(chatId, markdown, messageThreadId)
               return
             }
             throw err
@@ -146,16 +146,16 @@ export class DeliveryLayer {
         this.ctx.logger.warn(`dsh-telegram-channel: rich deliver failed (${this.ctx.redact(err)}), falling back to HTML`)
       }
     }
-    await this.deliverHtml(chatId, markdown)
+    await this.deliverHtml(chatId, markdown, messageThreadId)
   }
 
   /** HTML 发送；失败去标签降级为纯文本（与 deliverHtml 的 fallback 一致）。 */
-  async sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
+  async sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void> {
     try {
-      await this.withRetry(() => this.ctx.client.sendMessage(chatId, html, 'HTML', keyboard))
+      await this.withRetry(() => this.ctx.client.sendMessage(chatId, html, 'HTML', keyboard, undefined, messageThreadId))
     } catch (err) {
       this.ctx.logger.warn(`dsh-telegram-channel: HTML send failed, falling back: ${this.ctx.redact(err)}`)
-      await this.ctx.client.sendMessage(chatId, html.replace(/<[^>]+>/g, ''), undefined, keyboard)
+      await this.ctx.client.sendMessage(chatId, html.replace(/<[^>]+>/g, ''), undefined, keyboard, undefined, messageThreadId)
     }
   }
 
@@ -165,22 +165,25 @@ export class DeliveryLayer {
    * the blockquote entity at all and show the whole message as “not supported”.
    * Falls back to plain text when the send fails — a notice is never lost.
    */
-  async deliverNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
+  async deliverNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void> {
     const quoted = text.startsWith('> ')
     const body = quoted ? text.slice(2) : text
     try {
-      await this.withRetry(() => this.ctx.client.sendMessage(chatId, quoted ? `> ${body}` : body, undefined, keyboard))
+      await this.withRetry(() => this.ctx.client.sendMessage(chatId, quoted ? `> ${body}` : body, undefined, keyboard, undefined, messageThreadId))
       return
     } catch (err) {
       this.ctx.logger.error(this.ctx.redact(err))
     }
   }
 
-  /** Serialized per-chat notice chain — bursts can't race into Telegram 429s. */
-  enqueueNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup): Promise<void> {
+  /**
+   * Serialized per-chat notice chain — bursts can't race into Telegram 429s.
+   * 队列键保持 chat 级（同 chat 的通知串行，防 429）；threadId 只影响投递目标。
+   */
+  enqueueNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void> {
     const key = String(chatId)
     const prev = this.noticeQueue.get(key) ?? Promise.resolve()
-    const next = prev.then(() => this.deliverNotice(chatId, text, keyboard)).catch(() => {})
+    const next = prev.then(() => this.deliverNotice(chatId, text, keyboard, messageThreadId)).catch(() => {})
     this.noticeQueue.set(key, next)
     return next
   }

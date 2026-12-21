@@ -8,21 +8,23 @@
  * sendChatAction），runStop 经 stopAll() 清理。本模块不得 import bridge。
  */
 import type { TelegramClientLike } from './client.js';
+import { type ChatRef } from './topic-key.js';
 export interface TypingHeartbeatsDeps {
     /** Telegram client used for sendChatAction（bridge 注入）。 */
     client: Pick<TelegramClientLike, 'sendChatAction'>;
 }
 /**
- * Per-chat typing heartbeat board：heartbeats Map 所有权与 start/stop/stopAll
- * 语义自 bridge 原样迁出，行为不变。
+ * Per-conversation typing heartbeat board（阶段 2 话题化）：heartbeats Map
+ * 以 convKey 为键，start/stop/stopAll 语义自 bridge 迁出。同 chatId 的不同
+ * 话题各跑各的心跳，互不顶掉；typing 落在正确话题内。
  */
 export declare class TypingHeartbeats {
     private readonly deps;
-    /** chatId → typing heartbeat interval handle */
+    /** convKey → typing heartbeat interval handle */
     private readonly heartbeats;
     constructor(deps: TypingHeartbeatsDeps);
-    start(chatId: number): void;
-    stop(chatId: number): void;
+    start(ref: ChatRef): void;
+    stop(ref: ChatRef): void;
     /** bridge stop() 时清空全部心跳（原 bridge.stopAllHeartbeats）。 */
     stopAll(): void;
 }

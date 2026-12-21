@@ -26,13 +26,21 @@ import { type MediaHandler } from './media.js';
 import { type NoticeActions } from './notice-actions.js';
 import { type SessionOps } from './session-ops.js';
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from './client.js';
+import { type ChatRef } from './topic-key.js';
 export interface UpdateRouterDeps {
     client: TelegramClientLike;
     ctx: Context;
     allowAllUsers: boolean;
     allowedUserIds: number[];
+    /**
+     * 私聊话题运行时是否激活（阶段 3 才置 true）。false 时入站 thread 一律归一
+     * 为 undefined（:0 槽位），行为与旧版逐字一致（D1/D2）。
+     */
+    topicsActive: () => boolean;
+    /** convKey → Binding（阶段 2 话题化：键为 `${chatId}:${threadId ?? 0}`）。 */
     bindings: Map<string, Binding>;
-    pendingProject: Set<number>;
+    /** 等待路径输入的对话集合（convKey，阶段 2 话题化）。 */
+    pendingProject: Set<string>;
     busySessions: Set<string>;
     lastPromptBySession: Map<string, string>;
     compacting: Set<string>;
@@ -62,8 +70,8 @@ export interface UpdateRouterDeps {
         username?: string;
     } | undefined) => void;
     saveBindings: () => void;
-    enqueueNotice: (chatId: number, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>;
-    deliver: (chatId: number, markdown: string) => Promise<void>;
+    enqueueNotice: (ref: ChatRef, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>;
+    deliver: (ref: ChatRef, markdown: string) => Promise<void>;
     redact: (value: unknown) => string;
     notificationMode: (chatId: number) => 'all' | 'errors' | 'off';
     showReasoning: (chatId: number) => boolean;
@@ -71,7 +79,7 @@ export interface UpdateRouterDeps {
     modeFor: (chatId: number) => 'rich' | 'html';
     getRenderingMode: () => 'rich' | 'html';
     setRenderingMode: (mode: 'rich' | 'html') => void;
-    ownsSession: (chatId: number, sessionId: string) => boolean;
+    ownsSession: (ref: ChatRef, sessionId: string) => boolean;
 }
 /**
  * 更新路由器：processUpdate/handleCallback 的分发与命令处理。路由入口保留
@@ -90,6 +98,12 @@ export declare class UpdateRouter {
      * （可能含敏感信息）。chatId 是数字、类型是字面量，无需脱敏。
      */
     private logGroupDrop;
+    /**
+     * 命令回复统一出口（阶段 2 话题化）：所有 client.sendMessage 走这里，自动带
+     * 当前对话的 threadId（ref.threadId；undefined = 主线程，旧行为）。避免 ~60
+     * 处直调漏传第 6 参。answerCallbackQuery 不经此（它不接受 thread）。
+     */
+    private say;
     /** processUpdate 的入口：callback_query 走 routeCallback，消息走 routeMessage。 */
     route(update: TelegramUpdate): Promise<void>;
     /** 消息分发：H5 私聊检查与 M10 鉴权保留在入口。 */
@@ -111,7 +125,7 @@ export declare class UpdateRouter {
      * 投递文本到绑定会话。public：MediaHandler.handleTextDocument 经 bridge 注入的
      * 延迟回调使用（Track R 阶段 3）；processUpdate 的 'plain' 分支亦调用。
      */
-    followupBound(chatId: number, text: string): Promise<void>;
+    followupBound(ref: ChatRef, text: string): Promise<void>;
     /** Send text to an explicit session (H4: only a session this chat owns). */
     private followupSession;
     private deliverPrompt;

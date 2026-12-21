@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { type WireContentPart } from './host-api.js';
 import type { Binding } from './bindings-store.js';
 import type { TelegramClientLike, TelegramMessage } from './client.js';
+import type { ChatRef } from './topic-key.js';
 /** Cap on a document we inline into a prompt (a phone should not paste a book). */
 export declare const MAX_TEXT_FILE_BYTES: number;
 /** Cap on image media (photos / image documents) — mirrors the client download cap. */
@@ -16,18 +17,18 @@ export interface MediaDeps {
     client: TelegramClientLike;
     /** Cordis context for resolveApiProxy / hostService host resolution. */
     ctx: Context;
-    /** Binding of a chat, if any; undefined when unbound. */
-    bindingFor: (chatId: number) => Binding | undefined;
-    /** Drop a chat's binding when its session can no longer be resumed. */
-    onBindingStale: (chatId: number) => void;
+    /** Binding of a conversation, if any; undefined when unbound（阶段 2 话题化）. */
+    bindingFor: (ref: ChatRef) => Binding | undefined;
+    /** Drop a conversation's binding when its session can no longer be resumed. */
+    onBindingStale: (ref: ChatRef) => void;
     /** Resume / fetch the live agent of a session; undefined on failure. */
     ensureLiveAgent: (sessionId: string) => Promise<Agent | undefined>;
     /** Mid-turn check: busySessions membership or a non-idle agent phase. */
     isBusy: (sessionId: string, agent: Agent | undefined) => boolean;
-    /** Deliver prompt text to the bound session (the text path's followupBound). */
-    deliverBoundText: (chatId: number, text: string) => Promise<void>;
-    /** Serialized per-chat notice chain (never lost, 429-safe). */
-    enqueueNotice: (chatId: number, text: string) => Promise<void>;
+    /** Deliver prompt text to the bound session (the text path's followupBound); thread-aware. */
+    deliverBoundText: (ref: ChatRef, text: string) => Promise<void>;
+    /** Serialized per-chat notice chain (never lost, 429-safe); thread-aware. */
+    enqueueNotice: (ref: ChatRef, text: string) => Promise<void>;
     /** Error redaction before logging / user notices (token never leaks). */
     redact: (value: unknown) => string;
     /** Error-level diagnostics (media-group timer failures). */
@@ -40,7 +41,12 @@ export interface MediaDeps {
  */
 export declare class MediaHandler {
     private readonly deps;
-    /** Album accumulation: chatId:media_group_id → parts buffered into one prompt. */
+    /**
+     * Album accumulation: `${chatId}:${media_group_id}` → parts buffered into one
+     * prompt. 键保持 chat 级（media_group_id 由 Telegram 全局分配，跨话题唯一；
+     * 阶段 2 话题化不改变该键——方案 §3.4）。entry 携带入站 ref（含 threadId），
+     * timer 触发时按原话题投递。
+     */
     private readonly mediaGroups;
     constructor(deps: MediaDeps);
     /**
@@ -48,21 +54,21 @@ export declare class MediaHandler {
      * Binary documents are refused with an explicit notice — they would arrive as
      * mojibake, and there is no attachment seam for arbitrary files.
      */
-    handleTextDocument(chatId: number, message: TelegramMessage): Promise<void>;
+    handleTextDocument(ref: ChatRef, message: TelegramMessage): Promise<void>;
     /**
      * Extract wire prompt parts from a media message.
      * Returns undefined when the message carries no media at all; returns [] for
      * an unsupported media type (the user was already notified); otherwise the
      * caption text part (when present) followed by the image part.
      */
-    collectMediaParts(chatId: number, message: TelegramMessage): Promise<WireContentPart[] | undefined>;
+    collectMediaParts(ref: ChatRef, message: TelegramMessage): Promise<WireContentPart[] | undefined>;
     /** Download one TG file and encode it as a canonical-base64 wire image part. */
     private downloadImagePart;
     /**
      * Album photos arrive as separate updates sharing a media_group_id — debounce
      * them into ONE prompt so an album does not spawn N sequential turns.
      */
-    accumulateMediaGroup(chatId: number, groupId: string, parts: WireContentPart[]): void;
+    accumulateMediaGroup(ref: ChatRef, groupId: string, parts: WireContentPart[]): void;
     /**
      * Dispatch an image-bearing message to the bound session through the host
      * prompt RPC — the exact channel the Web composer uses. The host checks
@@ -70,7 +76,7 @@ export declare class MediaHandler {
      * durable attachment store, then queues the message on the agent (mode
      * 'queue' — same semantics as the text path's agent.followup).
      */
-    sendImageFollowup(chatId: number, parts: WireContentPart[]): Promise<void>;
+    sendImageFollowup(ref: ChatRef, parts: WireContentPart[]): Promise<void>;
     /** stop() cleanup: drop buffered albums and their pending timers (M1). */
     clear(): void;
 }

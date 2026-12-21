@@ -22,6 +22,7 @@ import { hostService, HOST_CALL_TIMEOUT_MS, type SessionControllerHost, type Wir
 import { MSG } from './commands.js'
 import type { Binding } from './bindings-store.js'
 import type { TelegramClientLike, TelegramMessage } from './client.js'
+import type { ChatRef } from './topic-key.js'
 
 /** Host-admitted raster media types (@deepseek-ai/dsh-attachment). */
 const IMAGE_MEDIA_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
@@ -66,18 +67,18 @@ export interface MediaDeps {
   client: TelegramClientLike
   /** Cordis context for resolveApiProxy / hostService host resolution. */
   ctx: Context
-  /** Binding of a chat, if any; undefined when unbound. */
-  bindingFor: (chatId: number) => Binding | undefined
-  /** Drop a chat's binding when its session can no longer be resumed. */
-  onBindingStale: (chatId: number) => void
+  /** Binding of a conversation, if any; undefined when unbound（阶段 2 话题化）. */
+  bindingFor: (ref: ChatRef) => Binding | undefined
+  /** Drop a conversation's binding when its session can no longer be resumed. */
+  onBindingStale: (ref: ChatRef) => void
   /** Resume / fetch the live agent of a session; undefined on failure. */
   ensureLiveAgent: (sessionId: string) => Promise<Agent | undefined>
   /** Mid-turn check: busySessions membership or a non-idle agent phase. */
   isBusy: (sessionId: string, agent: Agent | undefined) => boolean
-  /** Deliver prompt text to the bound session (the text path's followupBound). */
-  deliverBoundText: (chatId: number, text: string) => Promise<void>
-  /** Serialized per-chat notice chain (never lost, 429-safe). */
-  enqueueNotice: (chatId: number, text: string) => Promise<void>
+  /** Deliver prompt text to the bound session (the text path's followupBound); thread-aware. */
+  deliverBoundText: (ref: ChatRef, text: string) => Promise<void>
+  /** Serialized per-chat notice chain (never lost, 429-safe); thread-aware. */
+  enqueueNotice: (ref: ChatRef, text: string) => Promise<void>
   /** Error redaction before logging / user notices (token never leaks). */
   redact: (value: unknown) => string
   /** Error-level diagnostics (media-group timer failures). */
@@ -91,8 +92,13 @@ export interface MediaDeps {
  */
 export class MediaHandler {
   private readonly deps: MediaDeps
-  /** Album accumulation: chatId:media_group_id → parts buffered into one prompt. */
-  private readonly mediaGroups = new Map<string, { chatId: number; parts: WireContentPart[]; timer?: ReturnType<typeof setTimeout> }>()
+  /**
+   * Album accumulation: `${chatId}:${media_group_id}` → parts buffered into one
+   * prompt. 键保持 chat 级（media_group_id 由 Telegram 全局分配，跨话题唯一；
+   * 阶段 2 话题化不改变该键——方案 §3.4）。entry 携带入站 ref（含 threadId），
+   * timer 触发时按原话题投递。
+   */
+  private readonly mediaGroups = new Map<string, { ref: ChatRef; parts: WireContentPart[]; timer?: ReturnType<typeof setTimeout> }>()
 
   constructor(deps: MediaDeps) {
     this.deps = deps
@@ -103,19 +109,19 @@ export class MediaHandler {
    * Binary documents are refused with an explicit notice — they would arrive as
    * mojibake, and there is no attachment seam for arbitrary files.
    */
-  async handleTextDocument(chatId: number, message: TelegramMessage): Promise<void> {
+  async handleTextDocument(ref: ChatRef, message: TelegramMessage): Promise<void> {
     const doc = message.document
     if (!doc) return
     if (!isTextDocument(doc)) {
-      await this.deps.enqueueNotice(chatId, MSG.FILE_UNSUPPORTED)
+      await this.deps.enqueueNotice(ref, MSG.FILE_UNSUPPORTED)
       return
     }
-    if (this.deps.bindingFor(chatId) === undefined) {
-      await this.deps.client.sendMessage(chatId, MSG.NEED_BIND)
+    if (this.deps.bindingFor(ref) === undefined) {
+      await this.deps.client.sendMessage(ref.chatId, MSG.NEED_BIND, undefined, undefined, undefined, ref.threadId)
       return
     }
     if ((doc.file_size ?? 0) > MAX_TEXT_FILE_BYTES) {
-      await this.deps.enqueueNotice(chatId, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
+      await this.deps.enqueueNotice(ref, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
       return
     }
     try {
@@ -124,21 +130,21 @@ export class MediaHandler {
       // M2: pre-check the size getFile reports — do not even start the download
       // for an oversized document (the message-level check above can be stale).
       if (file.file_size !== undefined && file.file_size > MAX_TEXT_FILE_BYTES) {
-        await this.deps.enqueueNotice(chatId, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
+        await this.deps.enqueueNotice(ref, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
         return
       }
       const bytes = await this.deps.client.downloadFile(file.file_path)
       if (bytes.length > MAX_TEXT_FILE_BYTES) {
-        await this.deps.enqueueNotice(chatId, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
+        await this.deps.enqueueNotice(ref, MSG.FILE_TOO_LARGE(Math.floor(MAX_TEXT_FILE_BYTES / 1024)))
         return
       }
       const text = Buffer.from(bytes).toString('utf8')
       const name = doc.file_name ?? '文件'
       const caption = message.caption?.trim()
       const body = [caption, `${MSG.FILE_HEADER(name)}\n\`\`\`\n${text}\n\`\`\``].filter(Boolean).join('\n\n')
-      await this.deps.deliverBoundText(chatId, body)
+      await this.deps.deliverBoundText(ref, body)
     } catch (err) {
-      await this.deps.enqueueNotice(chatId, MSG.FILE_FAILED(this.deps.redact(err)))
+      await this.deps.enqueueNotice(ref, MSG.FILE_FAILED(this.deps.redact(err)))
     }
   }
 
@@ -148,7 +154,7 @@ export class MediaHandler {
    * an unsupported media type (the user was already notified); otherwise the
    * caption text part (when present) followed by the image part.
    */
-  async collectMediaParts(chatId: number, message: TelegramMessage): Promise<WireContentPart[] | undefined> {
+  async collectMediaParts(ref: ChatRef, message: TelegramMessage): Promise<WireContentPart[] | undefined> {
     const caption = message.caption?.trim()
     const textPart: WireContentPart | undefined = caption ? { type: 'text', text: caption } : undefined
     const withText = (part: WireContentPart): WireContentPart[] =>
@@ -157,17 +163,17 @@ export class MediaHandler {
     if (message.photo && message.photo.length > 0) {
       // TG photo sizes are ordered smallest → largest; the last is the best quality.
       const best = message.photo[message.photo.length - 1]!
-      const part = await this.downloadImagePart(chatId, best.file_id, 'image/jpeg')
+      const part = await this.downloadImagePart(ref, best.file_id, 'image/jpeg')
       return part ? withText(part) : []
     }
 
     const doc = message.document
     if (doc) {
       if (!doc.mime_type || !IMAGE_MEDIA_TYPES.includes(doc.mime_type)) {
-        await this.deps.enqueueNotice(chatId, MSG.MEDIA_UNSUPPORTED)
+        await this.deps.enqueueNotice(ref, MSG.MEDIA_UNSUPPORTED)
         return []
       }
-      const part = await this.downloadImagePart(chatId, doc.file_id, doc.mime_type, doc.file_name)
+      const part = await this.downloadImagePart(ref, doc.file_id, doc.mime_type, doc.file_name)
       return part ? withText(part) : []
     }
 
@@ -176,7 +182,7 @@ export class MediaHandler {
 
   /** Download one TG file and encode it as a canonical-base64 wire image part. */
   private async downloadImagePart(
-    chatId: number,
+    ref: ChatRef,
     fileId: string,
     mediaType: string,
     name?: string,
@@ -188,7 +194,7 @@ export class MediaHandler {
       // before the download even starts.
       if (file.file_size !== undefined && file.file_size > MAX_MEDIA_BYTES) {
         await this.deps.enqueueNotice(
-          chatId,
+          ref,
           MSG.IMAGE_FAILED(`图片超过 ${Math.floor(MAX_MEDIA_BYTES / 1024 / 1024)}MB 上限`),
         )
         return undefined
@@ -201,14 +207,14 @@ export class MediaHandler {
       // (~27MB for a 20MB source) even when the declared file_size was lying.
       if (data.length > Math.ceil(MAX_MEDIA_BYTES / 3) * 4 + 4) {
         await this.deps.enqueueNotice(
-          chatId,
+          ref,
           MSG.IMAGE_FAILED(`图片编码后超过 ${Math.floor(MAX_MEDIA_BYTES / 1024 / 1024)}MB 上限`),
         )
         return undefined
       }
       return { type: 'image', mediaType, data, ...(name === undefined ? {} : { name }) }
     } catch (err) {
-      await this.deps.enqueueNotice(chatId, MSG.IMAGE_FAILED(this.deps.redact(err)))
+      await this.deps.enqueueNotice(ref, MSG.IMAGE_FAILED(this.deps.redact(err)))
       return undefined
     }
   }
@@ -217,17 +223,17 @@ export class MediaHandler {
    * Album photos arrive as separate updates sharing a media_group_id — debounce
    * them into ONE prompt so an album does not spawn N sequential turns.
    */
-  accumulateMediaGroup(chatId: number, groupId: string, parts: WireContentPart[]): void {
-    const key = `${String(chatId)}:${groupId}`
+  accumulateMediaGroup(ref: ChatRef, groupId: string, parts: WireContentPart[]): void {
+    const key = `${String(ref.chatId)}:${groupId}`
     const existing = this.mediaGroups.get(key)
     if (existing) {
       clearTimeout(existing.timer)
       existing.parts.push(...parts)
     }
-    const entry = existing ?? { chatId, parts: [...parts] }
+    const entry = existing ?? { ref, parts: [...parts] }
     entry.timer = setTimeout(() => {
       this.mediaGroups.delete(key)
-      this.sendImageFollowup(entry.chatId, entry.parts).catch((err) => {
+      this.sendImageFollowup(entry.ref, entry.parts).catch((err) => {
         this.deps.logError(this.deps.redact(err))
       })
     }, MEDIA_GROUP_WINDOW_MS)
@@ -250,23 +256,23 @@ export class MediaHandler {
    * durable attachment store, then queues the message on the agent (mode
    * 'queue' — same semantics as the text path's agent.followup).
    */
-  async sendImageFollowup(chatId: number, parts: WireContentPart[]): Promise<void> {
-    const binding = this.deps.bindingFor(chatId)
+  async sendImageFollowup(ref: ChatRef, parts: WireContentPart[]): Promise<void> {
+    const binding = this.deps.bindingFor(ref)
     if (!binding) {
-      await this.deps.client.sendMessage(chatId, MSG.NEED_BIND)
+      await this.deps.client.sendMessage(ref.chatId, MSG.NEED_BIND, undefined, undefined, undefined, ref.threadId)
       return
     }
     const agent = await this.deps.ensureLiveAgent(binding.sessionId)
     if (!agent) {
-      this.deps.onBindingStale(chatId)
-      await this.deps.client.sendMessage(chatId, MSG.GONE)
+      this.deps.onBindingStale(ref)
+      await this.deps.client.sendMessage(ref.chatId, MSG.GONE, undefined, undefined, undefined, ref.threadId)
       return
     }
     const proxy = resolveApiProxy(this.deps.ctx)
     const controller = hostService<SessionControllerHost>(this.deps.ctx, 'sessionController')
     const hostPrompt = controller?.prompt
     if (!proxy?.sessions?.prompt && typeof hostPrompt !== 'function') {
-      await this.deps.enqueueNotice(chatId, '宿主不支持发送图片（既没有 apiProxy.sessions.prompt，也没有 sessionController.prompt）。')
+      await this.deps.enqueueNotice(ref, '宿主不支持发送图片（既没有 apiProxy.sessions.prompt，也没有 sessionController.prompt）。')
       return
     }
     const busy = this.deps.isBusy(binding.sessionId, agent)
@@ -281,10 +287,10 @@ export class MediaHandler {
         }, AbortSignal.timeout(HOST_CALL_TIMEOUT_MS))
         if (!accepted?.accepted) throw new Error('宿主未确认接收')
       } catch (err) {
-        await this.deps.enqueueNotice(chatId, MSG.IMAGE_FAILED(this.deps.redact(err)))
+        await this.deps.enqueueNotice(ref, MSG.IMAGE_FAILED(this.deps.redact(err)))
         return
       }
-      if (busy) await this.deps.enqueueNotice(chatId, '排队中：消息将在当前任务结束后处理')
+      if (busy) await this.deps.enqueueNotice(ref, '排队中：消息将在当前任务结束后处理')
       return
     }
     type PromptResponse = { result?: { ok?: boolean; value?: { accepted?: boolean }; error?: { code?: string; message?: string; details?: { reason?: string } } } }
@@ -295,7 +301,7 @@ export class MediaHandler {
         payload: { sessionId: binding.sessionId, mode: 'queue', content: parts },
       }) as PromptResponse | undefined
     } catch (err) {
-      await this.deps.enqueueNotice(chatId, MSG.IMAGE_FAILED(this.deps.redact(err)))
+      await this.deps.enqueueNotice(ref, MSG.IMAGE_FAILED(this.deps.redact(err)))
       return
     }
     const result = res?.result
@@ -303,15 +309,15 @@ export class MediaHandler {
       const code = result?.error?.code
       const message = String(result?.error?.message ?? '宿主未确认接收')
       if (code === 'attachment-error' && result?.error?.details?.reason === 'MODEL_DOES_NOT_SUPPORT_IMAGES') {
-        await this.deps.enqueueNotice(chatId, MSG.IMAGE_MODEL_UNSUPPORTED)
+        await this.deps.enqueueNotice(ref, MSG.IMAGE_MODEL_UNSUPPORTED)
       } else {
         const detail = `${code ? `[${code}] ` : ''}${message}`.trim()
-        await this.deps.enqueueNotice(chatId, MSG.IMAGE_FAILED(detail))
+        await this.deps.enqueueNotice(ref, MSG.IMAGE_FAILED(detail))
       }
       return
     }
     if (busy) {
-      await this.deps.enqueueNotice(chatId, '排队中：消息将在当前任务结束后处理')
+      await this.deps.enqueueNotice(ref, '排队中：消息将在当前任务结束后处理')
     }
   }
 

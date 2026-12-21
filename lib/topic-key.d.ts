@@ -11,6 +11,26 @@
 /** The composite key of one conversation: `${chatId}:${threadId ?? 0}`. */
 export declare function convKey(chatId: number, threadId?: number): string;
 /**
+ * One conversation as a delivery target: a private chat plus an optional
+ * topic (Bot API 10.5). `threadId === undefined` is the main/General thread
+ * (the legacy slot, convKey `chatId:0`). Every cross-module "where do I send
+ * this" parameter uses this shape.
+ */
+export interface ChatRef {
+    chatId: number;
+    threadId?: number;
+}
+/** A binding (or anything carrying chatId/threadId) → its delivery target. */
+export declare function targetOf(b: {
+    chatId: number;
+    threadId?: number;
+}): ChatRef;
+/**
+ * Recover a `ChatRef` from a `convKey`. Thread slot `0` means "main thread",
+ * so it comes back as `undefined` (the two are equivalent for convKey).
+ */
+export declare function refOf(key: string): ChatRef;
+/**
  * Parse a `convKey` back into its parts. Only the exact shape `convKey`
  * produces is accepted (`<non-negative integer>:<non-negative integer>`);
  * anything else throws. A malformed key means corrupted state — silently

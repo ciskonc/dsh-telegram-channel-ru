@@ -20,12 +20,35 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { convKey } from './topic-key.js'
 
 /** chatId → bound live session id (string form of SessionId) */
 export interface Binding {
   chatId: number
   sessionId: string
   label: string
+  /**
+   * 私聊话题 id（Bot API 10.5）。`undefined` = 主线程/旧绑定（convKey
+   * `chatId:0` 槽位）；正整数 = 话题内绑定。阶段 2 只持久化，阶段 3 才由
+   * 话题运行时写入。
+   */
+  threadId?: number
+}
+
+/**
+ * 私聊话题（Bot API 10.5）的持久化状态：总览话题、迁移幂等标记、会话→话题
+ * 映射。随 bindings 文件的 `topics` 顶层键读写，缺省兼容（旧文件无此键 →
+ * undefined）。阶段 2 只做读写持久化；激活/建话题/迁移的运行时语义在阶段 3。
+ */
+export interface TopicsState {
+  version: 1
+  chatId: number
+  /** 「📌 DSH 总览」话题的 message_thread_id（阶段 3 创建后写入）。 */
+  overviewThreadId?: number
+  /** D8 迁移完成时间（ISO），幂等标记；未迁移为 undefined。 */
+  migratedAt?: string
+  /** sessionId → 该会话的话题（threadId 必填；name/icon 为展示缓存）。 */
+  bySession: Record<string, { threadId: number; name?: string; icon?: string }>
 }
 
 /** One person the bot has seen in an update (kept for the Web settings page). */
@@ -60,6 +83,9 @@ export interface BindingsState {
   people: Map<number, KnownPerson>
   getOffset(): number | undefined
   setOffset(offset: number): void
+  /** 私聊话题状态（阶段 2 引入）：bridge 拥有，经回调交接（与 offset 同模式）。 */
+  getTopics(): TopicsState | undefined
+  setTopics(topics: TopicsState | undefined): void
 }
 
 /** 日志 + 脱敏缝隙：bridge 注入 ctx.logger 与 token 脱敏函数。 */
@@ -85,6 +111,67 @@ export function resolveBindingsPath(): string {
 /** M5：联系人是否在 TTL 内（at 非有限按过期处理）。 */
 export function isPersonFresh(person: KnownPerson): boolean {
   return Number.isFinite(person.at) && person.at >= Date.now() - PEOPLE_TTL_MS
+}
+
+/** 正整数 threadId，否则 undefined（宽容解析持久化数据用）。 */
+function positiveThreadId(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+}
+
+/**
+ * 宽容解析绑定键：新格式 convKey（`chatId:threadId`）或旧版裸数字键
+ * （pre-convKey 的 `String(chatId)`，等价主线程槽位）。非法返回 undefined，
+ * 由调用方跳过该条——加载路径不抛错（与损坏 JSON 的宽容策略一致）。
+ */
+function parseBindingKey(key: string): { chatId: number; threadId?: number } | undefined {
+  const conv = /^(\d+):(\d+)$/.exec(key)
+  if (conv !== null) {
+    const threadId = Number(conv[2])
+    if (!Number.isSafeInteger(threadId) || threadId < 0) return undefined
+    return threadId === 0 ? { chatId: Number(conv[1]) } : { chatId: Number(conv[1]), threadId }
+  }
+  if (/^\d+$/.test(key)) return { chatId: Number(key) }
+  return undefined
+}
+
+/** 宽容校验并归一化文件里的 `topics` 顶层键；非法返回 undefined（整体忽略）。 */
+function parseTopicsState(value: unknown): TopicsState | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const t = value as {
+    version?: unknown
+    chatId?: unknown
+    overviewThreadId?: unknown
+    migratedAt?: unknown
+    bySession?: unknown
+  }
+  if (t.version !== 1) return undefined
+  const chatId = typeof t.chatId === 'number' && Number.isInteger(t.chatId) && t.chatId > 0 ? t.chatId : undefined
+  if (chatId === undefined) return undefined
+  if (t.bySession === undefined || typeof t.bySession !== 'object' || Array.isArray(t.bySession)) return undefined
+  const bySession: TopicsState['bySession'] = {}
+  for (const [sid, entry] of Object.entries(t.bySession as Record<string, unknown>)) {
+    if (sid.length === 0) continue
+    const e = (entry !== null && typeof entry === 'object' && !Array.isArray(entry) ? entry : {}) as {
+      threadId?: unknown
+      name?: unknown
+      icon?: unknown
+    }
+    const threadId = positiveThreadId(e.threadId)
+    if (threadId === undefined) continue
+    bySession[sid] = {
+      threadId,
+      ...(typeof e.name === 'string' && e.name.length > 0 ? { name: e.name } : {}),
+      ...(typeof e.icon === 'string' && e.icon.length > 0 ? { icon: e.icon } : {}),
+    }
+  }
+  const overviewThreadId = positiveThreadId(t.overviewThreadId)
+  return {
+    version: 1,
+    chatId,
+    ...(overviewThreadId === undefined ? {} : { overviewThreadId }),
+    ...(typeof t.migratedAt === 'string' && t.migratedAt.length > 0 ? { migratedAt: t.migratedAt } : {}),
+    bySession,
+  }
 }
 
 /** M5：裁剪 people——过期项删除，超上限按 at 最旧淘汰，防止无界增长。 */
@@ -134,6 +221,8 @@ export function saveBindingsFile(path: string, state: BindingsState, log: StoreL
           .filter(([, person]) => isPersonFresh(person))
           .map(([id, person]) => [String(id), person]),
       ),
+      // 私聊话题状态（阶段 2 引入）：undefined 时不写该键（旧文件兼容）。
+      ...(state.getTopics() === undefined ? {} : { topics: state.getTopics() }),
       ...(state.getOffset() === undefined ? {} : { offset: state.getOffset() }),
     }
     mkdirSync(dirname(path), { recursive: true })
@@ -165,7 +254,7 @@ export function saveBindingsFile(path: string, state: BindingsState, log: StoreL
 /** 把解析后的持久化数据应用到内存状态（loadBindings 的主文件与 .bak 共用）。 */
 export function applyBindingsData(parsed: unknown, state: BindingsState, log: StoreLog): void {
   const data = parsed as {
-    bindings?: Record<string, { chatId?: number; sessionId?: string; label?: string }>
+    bindings?: Record<string, { chatId?: number; sessionId?: string; label?: string; threadId?: number }>
     renderPrefs?: Record<string, string>
     reasoningPrefs?: Record<string, string>
     historyTools?: Record<string, string>
@@ -173,20 +262,27 @@ export function applyBindingsData(parsed: unknown, state: BindingsState, log: St
     notifyScope?: Record<string, string>
     knownChats?: number[]
     people?: Record<string, { id?: number; name?: string; username?: string; at?: number }>
+    topics?: unknown
     offset?: number
   }
   // Legacy files (pre-renderPrefs) stored the bindings flat at the top level.
-  const flat = parsed as Record<string, { chatId?: number; sessionId?: string; label?: string }>
+  const flat = parsed as Record<string, { chatId?: number; sessionId?: string; label?: string; threadId?: number }>
   const bindingEntries = data.bindings ?? flat
   let n = 0
-  for (const [chatId, b] of Object.entries(bindingEntries ?? {})) {
+  for (const [key, b] of Object.entries(bindingEntries ?? {})) {
     if (!b || !b.sessionId) continue
+    // 键归一化：旧裸数字键（"575885664"）与新 convKey（"575885664:735581"）
+    // 都解析出 chatId；统一写 convKey（裸键 → `chatId:0` 主线程槽位）。
+    const parsedKey = parseBindingKey(key)
     // H5: a non-positive chat id can never be a real private chat; skip it
     // instead of restoring a binding that could never receive a reply.
-    const resolvedChatId = b.chatId ?? Number(chatId)
-    if (!Number.isFinite(resolvedChatId) || resolvedChatId <= 0) continue
-    state.bindings.set(String(chatId), {
+    const resolvedChatId = b.chatId ?? parsedKey?.chatId
+    if (typeof resolvedChatId !== 'number' || !Number.isFinite(resolvedChatId) || resolvedChatId <= 0) continue
+    // 值里的 threadId（新格式）优先，其次键里的 threadId；都无 → 主线程。
+    const threadId = positiveThreadId(b.threadId) ?? parsedKey?.threadId
+    state.bindings.set(convKey(resolvedChatId, threadId), {
       chatId: resolvedChatId,
+      ...(threadId === undefined ? {} : { threadId }),
       sessionId: String(b.sessionId),
       label: b.label ?? String(b.sessionId),
     })
@@ -243,6 +339,9 @@ export function applyBindingsData(parsed: unknown, state: BindingsState, log: St
     // offset of the bridge it replaces, which is newer than the file.
     if (state.getOffset() === undefined) state.setOffset(data.offset)
   }
+  // topics 顶层键（阶段 2 引入）：宽容校验，非法整体忽略（不影响其他状态）。
+  const topics = parseTopicsState(data.topics)
+  if (topics !== undefined) state.setTopics(topics)
   if (n > 0)
     log.info(`dsh-telegram-channel: restored ${n} binding(s) from disk`)
 }

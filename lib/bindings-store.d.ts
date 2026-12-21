@@ -3,6 +3,31 @@ export interface Binding {
     chatId: number;
     sessionId: string;
     label: string;
+    /**
+     * 私聊话题 id（Bot API 10.5）。`undefined` = 主线程/旧绑定（convKey
+     * `chatId:0` 槽位）；正整数 = 话题内绑定。阶段 2 只持久化，阶段 3 才由
+     * 话题运行时写入。
+     */
+    threadId?: number;
+}
+/**
+ * 私聊话题（Bot API 10.5）的持久化状态：总览话题、迁移幂等标记、会话→话题
+ * 映射。随 bindings 文件的 `topics` 顶层键读写，缺省兼容（旧文件无此键 →
+ * undefined）。阶段 2 只做读写持久化；激活/建话题/迁移的运行时语义在阶段 3。
+ */
+export interface TopicsState {
+    version: 1;
+    chatId: number;
+    /** 「📌 DSH 总览」话题的 message_thread_id（阶段 3 创建后写入）。 */
+    overviewThreadId?: number;
+    /** D8 迁移完成时间（ISO），幂等标记；未迁移为 undefined。 */
+    migratedAt?: string;
+    /** sessionId → 该会话的话题（threadId 必填；name/icon 为展示缓存）。 */
+    bySession: Record<string, {
+        threadId: number;
+        name?: string;
+        icon?: string;
+    }>;
 }
 /** One person the bot has seen in an update (kept for the Web settings page). */
 export interface KnownPerson {
@@ -34,6 +59,9 @@ export interface BindingsState {
     people: Map<number, KnownPerson>;
     getOffset(): number | undefined;
     setOffset(offset: number): void;
+    /** 私聊话题状态（阶段 2 引入）：bridge 拥有，经回调交接（与 offset 同模式）。 */
+    getTopics(): TopicsState | undefined;
+    setTopics(topics: TopicsState | undefined): void;
 }
 /** 日志 + 脱敏缝隙：bridge 注入 ctx.logger 与 token 脱敏函数。 */
 export interface StoreLog {

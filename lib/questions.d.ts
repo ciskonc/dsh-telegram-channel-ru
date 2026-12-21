@@ -1,5 +1,6 @@
 import type { QuestionItem, UserQuestionRequest } from './host-api.js';
 import type { TelegramClientLike } from './client.js';
+import { type ChatRef } from './topic-key.js';
 /** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
 export declare const ASK_REMINDER_MS: number;
 /** 一个已 resolve/reject 的答案句柄（ask 与 approval 共用）。 */
@@ -33,20 +34,26 @@ export interface TgPendingAsk {
     awaitingCustom?: number;
     /** One-shot "still waiting" reminder while the question is unanswered. */
     reminder?: ReturnType<typeof setTimeout>;
+    /**
+     * 该提问投递到的对话（阶段 2 话题化）：entry 自带 chatId/threadId，所有
+     * 后续发送/清理都用它，绝不从 convKey 反解（键里反解会丢话题维度）。
+     */
+    chatId: number;
+    threadId?: number;
 }
 export interface QuestionsDeps {
     /** Telegram client used to send question messages and edit keyboards. */
     client: TelegramClientLike;
     /** Is this the log of a subagent's own run (bridge subagentSessions/catalog). */
     isSubagentSession: (sessionId: string, session?: unknown) => boolean;
-    /** Chats actually bound to a session (H4 answer surface, broadcast excluded). */
-    boundChatsFor: (sessionId: string) => number[];
+    /** Conversations actually bound to a session (H4 answer surface, broadcast excluded). */
+    boundChatsFor: (sessionId: string) => ChatRef[];
     /** Per-chat notification mode (off chats never get answerable buttons). */
     notificationMode: (chatId: number) => 'all' | 'errors' | 'off';
     /** Human name of a session for the question header (bridge catalog/bindings). */
     sessionLabel: (sessionId: string) => string;
-    /** Serialized per-chat notice chain (bridge DeliveryLayer). */
-    enqueueNotice: (chatId: number, text: string) => Promise<void>;
+    /** Serialized per-chat notice chain (bridge DeliveryLayer); thread-aware. */
+    enqueueNotice: (ref: ChatRef, text: string) => Promise<void>;
     /** Warn-level diagnostics (ask prompt / edit failures). */
     warn: (message: string) => void;
     /** Error redaction before logging (token never reaches the log). */
@@ -58,7 +65,7 @@ export interface QuestionsDeps {
  */
 export declare class QuestionsBoard {
     private readonly deps;
-    /** chatId → pending ask mirrored to Telegram. */
+    /** convKey → pending ask mirrored to Telegram（阶段 2 话题化）. */
     private readonly pendingAsks;
     constructor(deps: QuestionsDeps);
     /**
@@ -88,24 +95,26 @@ export declare class QuestionsBoard {
     /** One gentle reminder; never repeats, never keeps the process alive. */
     private armAskReminder;
     private clearAskReminder;
+    /** entry → 投递目标（chatId/threadId 存在 entry 里，绝不从 convKey 反解）。 */
+    private refOf;
     private maybeResolveAsk;
     /** handleCallback 的 ASK_CB 分支（原 handleAskCallback）。 */
-    handleCallback(chatId: number, callbackId: string, data: string): Promise<void>;
+    handleCallback(ref: ChatRef, callbackId: string, data: string): Promise<void>;
     /**
      * processUpdate 的 'plain' 分支：若该聊天有待答提问，按 awaitingCustom 分流
      * 自定义文本回答或逐行/字母编号文本回答。返回是否消费了该文本（消费后 bridge
      * 不再把它当作 followup）。
      */
-    consumeText(chatId: number, text: string): Promise<boolean>;
+    consumeText(ref: ChatRef, text: string): Promise<boolean>;
     /**
      * processUpdate 的 'cancel' 分支：关闭该聊天的 TG 提问通道（清 pending +
      * 提醒 + 键盘）。返回是否确实有提问被关闭。
      */
-    cancelForChat(chatId: number): boolean;
+    cancelForChat(ref: ChatRef): boolean;
     /** unbind / archive：丢弃该聊天的待答提问。 */
-    dropForChat(chatId: number): void;
+    dropForChat(ref: ChatRef): void;
     /** bindSession / createSessionInTarget：重绑到另一会话时丢弃过期提问。 */
-    dropIfStaleForChat(chatId: number, sessionId: string): void;
+    dropIfStaleForChat(ref: ChatRef, sessionId: string): void;
     /** stop() cleanup: drop all pending asks (reminders are timers, unref'd). */
     clear(): void;
     /** Text typed after «✏️ Свой ответ» answers exactly that question. */

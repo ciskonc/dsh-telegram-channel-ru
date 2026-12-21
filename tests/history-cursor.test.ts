@@ -88,14 +88,14 @@ test('/history re-derives the log cursor for a fresh latest page instead of reus
     ownsSession: () => true,
     showHistoryTools: () => false,
     showReasoning: () => false,
-    sendHtml: async (chatId, html) => { sent.push({ chatId, text: html }) },
+    sendHtml: async (ref, html) => { sent.push({ chatId: ref.chatId, text: html }) },
     redact: (value) => String(value),
     warn: () => {},
   }
   const pages = new HistoryPages(deps)
 
   // 第一次 /history：现取游标（cursor=3），只看到旧消息。
-  await pages.sendPage(10, 's1')
+  await pages.sendPage({ chatId: 10 }, 's1')
   assert.equal(observeCalls.length, 1, 'first latest page derives the cursor')
   assert.equal(pageCalls.at(-1)?.throughSeq, 3)
   assert.ok(sent.some((m) => m.text.includes('旧问题一')), 'the old page is shown')
@@ -104,7 +104,7 @@ test('/history re-derives the log cursor for a fresh latest page instead of reus
   // 会话推进后再次 /history（无 beforeSeq）：必须重新现取游标，看到新消息。
   cursorValue = 6
   sent.length = 0
-  await pages.sendPage(10, 's1')
+  await pages.sendPage({ chatId: 10 }, 's1')
   assert.equal(
     observeCalls.length,
     2,
@@ -115,7 +115,7 @@ test('/history re-derives the log cursor for a fresh latest page instead of reus
 
   // 翻页（beforeSeq）：复用已保存的游标，不再调用 observeSession。
   sent.length = 0
-  await pages.sendPage(10, 's1', 2)
+  await pages.sendPage({ chatId: 10 }, 's1', 2)
   assert.equal(observeCalls.length, 2, 'paging backwards reuses the stored cursor')
   assert.equal(pageCalls.at(-1)?.throughSeq, 6, 'the stored (fresh) cursor is reused for the older page')
   assert.equal(pageCalls.at(-1)?.beforeSeq, 2)

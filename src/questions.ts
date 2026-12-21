@@ -21,6 +21,7 @@ import { truncateButton } from './catalog.js'
 import type { QuestionItem, UserQuestionRequest } from './host-api.js'
 import { ASK_CB, MSG } from './commands.js'
 import type { InlineKeyboardMarkup, TelegramClientLike } from './client.js'
+import { convKey, type ChatRef } from './topic-key.js'
 
 /** One-shot reminder if a mirrored question is still unanswered after 5 minutes. */
 export const ASK_REMINDER_MS = 5 * 60 * 1000
@@ -57,6 +58,12 @@ export interface TgPendingAsk {
   awaitingCustom?: number
   /** One-shot "still waiting" reminder while the question is unanswered. */
   reminder?: ReturnType<typeof setTimeout>
+  /**
+   * 该提问投递到的对话（阶段 2 话题化）：entry 自带 chatId/threadId，所有
+   * 后续发送/清理都用它，绝不从 convKey 反解（键里反解会丢话题维度）。
+   */
+  chatId: number
+  threadId?: number
 }
 
 function isNoQuestionAnswererError(err: unknown): boolean {
@@ -71,14 +78,14 @@ export interface QuestionsDeps {
   client: TelegramClientLike
   /** Is this the log of a subagent's own run (bridge subagentSessions/catalog). */
   isSubagentSession: (sessionId: string, session?: unknown) => boolean
-  /** Chats actually bound to a session (H4 answer surface, broadcast excluded). */
-  boundChatsFor: (sessionId: string) => number[]
+  /** Conversations actually bound to a session (H4 answer surface, broadcast excluded). */
+  boundChatsFor: (sessionId: string) => ChatRef[]
   /** Per-chat notification mode (off chats never get answerable buttons). */
   notificationMode: (chatId: number) => 'all' | 'errors' | 'off'
   /** Human name of a session for the question header (bridge catalog/bindings). */
   sessionLabel: (sessionId: string) => string
-  /** Serialized per-chat notice chain (bridge DeliveryLayer). */
-  enqueueNotice: (chatId: number, text: string) => Promise<void>
+  /** Serialized per-chat notice chain (bridge DeliveryLayer); thread-aware. */
+  enqueueNotice: (ref: ChatRef, text: string) => Promise<void>
   /** Warn-level diagnostics (ask prompt / edit failures). */
   warn: (message: string) => void
   /** Error redaction before logging (token never reaches the log). */
@@ -91,7 +98,7 @@ export interface QuestionsDeps {
  */
 export class QuestionsBoard {
   private readonly deps: QuestionsDeps
-  /** chatId → pending ask mirrored to Telegram. */
+  /** convKey → pending ask mirrored to Telegram（阶段 2 话题化）. */
   private readonly pendingAsks = new Map<string, TgPendingAsk>()
 
   constructor(deps: QuestionsDeps) {
@@ -118,7 +125,7 @@ export class QuestionsBoard {
     // straight back to the Web path instead of registering a pending that could
     // never settle from Telegram.
     const targets = sessionId !== undefined
-      ? this.deps.boundChatsFor(sessionId).filter((chatId) => this.deps.notificationMode(chatId) !== 'off')
+      ? this.deps.boundChatsFor(sessionId).filter((ref) => this.deps.notificationMode(ref.chatId) !== 'off')
       : []
     if (targets.length === 0 || !Array.isArray(request.questions) || request.questions.length === 0) {
       return next()
@@ -156,7 +163,7 @@ export class QuestionsBoard {
    * bound (and non-off) chats computed by the caller — broadcast observers are
    * already excluded, this never widens the audience.
    */
-  private registerTgAsk(request: unknown, targets: number[]): { promise: Promise<unknown>; reject: (err: Error) => void } {
+  private registerTgAsk(request: unknown, targets: ChatRef[]): { promise: Promise<unknown>; reject: (err: Error) => void } {
     let resolveFn: (v: unknown) => void = () => {}
     let rejectFn: (err: Error) => void = () => {}
     const promise = new Promise<unknown>((resolve, reject) => {
@@ -167,11 +174,11 @@ export class QuestionsBoard {
     const sessionId = req.agent?.id !== undefined ? String(req.agent.id) : undefined
     const questions = Array.isArray(req.questions) ? req.questions : []
     const onAbort = (): void => {
-      for (const [chatId, p] of [...this.pendingAsks]) {
+      for (const [key, p] of [...this.pendingAsks]) {
         if (p.ask !== ask) continue
-        this.pendingAsks.delete(chatId)
+        this.pendingAsks.delete(key)
         this.clearAskReminder(p)
-        this.clearAskKeyboards(Number(chatId), p)
+        this.clearAskKeyboards(p.chatId, p)
       }
       rejectFn(new Error('ask aborted'))
     }
@@ -192,10 +199,10 @@ export class QuestionsBoard {
     if (sessionId !== undefined && questions.length > 0) {
       const label = this.deps.sessionLabel(sessionId)
       let asked = false
-      for (const chatId of targets) {
+      for (const ref of targets) {
         // Keep the historical off-skip; targets are already filtered upstream,
         // this is belt-and-braces.
-        if (this.deps.notificationMode(chatId) === 'off') continue
+        if (this.deps.notificationMode(ref.chatId) === 'off') continue
         const pending: TgPendingAsk = {
           req: request,
           sessionId,
@@ -206,10 +213,12 @@ export class QuestionsBoard {
           selected: questions.map(() => []),
           custom: questions.map(() => undefined),
           final: questions.map(() => false),
+          chatId: ref.chatId,
+          ...(ref.threadId === undefined ? {} : { threadId: ref.threadId }),
         }
-        this.pendingAsks.set(String(chatId), pending)
-        this.armAskReminder(chatId, pending)
-        void this.offerAskChat(chatId, pending, label)
+        this.pendingAsks.set(convKey(ref.chatId, ref.threadId), pending)
+        this.armAskReminder(ref, pending)
+        void this.offerAskChat(ref, pending, label)
         asked = true
       }
       if (asked) return { promise, reject: rejectFn }
@@ -219,16 +228,18 @@ export class QuestionsBoard {
   }
 
   /** Send one message per question, each with its own inline keyboard. */
-  private async offerAskChat(chatId: number, pending: TgPendingAsk, label: string): Promise<void> {
+  private async offerAskChat(ref: ChatRef, pending: TgPendingAsk, label: string): Promise<void> {
     for (let i = 0; i < pending.questions.length; i++) {
-      if (pending.ask.answered || !this.pendingAsks.has(String(chatId))) return
+      if (pending.ask.answered || !this.pendingAsks.has(convKey(ref.chatId, ref.threadId))) return
       try {
         const keyboard = this.askKeyboard(pending, i)
         const message = await this.deps.client.sendMessage(
-          chatId,
+          ref.chatId,
           this.formatAskQuestion(pending.questions, i, label),
           undefined,
           keyboard,
+          undefined,
+          ref.threadId,
         )
         pending.messageIds[i] = message?.message_id
       } catch (err) {
@@ -278,27 +289,27 @@ export class QuestionsBoard {
   }
 
   private settleGuiSide(request: unknown): void {
-    for (const [chatId, p] of [...this.pendingAsks]) {
+    for (const [key, p] of [...this.pendingAsks]) {
       if (p.req !== request) continue
-      this.pendingAsks.delete(chatId)
+      this.pendingAsks.delete(key)
       this.clearAskReminder(p)
       // Track R 阶段 3：GUI 先回答，TG 侧不再需要 abort 监听器。
       p.ask.detach?.()
       if (!p.ask.answered) {
-        this.clearAskKeyboards(Number(chatId), p)
-        this.deps.enqueueNotice(Number(chatId), '该问题已在 Web 中回答 —— TG 的回答通道已关闭')
+        this.clearAskKeyboards(p.chatId, p)
+        void this.deps.enqueueNotice(this.refOf(p), '该问题已在 Web 中回答 —— TG 的回答通道已关闭')
       }
     }
   }
 
   private discardTgAsk(request: unknown): void {
-    for (const [chatId, pending] of [...this.pendingAsks]) {
+    for (const [key, pending] of [...this.pendingAsks]) {
       if (pending.req !== request) continue
-      this.pendingAsks.delete(chatId)
+      this.pendingAsks.delete(key)
       this.clearAskReminder(pending)
       // Track R 阶段 3：TG 侧放弃该 ask，移除 abort 监听器。
       pending.ask.detach?.()
-      this.clearAskKeyboards(Number(chatId), pending)
+      this.clearAskKeyboards(pending.chatId, pending)
     }
   }
 
@@ -352,10 +363,10 @@ export class QuestionsBoard {
   }
 
   /** One gentle reminder; never repeats, never keeps the process alive. */
-  private armAskReminder(chatId: number, pending: TgPendingAsk): void {
+  private armAskReminder(ref: ChatRef, pending: TgPendingAsk): void {
     const timer = setTimeout(() => {
-      if (this.pendingAsks.get(String(chatId)) !== pending || pending.ask.answered) return
-      void this.deps.enqueueNotice(chatId, MSG.ASK_REMINDER(pending.questions.length))
+      if (this.pendingAsks.get(convKey(ref.chatId, ref.threadId)) !== pending || pending.ask.answered) return
+      void this.deps.enqueueNotice(ref, MSG.ASK_REMINDER(pending.questions.length))
     }, ASK_REMINDER_MS)
     timer.unref?.()
     pending.reminder = timer
@@ -367,16 +378,23 @@ export class QuestionsBoard {
     pending.reminder = undefined
   }
 
-  private async maybeResolveAsk(chatId: number, pending: TgPendingAsk): Promise<void> {
+  /** entry → 投递目标（chatId/threadId 存在 entry 里，绝不从 convKey 反解）。 */
+  private refOf(pending: TgPendingAsk): ChatRef {
+    return pending.threadId === undefined
+      ? { chatId: pending.chatId }
+      : { chatId: pending.chatId, threadId: pending.threadId }
+  }
+
+  private async maybeResolveAsk(ref: ChatRef, pending: TgPendingAsk): Promise<void> {
     if (pending.ask.answered) return
     if (!pending.questions.every((_, i) => pending.final[i])) return
     this.clearAskReminder(pending)
     pending.ask.answered = true
-    for (const [cid, p] of [...this.pendingAsks]) {
+    for (const [key, p] of [...this.pendingAsks]) {
       if (p.ask !== pending.ask) continue
-      this.pendingAsks.delete(cid)
+      this.pendingAsks.delete(key)
       this.clearAskReminder(p)
-      if (cid !== String(chatId)) this.clearAskKeyboards(Number(cid), p)
+      if (key !== convKey(ref.chatId, ref.threadId)) this.clearAskKeyboards(p.chatId, p)
     }
     const answers = pending.questions.map((q, i) => {
       const custom = pending.custom[i]
@@ -384,14 +402,14 @@ export class QuestionsBoard {
       return { id: q.id, selected: pending.selected[i] ?? [] }
     })
     pending.ask.resolve({ answers })
-    await this.deps.enqueueNotice(chatId, MSG.ASK_ANSWERED)
+    await this.deps.enqueueNotice(ref, MSG.ASK_ANSWERED)
   }
 
   // ── 入口方法（bridge 调用）──────────────────────────────────────────────────
 
   /** handleCallback 的 ASK_CB 分支（原 handleAskCallback）。 */
-  async handleCallback(chatId: number, callbackId: string, data: string): Promise<void> {
-    const pending = this.pendingAsks.get(String(chatId))
+  async handleCallback(ref: ChatRef, callbackId: string, data: string): Promise<void> {
+    const pending = this.pendingAsks.get(convKey(ref.chatId, ref.threadId))
     if (!pending || pending.ask.answered) {
       await this.deps.client.answerCallbackQuery(callbackId, MSG.ASK_CLOSED)
       return
@@ -412,7 +430,7 @@ export class QuestionsBoard {
     if (action === 'c') {
       pending.awaitingCustom = index
       await this.deps.client.answerCallbackQuery(callbackId, '等待文本')
-      await this.deps.enqueueNotice(chatId, MSG.ASK_CUSTOM_PROMPT(index + 1))
+      await this.deps.enqueueNotice(ref, MSG.ASK_CUSTOM_PROMPT(index + 1))
       return
     }
     if (action === 'd') {
@@ -423,8 +441,8 @@ export class QuestionsBoard {
       }
       pending.final[index] = true
       await this.deps.client.answerCallbackQuery(callbackId, MSG.ASK_DONE_BUTTON)
-      await this.markAskAnswered(chatId, pending, index, chosen)
-      await this.maybeResolveAsk(chatId, pending)
+      await this.markAskAnswered(ref.chatId, pending, index, chosen)
+      await this.maybeResolveAsk(ref, pending)
       return
     }
     const options = Array.isArray(question.options) ? question.options : []
@@ -438,7 +456,7 @@ export class QuestionsBoard {
       pending.selected[index] = chosen.includes(option.label)
         ? chosen.filter((label) => label !== option.label)
         : [...chosen, option.label]
-      await this.refreshAskKeyboard(chatId, pending, index)
+      await this.refreshAskKeyboard(ref.chatId, pending, index)
       const now = pending.selected[index]!.length
       await this.deps.client.answerCallbackQuery(callbackId, now > 0 ? `已选择 ${now} 项 —「✅ 完成」` : '已取消全部选择')
       return
@@ -447,8 +465,8 @@ export class QuestionsBoard {
     pending.final[index] = true
     pending.awaitingCustom = undefined
     await this.deps.client.answerCallbackQuery(callbackId, `✅ ${option.label}`)
-    await this.markAskAnswered(chatId, pending, index, [option.label])
-    await this.maybeResolveAsk(chatId, pending)
+    await this.markAskAnswered(ref.chatId, pending, index, [option.label])
+    await this.maybeResolveAsk(ref, pending)
   }
 
   /**
@@ -456,13 +474,13 @@ export class QuestionsBoard {
    * 自定义文本回答或逐行/字母编号文本回答。返回是否消费了该文本（消费后 bridge
    * 不再把它当作 followup）。
    */
-  async consumeText(chatId: number, text: string): Promise<boolean> {
-    const pending = this.pendingAsks.get(String(chatId))
+  async consumeText(ref: ChatRef, text: string): Promise<boolean> {
+    const pending = this.pendingAsks.get(convKey(ref.chatId, ref.threadId))
     if (!pending) return false
     if (pending.awaitingCustom !== undefined) {
-      await this.handleAskCustomText(chatId, pending, text)
+      await this.handleAskCustomText(ref, pending, text)
     } else {
-      await this.handleTgAnswer(chatId, pending, text)
+      await this.handleTgAnswer(ref, pending, text)
     }
     return true
   }
@@ -471,26 +489,28 @@ export class QuestionsBoard {
    * processUpdate 的 'cancel' 分支：关闭该聊天的 TG 提问通道（清 pending +
    * 提醒 + 键盘）。返回是否确实有提问被关闭。
    */
-  cancelForChat(chatId: number): boolean {
-    const pendingAsk = this.pendingAsks.get(String(chatId))
+  cancelForChat(ref: ChatRef): boolean {
+    const key = convKey(ref.chatId, ref.threadId)
+    const pendingAsk = this.pendingAsks.get(key)
     if (!pendingAsk) return false
-    this.pendingAsks.delete(String(chatId))
+    this.pendingAsks.delete(key)
     this.clearAskReminder(pendingAsk)
     // Track R 阶段 3：/cancel 关闭提问通道，移除 abort 监听器。
     pendingAsk.ask.detach?.()
-    this.clearAskKeyboards(chatId, pendingAsk)
+    this.clearAskKeyboards(ref.chatId, pendingAsk)
     return true
   }
 
   /** unbind / archive：丢弃该聊天的待答提问。 */
-  dropForChat(chatId: number): void {
-    this.pendingAsks.delete(String(chatId))
+  dropForChat(ref: ChatRef): void {
+    this.pendingAsks.delete(convKey(ref.chatId, ref.threadId))
   }
 
   /** bindSession / createSessionInTarget：重绑到另一会话时丢弃过期提问。 */
-  dropIfStaleForChat(chatId: number, sessionId: string): void {
-    const stale = this.pendingAsks.get(String(chatId))
-    if (stale && stale.sessionId !== sessionId) this.pendingAsks.delete(String(chatId))
+  dropIfStaleForChat(ref: ChatRef, sessionId: string): void {
+    const key = convKey(ref.chatId, ref.threadId)
+    const stale = this.pendingAsks.get(key)
+    if (stale && stale.sessionId !== sessionId) this.pendingAsks.delete(key)
   }
 
   /** stop() cleanup: drop all pending asks (reminders are timers, unref'd). */
@@ -499,27 +519,27 @@ export class QuestionsBoard {
   }
 
   /** Text typed after «✏️ Свой ответ» answers exactly that question. */
-  private async handleAskCustomText(chatId: number, pending: TgPendingAsk, text: string): Promise<void> {
+  private async handleAskCustomText(ref: ChatRef, pending: TgPendingAsk, text: string): Promise<void> {
     const index = pending.awaitingCustom
     if (index === undefined) return
     const cleaned = text.trim()
     if (!cleaned) {
-      await this.deps.enqueueNotice(chatId, MSG.ASK_CUSTOM_PROMPT(index + 1))
+      await this.deps.enqueueNotice(ref, MSG.ASK_CUSTOM_PROMPT(index + 1))
       return
     }
     pending.awaitingCustom = undefined
     if (pending.final[index]) {
-      await this.deps.enqueueNotice(chatId, MSG.ASK_ALREADY)
+      await this.deps.enqueueNotice(ref, MSG.ASK_ALREADY)
       return
     }
     pending.custom[index] = cleaned
     pending.selected[index] = []
     pending.final[index] = true
-    await this.markAskAnswered(chatId, pending, index, [], cleaned)
-    await this.maybeResolveAsk(chatId, pending)
+    await this.markAskAnswered(ref.chatId, pending, index, [], cleaned)
+    await this.maybeResolveAsk(ref, pending)
   }
 
-  private async handleTgAnswer(chatId: number, pending: TgPendingAsk, text: string): Promise<void> {
+  private async handleTgAnswer(ref: ChatRef, pending: TgPendingAsk, text: string): Promise<void> {
     const { questions, ask } = pending
     let parts: Array<[number | null, string]>
     if (questions.length === 1) {
@@ -533,14 +553,14 @@ export class QuestionsBoard {
         else parts.push([null, line])
       }
       if (parts.some(([idx]) => idx === null)) {
-        await this.deps.enqueueNotice(chatId, `问题数：${questions.length} —— 请逐行回答并加前缀 1:/2:`)
+        await this.deps.enqueueNotice(ref, `问题数：${questions.length} —— 请逐行回答并加前缀 1:/2:`)
         return
       }
     }
     const answers: Array<{ id?: string; selected: string[]; custom?: string }> = []
     for (const [idx, raw] of parts) {
       if (idx === null || idx < 0 || idx >= questions.length) {
-        await this.deps.enqueueNotice(chatId, `没有第 ${(idx ?? 0) + 1} 个问题（共 ${questions.length} 个）`)
+        await this.deps.enqueueNotice(ref, `没有第 ${(idx ?? 0) + 1} 个问题（共 ${questions.length} 个）`)
         return
       }
       const q = questions[idx]!
@@ -555,7 +575,7 @@ export class QuestionsBoard {
         for (const s of letters) {
           const i = s.toUpperCase().charCodeAt(0) - 65
           if (i < 0 || i >= opts.length) {
-            await this.deps.enqueueNotice(chatId, `没有选项 ${s.toUpperCase()}（可用 A-${String.fromCharCode(64 + opts.length)}）。请重新回答或 /cancel`)
+            await this.deps.enqueueNotice(ref, `没有选项 ${s.toUpperCase()}（可用 A-${String.fromCharCode(64 + opts.length)}）。请重新回答或 /cancel`)
             return
           }
           selected.push(opts[i]!.label)
@@ -567,14 +587,14 @@ export class QuestionsBoard {
     }
     ask.answered = true
     this.clearAskReminder(pending)
-    for (const [cid, p] of [...this.pendingAsks]) {
+    for (const [key, p] of [...this.pendingAsks]) {
       if (p.ask !== ask) continue
-      this.pendingAsks.delete(cid)
+      this.pendingAsks.delete(key)
       this.clearAskReminder(p)
-      if (cid !== String(chatId)) this.clearAskKeyboards(Number(cid), p)
+      if (key !== convKey(ref.chatId, ref.threadId)) this.clearAskKeyboards(p.chatId, p)
     }
-    this.clearAskKeyboards(chatId, pending)
+    this.clearAskKeyboards(ref.chatId, pending)
     ask.resolve({ answers })
-    await this.deps.enqueueNotice(chatId, MSG.ASK_ANSWERED)
+    await this.deps.enqueueNotice(ref, MSG.ASK_ANSWERED)
   }
 }

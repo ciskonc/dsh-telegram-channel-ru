@@ -18,22 +18,32 @@ import type { ApprovalRequest } from './host-api.js'
 import { APPROVAL_CB, MSG } from './commands.js'
 import type { TelegramClientLike } from './client.js'
 import type { TgAnswerHandle } from './questions.js'
-import type { Binding } from './bindings-store.js'
+import { convKey, type ChatRef } from './topic-key.js'
 
 /** chatId → pending approval request mirrored to Telegram. */
 export interface TgPendingApproval {
   toolName: string
   ask: TgAnswerHandle
   messageId?: number
+  /**
+   * 该审批投递到的对话（阶段 2 话题化）：entry 自带 chatId/threadId，后续
+   * 发送/清理都用它，绝不从 convKey 反解。
+   */
+  chatId: number
+  threadId?: number
 }
 
 export interface ApprovalsDeps {
   /** Telegram client used to send approval prompts and edit keyboards. */
   client: TelegramClientLike
-  /** 绑定表（chatId 键）：审批目标聊天由绑定计算（H4）。 */
-  bindings: Map<string, Binding>
-  /** Serialized per-chat notice chain (bridge DeliveryLayer). */
-  enqueueNotice: (chatId: number, text: string) => Promise<void>
+  /**
+   * 会话的出站目标（绑定聊天，H4）：bridge 注入，已按 topicsActive 归一化
+   * （false 时 threadId 一律 undefined）。阶段 2 话题化：每个绑定对话一个
+   * ChatRef（带 Binding.threadId）。
+   */
+  targetsFor: (sessionId: string) => ChatRef[]
+  /** Serialized per-chat notice chain (bridge DeliveryLayer); thread-aware. */
+  enqueueNotice: (ref: ChatRef, text: string) => Promise<void>
   /** Warn-level diagnostics (approval prompt failures). */
   warn: (message: string) => void
   /** Error redaction before logging (token never reaches the log). */
@@ -46,7 +56,7 @@ export interface ApprovalsDeps {
  */
 export class ApprovalsBoard {
   private readonly deps: ApprovalsDeps
-  /** chatId → pending approval mirrored to Telegram. */
+  /** convKey → pending approval mirrored to Telegram（阶段 2 话题化）. */
   private readonly pendingApprovalsTG = new Map<string, TgPendingApproval>()
 
   constructor(deps: ApprovalsDeps) {
@@ -63,7 +73,7 @@ export class ApprovalsBoard {
   ): Promise<string> {
     const sessionId = req?.agent?.id !== undefined ? String(req.agent.id) : undefined
     const targets = sessionId !== undefined
-      ? [...this.deps.bindings.values()].filter((b) => b.sessionId === sessionId).map((b) => String(b.chatId))
+      ? this.deps.targetsFor(sessionId)
       : []
     let resolveFn: (v: unknown) => void = () => {}
     let rejectFn: (err: Error) => void = () => {}
@@ -72,10 +82,10 @@ export class ApprovalsBoard {
       rejectFn = reject
     })
     const onAbort = (): void => {
-      for (const [chatId, p] of this.pendingApprovalsTG) {
+      for (const [key, p] of this.pendingApprovalsTG) {
         if (p.ask !== ask) continue
-        this.pendingApprovalsTG.delete(chatId)
-        this.clearApprovalKeyboard(Number(chatId), p)
+        this.pendingApprovalsTG.delete(key)
+        this.clearApprovalKeyboard(p.chatId, p)
       }
       rejectFn(new Error('approval withdrawn'))
     }
@@ -96,11 +106,11 @@ export class ApprovalsBoard {
     if (targets.length > 0) {
       const toolName = String(req?.toolName ?? 'tool')
       const reason = req?.reason ? String(req.reason).slice(0, 200) : ''
-      for (const chatId of targets) {
+      for (const ref of targets) {
         let messageId: number | undefined
         try {
           const message = await this.deps.client.sendMessage(
-            Number(chatId),
+            ref.chatId,
             `🔐 ${MSG.APPROVAL_HEADER}: ${toolName}${reason ? `\n(${reason})` : ''}\n${MSG.APPROVAL_TIP}`,
             undefined,
             {
@@ -109,58 +119,73 @@ export class ApprovalsBoard {
                 { text: MSG.APPROVAL_DENY_BUTTON, callback_data: `${APPROVAL_CB}0` },
               ]],
             },
+            undefined,
+            ref.threadId,
           )
           messageId = message?.message_id
         } catch (err) {
           this.deps.warn(`dsh-telegram-channel: approval prompt failed: ${this.deps.redact(err)}`)
         }
-        this.pendingApprovalsTG.set(chatId, { toolName, ask, messageId })
+        this.pendingApprovalsTG.set(convKey(ref.chatId, ref.threadId), {
+          toolName,
+          ask,
+          messageId,
+          chatId: ref.chatId,
+          ...(ref.threadId === undefined ? {} : { threadId: ref.threadId }),
+        })
       }
     }
     // No bound TG chat: promise never settles — the UI remains the only answer path.
     const gui = next()
     void gui.then(() => {
-      for (const [chatId, p] of [...this.pendingApprovalsTG]) {
+      for (const [key, p] of [...this.pendingApprovalsTG]) {
         if (p.ask !== ask) continue
-        this.pendingApprovalsTG.delete(chatId)
-        this.clearApprovalKeyboard(Number(chatId), p)
+        this.pendingApprovalsTG.delete(key)
+        this.clearApprovalKeyboard(p.chatId, p)
         if (!p.ask.answered) {
           p.ask.reject(new Error('superseded-by-gui'))
-          this.deps.enqueueNotice(Number(chatId), '该权限请求已在 Web 中处理')
+          void this.deps.enqueueNotice(this.refOf(p), '该权限请求已在 Web 中处理')
         }
       }
     }, () => {
-      for (const [chatId, p] of [...this.pendingApprovalsTG]) {
+      for (const [key, p] of [...this.pendingApprovalsTG]) {
         if (p.ask !== ask) continue
-        this.pendingApprovalsTG.delete(chatId)
+        this.pendingApprovalsTG.delete(key)
         // P2-2（审查）：GUI 路径失败时 TG 侧 ask 尚未 settle，abort 监听器仍挂在
         // 宿主 signal 上——对齐 questions.ts 的 discardTgAsk/settleGuiSide 补 detach，
         // 避免宿主复用 signal 时监听器累积（detach 幂等）。
         p.ask.detach?.()
-        this.clearApprovalKeyboard(Number(chatId), p)
+        this.clearApprovalKeyboard(p.chatId, p)
       }
     })
     return Promise.race([promise, gui]) as Promise<string>
   }
 
-  private async handleTgApproval(chatId: number, approval: TgPendingApproval, text: string): Promise<void> {
+  /** entry → 投递目标（chatId/threadId 存在 entry 里，绝不从 convKey 反解）。 */
+  private refOf(pending: TgPendingApproval): ChatRef {
+    return pending.threadId === undefined
+      ? { chatId: pending.chatId }
+      : { chatId: pending.chatId, threadId: pending.threadId }
+  }
+
+  private async handleTgApproval(ref: ChatRef, approval: TgPendingApproval, text: string): Promise<void> {
     const cleaned = text.trim().replace(/^\[+/, '').replace(/\]+$/, '').toUpperCase()
     if (cleaned === 'A' || cleaned === 'B') {
       approval.ask.answered = true
-      for (const [cid, p] of this.pendingApprovalsTG) {
-        if (p.ask === approval.ask) this.pendingApprovalsTG.delete(cid)
+      for (const [key, p] of this.pendingApprovalsTG) {
+        if (p.ask === approval.ask) this.pendingApprovalsTG.delete(key)
       }
-      this.clearApprovalKeyboard(chatId, approval)
+      this.clearApprovalKeyboard(ref.chatId, approval)
       if (cleaned === 'A') {
         approval.ask.resolve('allowed-once')
-        await this.deps.enqueueNotice(chatId, MSG.APPROVAL_ALLOWED(approval.toolName))
+        await this.deps.enqueueNotice(ref, MSG.APPROVAL_ALLOWED(approval.toolName))
       } else {
         approval.ask.resolve('rejected')
-        await this.deps.enqueueNotice(chatId, MSG.APPROVAL_REJECTED)
+        await this.deps.enqueueNotice(ref, MSG.APPROVAL_REJECTED)
       }
       return
     }
-    await this.deps.enqueueNotice(chatId, MSG.APPROVAL_TIP)
+    await this.deps.enqueueNotice(ref, MSG.APPROVAL_TIP)
   }
 
   private clearApprovalKeyboard(chatId: number, pending: TgPendingApproval): void {
@@ -172,28 +197,28 @@ export class ApprovalsBoard {
   // ── 入口方法（bridge 调用）──────────────────────────────────────────────────
 
   /** handleCallback 的 APPROVAL_CB 分支（原 handleApprovalCallback）。 */
-  async handleCallback(chatId: number, callbackId: string, data: string): Promise<void> {
-    const pending = this.pendingApprovalsTG.get(String(chatId))
+  async handleCallback(ref: ChatRef, callbackId: string, data: string): Promise<void> {
+    const pending = this.pendingApprovalsTG.get(convKey(ref.chatId, ref.threadId))
     if (!pending || pending.ask.answered) {
       await this.deps.client.answerCallbackQuery(callbackId, MSG.APPROVAL_CLOSED)
       return
     }
     const allow = data.slice(APPROVAL_CB.length) === '1'
     pending.ask.answered = true
-    for (const [cid, p] of [...this.pendingApprovalsTG]) {
+    for (const [key, p] of [...this.pendingApprovalsTG]) {
       if (p.ask !== pending.ask) continue
-      this.pendingApprovalsTG.delete(cid)
-      if (cid !== String(chatId)) this.clearApprovalKeyboard(Number(cid), p)
+      this.pendingApprovalsTG.delete(key)
+      if (key !== convKey(ref.chatId, ref.threadId)) this.clearApprovalKeyboard(p.chatId, p)
     }
-    this.clearApprovalKeyboard(chatId, pending)
+    this.clearApprovalKeyboard(ref.chatId, pending)
     if (allow) {
       pending.ask.resolve('allowed-once')
       await this.deps.client.answerCallbackQuery(callbackId, '✅ 已允许')
-      await this.deps.enqueueNotice(chatId, MSG.APPROVAL_ALLOWED(pending.toolName))
+      await this.deps.enqueueNotice(ref, MSG.APPROVAL_ALLOWED(pending.toolName))
     } else {
       pending.ask.resolve('rejected')
       await this.deps.client.answerCallbackQuery(callbackId, '⛔ 已拒绝')
-      await this.deps.enqueueNotice(chatId, MSG.APPROVAL_REJECTED)
+      await this.deps.enqueueNotice(ref, MSG.APPROVAL_REJECTED)
     }
   }
 
@@ -201,10 +226,10 @@ export class ApprovalsBoard {
    * processUpdate 的 'plain' 分支：若该聊天有待审批请求，'A'/'B' 文本回答允许/
    * 拒绝，其余提示用法。返回是否消费了该文本。
    */
-  async consumeText(chatId: number, text: string): Promise<boolean> {
-    const approval = this.pendingApprovalsTG.get(String(chatId))
+  async consumeText(ref: ChatRef, text: string): Promise<boolean> {
+    const approval = this.pendingApprovalsTG.get(convKey(ref.chatId, ref.threadId))
     if (!approval) return false
-    await this.handleTgApproval(chatId, approval, text)
+    await this.handleTgApproval(ref, approval, text)
     return true
   }
 
@@ -212,13 +237,14 @@ export class ApprovalsBoard {
    * processUpdate 的 'cancel' 分支：关闭该聊天的 TG 审批通道（清 pending + 键盘）。
    * 返回是否确实有审批被关闭。
    */
-  cancelForChat(chatId: number): boolean {
-    const approval = this.pendingApprovalsTG.get(String(chatId))
+  cancelForChat(ref: ChatRef): boolean {
+    const key = convKey(ref.chatId, ref.threadId)
+    const approval = this.pendingApprovalsTG.get(key)
     if (!approval) return false
-    this.pendingApprovalsTG.delete(String(chatId))
+    this.pendingApprovalsTG.delete(key)
     // Track R 阶段 3：/cancel 关闭审批通道，移除 abort 监听器。
     approval.ask.detach?.()
-    this.clearApprovalKeyboard(chatId, approval)
+    this.clearApprovalKeyboard(ref.chatId, approval)
     return true
   }
 

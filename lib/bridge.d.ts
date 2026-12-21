@@ -30,6 +30,12 @@ export interface TelegramBridgeOptions {
      */
     topicsMode?: boolean;
     /**
+     * 私聊话题运行时是否激活（D2）。阶段 2 默认 false——入站 thread 一律归一为
+     * undefined，行为与旧版逐字一致；阶段 3 激活成功后置 true。测试可经此构造
+     * 项直接置 true 模拟话题路由（生产路径不传，由激活逻辑决定）。
+     */
+    topicsActive?: boolean;
+    /**
      * How long a finished session must stay idle before the bot announces it.
      * Tests set this to 0; production uses the default.
      */
@@ -73,8 +79,21 @@ export declare class TelegramBridge {
     private readonly bindings;
     /** 选择器（Track R 阶段 2）：pickers/pendingModels/titleCache 所有权与选择器发送已迁至 PickersBoard。 */
     private readonly pickers;
-    /** chatId → ждём путь нового проекта следующим сообщением. */
+    /**
+     * convKey → ждём путь нового проекта следующим сообщением（阶段 2 话题化：
+     * /newproject 等待路径按当前对话 convKey，主线程为 `chatId:0`）。
+     */
     private readonly pendingProject;
+    /**
+     * 私聊话题状态（阶段 2 引入，随 bindings 文件 `topics` 键持久化）。阶段 2
+     * 只读写；阶段 3 的话题运行时（激活/总览板/迁移）才使用。
+     */
+    private topics?;
+    /**
+     * 私聊话题运行时是否激活（D2）。阶段 2 默认 false；阶段 3 激活成功置 true。
+     * false 时入站 thread 归一为 undefined、出站强制不带 thread（normalizeRef）。
+     */
+    private readonly topicsActive;
     /** chatId → какие события присылать: всё, только ошибки или ничего. */
     private readonly notifyPrefs;
     /** chatId → за какими сессиями следить: только за привязанной или за всеми. */
@@ -223,11 +242,24 @@ export declare class TelegramBridge {
     /** Chat remembering: any authorized contact may receive notifications. */
     private rememberChat;
     /**
-     * H4: does this chat actually own (is bound to) this session? The single
-     * ownership predicate every notification action is checked against —
+     * H4: does this conversation actually own (is bound to) this session? The
+     * single ownership predicate every notification action is checked against —
      * callback buttons, entry-point guards and the nonce table alike.
+     *
+     * 阶段 2 话题化：按当前对话 convKey 精确查。D16 回滚折叠：topicsActive=false
+     * 且主线程槽位（:0）无绑定时，退回同 chatId 下 threadId 最小的话题绑定（仅
+     * 运行时解析，不写回磁盘）——阶段 2 默认无话题绑定，该分支实际不触发；阶段 3
+     * 话题绑定存在时为 legacy 按钮/命令提供兼容。
      */
     private ownsSession;
+    /**
+     * 出站目标归一化（D2）：topicsActive=false 时强制 threadId=undefined——即使
+     * Binding 残留 threadId 也不带 message_thread_id（话题未开/已关时避免报错，
+     * 退回主线程槽位）。激活后原样返回。所有「从 Binding 派生出站目标」的注入
+     * （targetsFor/boundChatsFor/lifecycleTargets）都经此归一化，保证关闭话题时
+     * 行为与旧版逐字一致。
+     */
+    private normalizeRef;
     private pollLoop;
     /**
      * Send a notice; a leading `> ` keeps the quote look via a plain-text `> `

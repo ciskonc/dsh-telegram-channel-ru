@@ -50,7 +50,7 @@ export declare class DeliveryLayer {
      * M7：先渲染后切分。renderHtmlChunks 保证每块 UTF-16 长度 ≤ maxMessageLength，
      * 避免「先切 markdown 再渲染」时 HTML 转义膨胀超限、被 Telegram 拒收而整条丢失。
      */
-    deliverHtml(chatId: number, markdown: string): Promise<void>;
+    deliverHtml(chatId: number, markdown: string, messageThreadId?: number): Promise<void>;
     /**
      * 渲染 markdown 并以 rich 优先投递；Rich Message API 不可用或持久失败时整体
      * 降级 HTML。迁自 bridge.deliver（Track R 阶段 3），行为逐字不变：
@@ -59,18 +59,21 @@ export declare class DeliveryLayer {
      *   覆盖、saveBindings），改走 deliverHtml；
      * - rich 持久失败 → 记日志后降级 HTML，不丢消息。
      */
-    deliverRich(chatId: number, markdown: string): Promise<void>;
+    deliverRich(chatId: number, markdown: string, messageThreadId?: number): Promise<void>;
     /** HTML 发送；失败去标签降级为纯文本（与 deliverHtml 的 fallback 一致）。 */
-    sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup): Promise<void>;
+    sendHtml(chatId: number, html: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void>;
     /**
      * Send a notice; a leading `> ` keeps the quote look via a plain-text `> `
      * prefix. NB: NOT `<blockquote>` HTML — older Telegram clients cannot render
      * the blockquote entity at all and show the whole message as “not supported”.
      * Falls back to plain text when the send fails — a notice is never lost.
      */
-    deliverNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup): Promise<void>;
-    /** Serialized per-chat notice chain — bursts can't race into Telegram 429s. */
-    enqueueNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup): Promise<void>;
+    deliverNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void>;
+    /**
+     * Serialized per-chat notice chain — bursts can't race into Telegram 429s.
+     * 队列键保持 chat 级（同 chat 的通知串行，防 429）；threadId 只影响投递目标。
+     */
+    enqueueNotice(chatId: number, text: string, keyboard?: InlineKeyboardMarkup, messageThreadId?: number): Promise<void>;
     /** bridge stop() 时清空通知队列（原 bridge.noticeQueue.clear()）。 */
     clearNotices(): void;
 }

@@ -379,7 +379,8 @@ test('M6：同一快照内点击正常（/sessions → 工作区 → 会话 → 
   await bindViaPicker(h)
   assert.ok(h.sent.some((m) => m.text.startsWith('会话已绑定')), 'same-snapshot click binds')
   const bindings = (h.bridge as unknown as { bindings: Map<string, unknown> }).bindings
-  assert.ok(bindings.has('10'), 'binding is recorded')
+  // 阶段 2 话题化：绑定键为 convKey（主线程 = "10:0"）。
+  assert.ok(bindings.has('10:0'), 'binding is recorded')
 })
 
 test('M6：eff:<token> 切换成功后旧 model token 失效', async (t) => {

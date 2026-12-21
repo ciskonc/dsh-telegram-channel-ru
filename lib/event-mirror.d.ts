@@ -28,6 +28,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session/types';
 import type { InlineKeyboardMarkup } from './client.js';
 import type { PushMode } from './config.js';
 import type { ActivityCardBoard } from './activity-card.js';
+import { type ChatRef } from './topic-key.js';
 /** 会话事件源的结构镜像（只读 id；bridge 经 cordis 'session/event' 传入）。 */
 export interface MirroredSession {
     id: unknown;
@@ -53,34 +54,32 @@ export interface EventMirrorDeps {
     isStopped: () => boolean;
     /** Is this the log of a subagent's own run (bridge subagentSessions/catalog). */
     isSubagentSession: (sessionId: string, session?: unknown) => boolean;
-    /** Chats bound to a session (content mirror audience). */
-    targetsFor: (sessionId: string) => Array<{
-        chatId: number;
-    }>;
-    /** Chats that must hear lifecycle events (bound + /notify every, 阶段 3 notice). */
-    lifecycleTargetsFor: (sessionId: string) => number[];
-    startTypingHeartbeat: (chatId: number) => void;
-    stopTypingHeartbeat: (chatId: number) => void;
+    /** Conversations bound to a session (content mirror audience; 阶段 2 话题化，带 threadId）. */
+    targetsFor: (sessionId: string) => ChatRef[];
+    /** Conversations that must hear lifecycle events (bound + /notify every; 带 threadId）. */
+    lifecycleTargetsFor: (sessionId: string) => ChatRef[];
+    startTypingHeartbeat: (ref: ChatRef) => void;
+    stopTypingHeartbeat: (ref: ChatRef) => void;
     /** Whether this chat mirrors the model's reasoning (bridge reasoningPrefs). */
     showReasoning: (chatId: number) => boolean;
     /** Per-chat notification mode (bridge notifyPrefs). */
     notificationMode: (chatId: number) => 'all' | 'errors' | 'off';
     /** Announce "session completed" after the idle window (bridge, 阶段 3). */
-    scheduleCompletionNotice: (sessionId: string, chatId: number, label: string, startsAtSchedule: number) => void;
+    scheduleCompletionNotice: (sessionId: string, ref: ChatRef, label: string, startsAtSchedule: number) => void;
     /** Notification keyboard with opaque nonce buttons (bridge, 阶段 3). */
-    turnNoticeKeyboard: (sessionId: string, kind: 'error' | 'completed' | 'max-tokens', chatId: number) => InlineKeyboardMarkup | undefined;
+    turnNoticeKeyboard: (sessionId: string, kind: 'error' | 'completed' | 'max-tokens', ref: ChatRef) => InlineKeyboardMarkup | undefined;
     /** Human name of a session for lifecycle notices (bridge catalog/bindings). */
     sessionLabelFor: (sessionId: string) => Promise<string>;
     /** Whether the catalog already knows this session (bridge lastCatalog). */
     catalogHasSession: (sessionId: string) => boolean;
     /** Warm the catalog when a finished session is unknown to it (bridge). */
     prefetchCatalog: () => void;
-    /** Serialized per-chat notice chain (bridge DeliveryLayer). */
-    enqueueNotice: (chatId: number, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>;
-    /** Deliver rendered markdown as a notifying message (bridge deliver). */
-    deliver: (chatId: number, markdown: string) => Promise<void>;
-    /** Send pre-rendered HTML (bridge DeliveryLayer.sendHtml). */
-    sendHtml: (chatId: number, html: string) => Promise<void>;
+    /** Serialized per-chat notice chain (bridge DeliveryLayer); thread-aware. */
+    enqueueNotice: (ref: ChatRef, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>;
+    /** Deliver rendered markdown as a notifying message (bridge deliver); thread-aware. */
+    deliver: (ref: ChatRef, markdown: string) => Promise<void>;
+    /** Send pre-rendered HTML (bridge DeliveryLayer.sendHtml); thread-aware. */
+    sendHtml: (ref: ChatRef, html: string) => Promise<void>;
 }
 /**
  * The event mirror: normalizes host session events and mirrors lifecycle,

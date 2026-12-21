@@ -22,6 +22,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { type CatalogSnapshot } from './catalog.js';
 import type { StatusRuntime, StatusWorkspace } from './status.js';
 import type { Binding } from './bindings-store.js';
+import { type ChatRef } from './topic-key.js';
 export interface SessionOpsDeps {
     /** Cordis context for agents / loadCatalog / resolveSessionTitle / describeAgent / serviceOf. */
     ctx: Context;
@@ -72,12 +73,15 @@ export declare class SessionOps {
      */
     isSubagentSessionId(sessionId: string, session?: unknown): boolean;
     /**
-     * H4: chats actually bound to this session — the answer surface for
+     * H4: conversations actually bound to this session — the answer surface for
      * ask_user_question and approvals. Broadcast observers (/notify every) are
      * deliberately excluded: answerable buttons must never reach a chat that
      * does not own the session.
+     *
+     * 阶段 2 话题化：返回 ChatRef[]（带 Binding.threadId）；是否真正带 thread
+     * 出站由 bridge 注入层的 normalizeRef 决定（topicsActive=false 时强制不带）。
      */
-    boundChatsFor(sessionId: string): number[];
+    boundChatsFor(sessionId: string): ChatRef[];
     /** 目录是否已收录该会话（EventMirror 的 catalogHasSession 注入用）。 */
     catalogHasSession(sessionId: string): boolean;
     /** 丢弃目录缓存（unarchive 后会话列表变化，下次解析重取）。 */

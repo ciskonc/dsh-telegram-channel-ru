@@ -18,6 +18,7 @@ import {
   prunePeople,
   resolveBindingsPath,
   type BindingsState,
+  type TopicsState,
 } from '../src/bindings-store.ts'
 
 // Track R 阶段 1：新模块（render/polling/bindings-store/host-api）的直接行为锁定。
@@ -312,6 +313,7 @@ test('prunePeople：过期项删除；超 PEOPLE_MAX 按 at 最旧淘汰', () =>
 
 function makeState(overrides: Partial<BindingsState> = {}): BindingsState {
   let offset: number | undefined
+  let topics: TopicsState | undefined
   return {
     bindings: new Map(),
     renderPrefs: new Map(),
@@ -323,13 +325,15 @@ function makeState(overrides: Partial<BindingsState> = {}): BindingsState {
     people: new Map(),
     getOffset: () => offset,
     setOffset: (v) => { offset = v },
+    getTopics: () => topics,
+    setTopics: (v) => { topics = v },
     ...overrides,
   }
 }
 
 const noopLog = { info: () => {}, warn: () => {}, redact: (v: unknown) => String(v) }
 
-test('applyBindingsData：legacy 平铺绑定 + H5 非正 chatId 跳过', () => {
+test('applyBindingsData：legacy 平铺绑定 + H5 非正 chatId 跳过 + 裸键归一化为 convKey', () => {
   const state = makeState()
   applyBindingsData({
     // legacy：顶层直接是 chatId → binding（无 bindings 包裹）
@@ -338,7 +342,10 @@ test('applyBindingsData：legacy 平铺绑定 + H5 非正 chatId 跳过', () => 
     '0': { sessionId: 's-zero' }, // H5：0 跳过
   }, state, noopLog)
   assert.equal(state.bindings.size, 1, '仅保留合法绑定')
-  assert.deepEqual(state.bindings.get('10'), { chatId: 10, sessionId: 's-10', label: 'A' })
+  // 阶段 2 键归一化：旧裸数字键 "10" 加载后写为 convKey "10:0"（主线程槽位），
+  // 与开启话题模式后的新键格式一致；Binding 无 threadId（主线程）。
+  assert.deepEqual(state.bindings.get('10:0'), { chatId: 10, sessionId: 's-10', label: 'A' })
+  assert.equal(state.bindings.has('10'), false, '旧裸键不再保留')
 })
 
 test('applyBindingsData：构造 offset 优先于文件 offset；文件 offset 仅在构造未提供时生效', () => {

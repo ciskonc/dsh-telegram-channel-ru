@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto'
 import { MSG, LAST_CB, NOTICE_ACT_CB } from './commands.js'
 import type { InlineKeyboardMarkup } from './client.js'
 import type { Binding } from './bindings-store.js'
+import { convKey, targetOf, type ChatRef } from './topic-key.js'
 
 /**
  * H4：通知操作按钮（nt:act:<nonce>）的 nonce 表策略。nonce 不透明、不内嵌
@@ -36,6 +37,11 @@ const NOTICE_ACTIONS_MAX = 500
 /** nonce → 通知按钮承诺的动作（H4 表条目）。 */
 export interface NoticeActionEntry {
   chatId: number
+  /**
+   * 发按钮时的话题（阶段 2 话题化）：H4 点击校验必须 chatId 与 threadId
+   * 同时匹配——A 话题发的 nonce 在 B 话题点击按过期处理。主线程为 undefined。
+   */
+  threadId?: number
   sessionId: string
   kind: 'retry' | 'continue' | 'hist'
   expiresAt: number
@@ -58,8 +64,8 @@ export interface NoticeActionsDeps {
   completionNoticeDelayMs: number
   /** 是否子代理会话（bridge subagentSessions/catalog；子代理不广播）。 */
   isSubagentSession: (sessionId: string) => boolean
-  /** 串行通知链（bridge DeliveryLayer.enqueueNotice）。 */
-  enqueueNotice: (chatId: number, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>
+  /** 串行通知链（bridge DeliveryLayer.enqueueNotice）；thread-aware。 */
+  enqueueNotice: (ref: ChatRef, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>
 }
 
 /**
@@ -111,7 +117,7 @@ export class NoticeActions {
    * table. TTL 24h; the table is capped (expired entries are pruned first,
    * then the oldest inserted entry is evicted).
    */
-  private issueNoticeNonce(chatId: number, sessionId: string, kind: 'retry' | 'continue' | 'hist'): string {
+  private issueNoticeNonce(ref: ChatRef, sessionId: string, kind: 'retry' | 'continue' | 'hist'): string {
     this.pruneNoticeActions()
     while (this.noticeActions.size >= NOTICE_ACTIONS_MAX) {
       const oldest = this.noticeActions.keys().next().value
@@ -119,30 +125,37 @@ export class NoticeActions {
       this.noticeActions.delete(oldest)
     }
     const nonce = randomUUID().replace(/-/g, '').slice(0, 12)
-    this.noticeActions.set(nonce, { chatId, sessionId, kind, expiresAt: Date.now() + NOTICE_ACTIONS_TTL_MS })
+    this.noticeActions.set(nonce, {
+      chatId: ref.chatId,
+      ...(ref.threadId === undefined ? {} : { threadId: ref.threadId }),
+      sessionId,
+      kind,
+      expiresAt: Date.now() + NOTICE_ACTIONS_TTL_MS,
+    })
     return nonce
   }
 
   turnNoticeKeyboard(
     sessionId: string,
     kind: 'error' | 'completed' | 'max-tokens',
-    chatId: number,
+    ref: ChatRef,
   ): InlineKeyboardMarkup | undefined {
     const rows: Array<Array<{ text: string; callback_data: string }>> = []
-    // H4: actionable buttons are only issued to the chat actually bound to the
-    // session. Broadcast observers (/notify every) get the read-only
-    // "last answer" button and nothing that could act on a session they do
-    // not own. Buttons carry an opaque nonce, never the raw sessionId.
-    const owns = this.deps.bindings.get(String(chatId))?.sessionId === sessionId
+    // H4: actionable buttons are only issued to the conversation actually
+    // bound to the session (convKey 精确匹配，阶段 2 话题化). Broadcast
+    // observers (/notify every) get the read-only "last answer" button and
+    // nothing that could act on a session they do not own. Buttons carry an
+    // opaque nonce, never the raw sessionId.
+    const owns = this.deps.bindings.get(convKey(ref.chatId, ref.threadId))?.sessionId === sessionId
     if (kind === 'error' && owns && this.deps.lastPromptBySession.has(sessionId)) {
-      rows.push([{ text: MSG.RETRY_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'retry')}` }])
+      rows.push([{ text: MSG.RETRY_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(ref, sessionId, 'retry')}` }])
     }
     if (kind === 'max-tokens' && owns) {
-      rows.push([{ text: MSG.CONTINUE_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'continue')}` }])
+      rows.push([{ text: MSG.CONTINUE_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(ref, sessionId, 'continue')}` }])
     }
     rows.push([{ text: MSG.NTF_LAST_BUTTON, callback_data: LAST_CB }])
     if (kind === 'completed' && owns) {
-      rows.push([{ text: MSG.NTF_HIST_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(chatId, sessionId, 'hist')}` }])
+      rows.push([{ text: MSG.NTF_HIST_BUTTON, callback_data: `${NOTICE_ACT_CB}${this.issueNoticeNonce(ref, sessionId, 'hist')}` }])
     }
     return { inline_keyboard: rows }
   }
@@ -169,7 +182,7 @@ export class NoticeActions {
    */
   scheduleCompletionNotice(
     sessionId: string,
-    chatId: number,
+    ref: ChatRef,
     label: string,
     startsAtSchedule: number,
   ): void {
@@ -180,7 +193,7 @@ export class NoticeActions {
       if (pending.size === 0) this.completionNotices.delete(sessionId)
       const counter = this.deps.turnCounters.get(sessionId)
       if (counter !== undefined && counter.starts > startsAtSchedule) return
-      this.deps.enqueueNotice(chatId, `✅ 会话已完成 — ${label}`, this.turnNoticeKeyboard(sessionId, 'completed', chatId))
+      this.deps.enqueueNotice(ref, `✅ 会话已完成 — ${label}`, this.turnNoticeKeyboard(sessionId, 'completed', ref))
     }, this.deps.completionNoticeDelayMs)
     if (typeof (timer as { unref?: () => void }).unref === 'function') {
       (timer as { unref: () => void }).unref()
@@ -200,19 +213,30 @@ export class NoticeActions {
    * is explicitly bound to it (which the bot never creates), so subagents stay
    * invisible on the phone.
    */
-  lifecycleTargets(sessionId: string): number[] {
-    const chats = new Set<number>()
+  /**
+   * Lifecycle targets as conversation refs (阶段 2 话题化): bound chats carry
+   * their Binding.threadId (the topic the session is bound in); broadcast
+   * observers (/notify every) target the main thread (threadId undefined —
+   * 阶段 3 会改投总览话题). Deduplicated by convKey so the same conversation
+   * is never notified twice.
+   */
+  lifecycleTargets(sessionId: string): ChatRef[] {
+    const targets = new Map<string, ChatRef>()
     for (const b of this.deps.bindings.values()) {
       // H5: never notify a non-positive chat id.
-      if (b.sessionId === sessionId && b.chatId > 0) chats.add(b.chatId)
+      if (b.sessionId === sessionId && b.chatId > 0) {
+        targets.set(convKey(b.chatId, b.threadId), targetOf(b))
+      }
     }
     const broadcast = !this.deps.isSubagentSession(sessionId)
     for (const chatId of this.deps.knownChats) {
       if (chatId <= 0) continue
       if (this.deps.notifyPrefs.get(String(chatId)) === 'off') continue
-      if (broadcast && this.notifyScopeFor(chatId) === 'every') chats.add(chatId)
+      if (broadcast && this.notifyScopeFor(chatId) === 'every') {
+        targets.set(convKey(chatId, undefined), { chatId })
+      }
     }
-    return [...chats]
+    return [...targets.values()]
   }
 
   notifyScopeFor(chatId: number): 'bound' | 'every' {

@@ -258,7 +258,8 @@ test('H4: with the default bound scope another user session stays private', asyn
   const s = h4Setup()
   try {
     // Person 10 binds session A; person 12 stays unbound.
-    s.bindings.set('10', { chatId: 10, sessionId: 'sess-a', label: '会话A' })
+    // 阶段 2 话题化：绑定键为 convKey（主线程 = "10:0"）。
+    s.bindings.set('10:0', { chatId: 10, sessionId: 'sess-a', label: '会话A' })
     await s.bridge.processUpdate(messageUpdate(12, 12, '/help'))
     await s.emit('sess-a', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
     assert.ok(
@@ -277,7 +278,8 @@ test('H4: with the default bound scope another user session stays private', asyn
 test('H4: /notify every gives another user a read-only notice without action buttons', async () => {
   const s = h4Setup()
   try {
-    s.bindings.set('10', { chatId: 10, sessionId: 'sess-a', label: '会话A' })
+    // 阶段 2 话题化：绑定键为 convKey（主线程 = "10:0"）。
+    s.bindings.set('10:0', { chatId: 10, sessionId: 'sess-a', label: '会话A' })
     await s.bridge.processUpdate(messageUpdate(12, 12, '/notify every'))
     await s.emit('sess-a', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
     const observer = s.sent.find((m) => m.chatId === 12 && m.text.includes('会话已完成'))

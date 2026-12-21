@@ -8,6 +8,7 @@
  * sendChatAction），runStop 经 stopAll() 清理。本模块不得 import bridge。
  */
 import type { TelegramClientLike } from './client.js'
+import { convKey, type ChatRef } from './topic-key.js'
 
 export interface TypingHeartbeatsDeps {
   /** Telegram client used for sendChatAction（bridge 注入）。 */
@@ -15,32 +16,34 @@ export interface TypingHeartbeatsDeps {
 }
 
 /**
- * Per-chat typing heartbeat board：heartbeats Map 所有权与 start/stop/stopAll
- * 语义自 bridge 原样迁出，行为不变。
+ * Per-conversation typing heartbeat board（阶段 2 话题化）：heartbeats Map
+ * 以 convKey 为键，start/stop/stopAll 语义自 bridge 迁出。同 chatId 的不同
+ * 话题各跑各的心跳，互不顶掉；typing 落在正确话题内。
  */
 export class TypingHeartbeats {
   private readonly deps: TypingHeartbeatsDeps
-  /** chatId → typing heartbeat interval handle */
+  /** convKey → typing heartbeat interval handle */
   private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>()
 
   constructor(deps: TypingHeartbeatsDeps) {
     this.deps = deps
   }
 
-  start(chatId: number): void {
-    this.stop(chatId)
+  start(ref: ChatRef): void {
+    this.stop(ref)
     const send = (): void => {
-      void this.deps.client.sendChatAction(chatId, 'typing').catch(() => {})
+      void this.deps.client.sendChatAction(ref.chatId, 'typing', ref.threadId).catch(() => {})
     }
     send()
-    this.heartbeats.set(String(chatId), setInterval(send, 4000))
+    this.heartbeats.set(convKey(ref.chatId, ref.threadId), setInterval(send, 4000))
   }
 
-  stop(chatId: number): void {
-    const h = this.heartbeats.get(String(chatId))
+  stop(ref: ChatRef): void {
+    const key = convKey(ref.chatId, ref.threadId)
+    const h = this.heartbeats.get(key)
     if (h) {
       clearInterval(h)
-      this.heartbeats.delete(String(chatId))
+      this.heartbeats.delete(key)
     }
   }
 

@@ -33,6 +33,7 @@ import { debugLog } from './host-api.js'
 import { spoilerBlock } from './render.js'
 import { MSG } from './commands.js'
 import { boundedSet, CACHE_LIMIT } from './bounded.js'
+import { convKey, type ChatRef } from './topic-key.js'
 
 /** 会话事件源的结构镜像（只读 id；bridge 经 cordis 'session/event' 传入）。 */
 export interface MirroredSession {
@@ -93,32 +94,32 @@ export interface EventMirrorDeps {
   isStopped: () => boolean
   /** Is this the log of a subagent's own run (bridge subagentSessions/catalog). */
   isSubagentSession: (sessionId: string, session?: unknown) => boolean
-  /** Chats bound to a session (content mirror audience). */
-  targetsFor: (sessionId: string) => Array<{ chatId: number }>
-  /** Chats that must hear lifecycle events (bound + /notify every, 阶段 3 notice). */
-  lifecycleTargetsFor: (sessionId: string) => number[]
-  startTypingHeartbeat: (chatId: number) => void
-  stopTypingHeartbeat: (chatId: number) => void
+  /** Conversations bound to a session (content mirror audience; 阶段 2 话题化，带 threadId）. */
+  targetsFor: (sessionId: string) => ChatRef[]
+  /** Conversations that must hear lifecycle events (bound + /notify every; 带 threadId）. */
+  lifecycleTargetsFor: (sessionId: string) => ChatRef[]
+  startTypingHeartbeat: (ref: ChatRef) => void
+  stopTypingHeartbeat: (ref: ChatRef) => void
   /** Whether this chat mirrors the model's reasoning (bridge reasoningPrefs). */
   showReasoning: (chatId: number) => boolean
   /** Per-chat notification mode (bridge notifyPrefs). */
   notificationMode: (chatId: number) => 'all' | 'errors' | 'off'
   /** Announce "session completed" after the idle window (bridge, 阶段 3). */
-  scheduleCompletionNotice: (sessionId: string, chatId: number, label: string, startsAtSchedule: number) => void
+  scheduleCompletionNotice: (sessionId: string, ref: ChatRef, label: string, startsAtSchedule: number) => void
   /** Notification keyboard with opaque nonce buttons (bridge, 阶段 3). */
-  turnNoticeKeyboard: (sessionId: string, kind: 'error' | 'completed' | 'max-tokens', chatId: number) => InlineKeyboardMarkup | undefined
+  turnNoticeKeyboard: (sessionId: string, kind: 'error' | 'completed' | 'max-tokens', ref: ChatRef) => InlineKeyboardMarkup | undefined
   /** Human name of a session for lifecycle notices (bridge catalog/bindings). */
   sessionLabelFor: (sessionId: string) => Promise<string>
   /** Whether the catalog already knows this session (bridge lastCatalog). */
   catalogHasSession: (sessionId: string) => boolean
   /** Warm the catalog when a finished session is unknown to it (bridge). */
   prefetchCatalog: () => void
-  /** Serialized per-chat notice chain (bridge DeliveryLayer). */
-  enqueueNotice: (chatId: number, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>
-  /** Deliver rendered markdown as a notifying message (bridge deliver). */
-  deliver: (chatId: number, markdown: string) => Promise<void>
-  /** Send pre-rendered HTML (bridge DeliveryLayer.sendHtml). */
-  sendHtml: (chatId: number, html: string) => Promise<void>
+  /** Serialized per-chat notice chain (bridge DeliveryLayer); thread-aware. */
+  enqueueNotice: (ref: ChatRef, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>
+  /** Deliver rendered markdown as a notifying message (bridge deliver); thread-aware. */
+  deliver: (ref: ChatRef, markdown: string) => Promise<void>
+  /** Send pre-rendered HTML (bridge DeliveryLayer.sendHtml); thread-aware. */
+  sendHtml: (ref: ChatRef, html: string) => Promise<void>
 }
 
 /**
@@ -176,8 +177,8 @@ export class EventMirror {
       this.deps.busySessions.add(id)
       for (const b of targets) {
         // `stream` mode has no card; it sends per-process messages instead.
-        if (this.deps.pushMode !== 'stream') this.deps.activity.startActivity(b.chatId, '⏳ 思考中…')
-        this.deps.startTypingHeartbeat(b.chatId)
+        if (this.deps.pushMode !== 'stream') this.deps.activity.startActivity(b, '⏳ 思考中…')
+        this.deps.startTypingHeartbeat(b)
       }
       return
     }
@@ -186,19 +187,22 @@ export class EventMirror {
       await this.flushReasoning(id)
       this.deps.busySessions.delete(id)
       this.thinkingSessions.delete(id)
-      for (const b of targets) this.deps.stopTypingHeartbeat(b.chatId)
+      for (const b of targets) this.deps.stopTypingHeartbeat(b)
       if (!this.deps.catalogHasSession(id)) this.deps.prefetchCatalog()
       const label = await this.deps.sessionLabelFor(id)
       // Abnormal endings (API failure / abort / crash-recovery) must be
       // visible on the phone — previously they ended in silence.
       const reason = event.data?.reason as { kind?: string; error?: { message?: string; code?: string }; reason?: { kind?: string } } | undefined
       const kind = reason?.kind
-      const lifecycleSet = new Set(lifecycle)
-      for (const chatId of lifecycleSet) {
+      // 阶段 2 话题化：lifecycle 目标是 ChatRef[]（notice-actions 已按 convKey 去重）；
+      // 这里再按 convKey 防御性去重，保证同一对话只收一条通知。
+      const lifecycleSet = new Map<string, ChatRef>()
+      for (const t of lifecycle) lifecycleSet.set(convKey(t.chatId, t.threadId), t)
+      for (const target of lifecycleSet.values()) {
         // Card modes finish here: drop the silent progress card and send the
         // accumulated answer as one notifying message (Markdown rendered).
         if (this.deps.pushMode !== 'stream') {
-          const card = this.deps.activity.get(chatId)
+          const card = this.deps.activity.get(target)
           if (card !== undefined) {
             const finalText = card.stream
             // Snapshot the collected reasoning BEFORE disposeCard drops the
@@ -208,28 +212,28 @@ export class EventMirror {
             // never became visible before the card was deleted — without this
             // the user never sees the thought at all.
             const reasoningBlocks = card.reasoningBlocks.slice()
-            await this.deps.activity.disposeCard(chatId)
+            await this.deps.activity.disposeCard(target)
             if (this.deps.pushMode === 'edit') {
-              for (const html of reasoningBlocks) await this.deps.sendHtml(chatId, html)
+              for (const html of reasoningBlocks) await this.deps.sendHtml(target, html)
             }
-            if (finalText.trim().length > 0) await this.deps.deliver(chatId, finalText)
+            if (finalText.trim().length > 0) await this.deps.deliver(target, finalText)
           }
         }
-        const mode = this.deps.notificationMode(chatId)
+        const mode = this.deps.notificationMode(target.chatId)
         if (mode === 'off') continue
         if (kind === 'error') {
-          this.deps.enqueueNotice(chatId, `${describeTurnError(reason?.error)}\n会话：${label}`, this.deps.turnNoticeKeyboard(id, 'error', chatId))
+          void this.deps.enqueueNotice(target, `${describeTurnError(reason?.error)}\n会话：${label}`, this.deps.turnNoticeKeyboard(id, 'error', target))
         } else if (kind === 'completed') {
-          if (mode === 'all') this.deps.scheduleCompletionNotice(id, chatId, label, startsAtEntry)
+          if (mode === 'all') this.deps.scheduleCompletionNotice(id, target, label, startsAtEntry)
         } else if (kind === 'max-tokens') {
-          this.deps.enqueueNotice(chatId, `⚠️ 已达到输出 Token 上限 —— 本轮已结束\n会话：${label}`, this.deps.turnNoticeKeyboard(id, 'max-tokens', chatId))
+          void this.deps.enqueueNotice(target, `⚠️ 已达到输出 Token 上限 —— 本轮已结束\n会话：${label}`, this.deps.turnNoticeKeyboard(id, 'max-tokens', target))
         } else if (kind === 'blocked') {
-          this.deps.enqueueNotice(chatId, `⛔ 本轮被宿主阻止（会话已归档或工作已停止）\n会话：${label}`)
+          void this.deps.enqueueNotice(target, `⛔ 本轮被宿主阻止（会话已归档或工作已停止）\n会话：${label}`)
         } else if (kind === 'aborted') {
           const manual = reason?.reason?.kind === 'user'
-          if (mode === 'all') this.deps.enqueueNotice(chatId, manual ? `⏹ 本轮已手动停止 — ${label}` : `⏹ 本轮已中断 — ${label}`)
+          if (mode === 'all') void this.deps.enqueueNotice(target, manual ? `⏹ 本轮已手动停止 — ${label}` : `⏹ 本轮已中断 — ${label}`)
         } else if (kind === 'interrupted') {
-          this.deps.enqueueNotice(chatId, `⚠️ 会话意外中断：异常终止（崩溃后恢复），本轮标记为中断\n会话：${label}`)
+          void this.deps.enqueueNotice(target, `⚠️ 会话意外中断：异常终止（崩溃后恢复），本轮标记为中断\n会话：${label}`)
         }
       }
       return
@@ -260,14 +264,14 @@ export class EventMirror {
       for (const b of targets) {
         if (this.deps.pushMode === 'stream') {
           // Per-process mode: every tool call is its own message.
-          await this.deps.sendHtml(b.chatId, spoilerBlock(`🛠 ${String(name)}`, detail))
+          await this.deps.sendHtml(b, spoilerBlock(`🛠 ${String(name)}`, detail))
         } else if (this.deps.pushMode === 'edit') {
           // One line first; the result fills in the summary when it arrives.
-          await this.deps.activity.addActivityBlock(b.chatId, spoilerBlock(`🛠 ${String(name)}`, detail), callId, detail)
-          this.deps.activity.activityFor(b.chatId).toolCount += 1
+          await this.deps.activity.addActivityBlock(b, spoilerBlock(`🛠 ${String(name)}`, detail), callId, detail)
+          this.deps.activity.activityFor(b).toolCount += 1
         } else {
           // result mode: the card stays a single silent status line.
-          const card = this.deps.activity.get(b.chatId)
+          const card = this.deps.activity.get(b)
           if (card !== undefined) card.toolCount += 1
         }
       }
@@ -287,16 +291,16 @@ export class EventMirror {
         for (const b of targets) {
           if (!this.deps.showReasoning(b.chatId)) continue
           if (this.deps.pushMode === 'stream') {
-            await this.deps.sendHtml(b.chatId, spoilerBlock(MSG.REASONING_TITLE, reasoning))
+            await this.deps.sendHtml(b, spoilerBlock(MSG.REASONING_TITLE, reasoning))
           } else if (this.deps.pushMode === 'edit') {
             const html = spoilerBlock(MSG.REASONING_TITLE, reasoning)
-            await this.deps.activity.addActivityBlock(b.chatId, html)
-            this.deps.activity.activityFor(b.chatId).reasoningCount += 1
+            await this.deps.activity.addActivityBlock(b, html)
+            this.deps.activity.activityFor(b).reasoningCount += 1
             // Keep a copy: turn/end re-sends these as durable messages in edit
             // mode (the silent card and its throttled edits are removed there).
-            this.deps.activity.activityFor(b.chatId).reasoningBlocks.push(html)
+            this.deps.activity.activityFor(b).reasoningBlocks.push(html)
           } else {
-            const card = this.deps.activity.get(b.chatId)
+            const card = this.deps.activity.get(b)
             if (card !== undefined) card.reasoningCount += 1
           }
         }
@@ -304,16 +308,16 @@ export class EventMirror {
       if (!text) return
       if (this.deps.pushMode === 'stream') {
         // Per-process mode: the answer is its own notifying message, right away.
-        await Promise.all(targets.map((b) => this.deps.deliver(b.chatId, text)))
+        await Promise.all(targets.map((b) => this.deps.deliver(b, text)))
         return
       }
       // Card modes: the text rides on the silent card (typewriter in `edit`) and
       // is delivered as a notifying message once the turn ends (see turn/end).
       for (const b of targets) {
-        const card = this.deps.activity.get(b.chatId)
+        const card = this.deps.activity.get(b)
         if (card === undefined) continue
         card.stream = text
-        if (this.deps.pushMode === 'edit') this.deps.activity.scheduleActivity(b.chatId)
+        if (this.deps.pushMode === 'edit') this.deps.activity.scheduleActivity(b)
       }
       return
     }
@@ -344,7 +348,7 @@ export class EventMirror {
         }
         if (this.thinkingSessions.get(id) !== true) {
           boundedSet(this.thinkingSessions, id, true, CACHE_LIMIT)
-          for (const b of targets) this.deps.activity.setActivityStatus(b.chatId, '⏳ 思考中…')
+          for (const b of targets) this.deps.activity.setActivityStatus(b, '⏳ 思考中…')
         }
         return
       }
@@ -352,10 +356,10 @@ export class EventMirror {
       // `result` keeps the card silent until the final answer, `stream` has none.
       if (delta.length > 0 && this.deps.pushMode === 'edit') {
         for (const b of targets) {
-          const card = this.deps.activity.get(b.chatId)
+          const card = this.deps.activity.get(b)
           if (card === undefined) continue
           card.stream += delta
-          this.deps.activity.scheduleActivity(b.chatId)
+          this.deps.activity.scheduleActivity(b)
         }
       }
       return
@@ -369,10 +373,10 @@ export class EventMirror {
       if (SUBAGENT_TOOLS.has(name)) return
       if (data?.error) {
         const outcome = `错误：${String(data.error.name ?? 'Error')}${data.error.code ? `/${String(data.error.code)}` : ''}`
-        for (const b of targets) this.deps.activity.updateActivityTool(b.chatId, callKey, `${name} —— 错误`, outcome)
+        for (const b of targets) this.deps.activity.updateActivityTool(b, callKey, `${name} —— 错误`, outcome)
       } else {
         // One line is enough: the folded detail keeps the arguments.
-        for (const b of targets) this.deps.activity.updateActivityTool(b.chatId, callKey, `${name} → 完成`, '完成')
+        for (const b of targets) this.deps.activity.updateActivityTool(b, callKey, `${name} → 完成`, '完成')
       }
       return
     }
@@ -388,7 +392,7 @@ export class EventMirror {
       const current = todos.find((t) => t?.status === 'in_progress') ?? todos.find((t) => t?.status === 'pending')
       const cur = current ? String(current.content ?? '').slice(0, 50) : ''
       for (const b of targets)
-        this.deps.activity.setActivityStatus(b.chatId, `⏳ 进度 ${done}/${todos.length}${cur ? `：${cur}` : ''}`)
+        this.deps.activity.setActivityStatus(b, `⏳ 进度 ${done}/${todos.length}${cur ? `：${cur}` : ''}`)
       return
     }
   }
@@ -402,12 +406,12 @@ export class EventMirror {
     for (const b of targets) {
       if (!this.deps.showReasoning(b.chatId)) continue
       const html = spoilerBlock(MSG.REASONING_TITLE, buffered.trim())
-      if (this.deps.pushMode === 'stream') await this.deps.sendHtml(b.chatId, html)
+      if (this.deps.pushMode === 'stream') await this.deps.sendHtml(b, html)
       else if (this.deps.pushMode === 'edit') {
-        await this.deps.activity.addActivityBlock(b.chatId, html)
+        await this.deps.activity.addActivityBlock(b, html)
         // Same durable copy as the assistant/message path: turn/end re-sends
         // the collected reasoning in edit mode after the card is removed.
-        this.deps.activity.activityFor(b.chatId).reasoningBlocks.push(html)
+        this.deps.activity.activityFor(b).reasoningBlocks.push(html)
       }
       // result mode does not surface reasoning during the turn.
     }
