@@ -65,6 +65,14 @@ import { validateWorkspacePathSyntax, checkWorkspaceDir } from './workspace-path
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramMessage, TelegramUpdate } from './client.js'
 import { convKey, normalizeThread, threadOf, type ChatRef } from './topic-key.js'
 import type { TopicsWorkbench } from './topics.js'
+import {
+  BACK_GLOBAL_MODEL_CB,
+  GLOBAL_CANCEL_CB,
+  GLOBAL_CONFIRM_CB,
+  GLOBAL_EFFORT_CB,
+  GLOBAL_MODEL_CB,
+  type GlobalModelBoard,
+} from './global-model.js'
 
 /** command-compact 的 CommandResult.kind 值。 */
 type CompactCommandKind = 'success' | 'error'
@@ -137,6 +145,8 @@ export interface UpdateRouterDeps {
   sessionOps: SessionOps
   /** 私聊话题工作台（阶段 3）：tb: 回调分发、D4/D11/D12 绑定规则、/board。 */
   topics: TopicsWorkbench
+  /** 部署全局默认模型工作台（/model_global）：gmd:/geff:/gmb/gok:/gx: 回调与命令。 */
+  globalModels: GlobalModelBoard
   // ── 方法回调 ──
   isStopped: () => boolean
   rememberChat: (chatId: number) => void
@@ -315,6 +325,10 @@ export class UpdateRouter {
         return
       case 'model':
         await this.deps.pickers.sendModelPicker(ref)
+        return
+      case 'model_global':
+        // 部署全局默认模型工作台（v3 §4.8）：allowAllUsers 门禁/TTL/状态机/审计在 board 内。
+        await this.deps.globalModels.handleCommand(ref, message)
         return
       case 'status':
         await this.sendStatus(ref)
@@ -540,6 +554,18 @@ export class UpdateRouter {
     if (data === BACK_WS_CB) {
       await this.deps.client.answerCallbackQuery(cq.id)
       await this.deps.pickers.sendWorkspacePicker(ref, picker?.catalog)
+      return
+    }
+    // /model_global 工作台按钮（gmd:/geff:/gmb/gok:/gx:）。H4/授权入口已检查；
+    // TTL/token/stage/固定载荷校验在 board 内；g* 与下方 mdl:/eff:/mb 前缀不重叠。
+    if (
+      data === BACK_GLOBAL_MODEL_CB
+      || data.startsWith(GLOBAL_MODEL_CB)
+      || data.startsWith(GLOBAL_EFFORT_CB)
+      || data.startsWith(GLOBAL_CONFIRM_CB)
+      || data.startsWith(GLOBAL_CANCEL_CB)
+    ) {
+      await this.deps.globalModels.handleCallback(ref, cq, data)
       return
     }
     if (data === BACK_MODEL_CB) {

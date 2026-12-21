@@ -80,6 +80,8 @@ export declare class TelegramBridge {
     private readonly bindings;
     /** 选择器（Track R 阶段 2）：pickers/pendingModels/titleCache 所有权与选择器发送已迁至 PickersBoard。 */
     private readonly pickers;
+    /** 部署全局默认模型工作台（/model_global，v3 §4.8）：gmd:/geff:/gmb/gok:/gx: 状态机。 */
+    private readonly globalModels;
     /**
      * convKey → ждём путь нового проекта следующим сообщением（阶段 2 话题化：
      * /newproject 等待路径按当前对话 convKey，主线程为 `chatId:0`）。

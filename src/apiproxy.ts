@@ -1,11 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 
-/** Loose ApiProxy surface used by catalog + model helpers. */
+/** Loose ApiProxy surface used by catalog + media helpers. */
 export type ApiProxySessions = {
   list?: (req: { rpcId: string; payload: unknown }) => Promise<unknown>
   history?: (req: { rpcId: string; payload: unknown }) => Promise<unknown>
-  models?: (req: { rpcId: string; payload: unknown }) => Promise<unknown>
-  selectModel?: (req: { rpcId: string; payload: unknown }) => Promise<unknown>
   /** Per-session projections (title, stats, ...) for cold sessions too. */
   projections?: (req: { rpcId: string; payload: unknown }) => Promise<unknown>
   /** Create a session (used by /new; payload: workspaceId | cwd). */

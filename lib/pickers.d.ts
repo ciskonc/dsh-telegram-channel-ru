@@ -133,6 +133,10 @@ export declare class PickersBoard {
     sendModelPicker(ref: ChatRef): Promise<void>;
     sendEffortPicker(ref: ChatRef, option: ModelOption): Promise<void>;
     applyModel(ref: ChatRef, callbackId: string, option: ModelOption, reasoningEffort?: string): Promise<void>;
+    /** answerCallbackQuery 包装：失败只 warn，不外溢（v3 §4.5 safeAck）。 */
+    private safeAck;
+    /** sendMessage 包装：带 threadId；失败只 warn（不改变已发生的状态）。 */
+    private trySend;
     /** /find <text>: search session titles and folders, then bind with a button. */
     sendFindResults(ref: ChatRef, query?: string): Promise<void>;
 }

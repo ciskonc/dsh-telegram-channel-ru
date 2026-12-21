@@ -106,6 +106,25 @@ export function serviceOf<T>(ctx: Context, name: string): T | undefined {
   return undefined
 }
 
+/**
+ * 严格解析宿主服务（DSH 0.3 模型适配）：只走 `ctx.get(name, true)`，未注册/抛错/
+ * undefined/null 一律返回 undefined（不做 loose get / root / 自有属性兜底）。
+ * 用于 `agentDefaultModel` / `configEditor` / `modelController` / `llm` /
+ * `sessionController.resolveAgent` 等 0.3 服务的存在性判定——避免把「服务未注册」
+ * 误判为可用。plain mock 的 `get` 忽略 strict 参数，仍可被测试注入。
+ */
+export function strictService<T>(ctx: Context, name: string): T | undefined {
+  const reader = ctx as { get?: (service: string, strict?: boolean) => unknown }
+  if (typeof reader.get !== 'function') return undefined
+  try {
+    const value = reader.get(name, true)
+    if (value === undefined || value === null) return undefined
+    return value as T
+  } catch {
+    return undefined
+  }
+}
+
 // ── 线格式与辅助类型 ────────────────────────────────────────────────────────
 
 /**
@@ -153,19 +172,76 @@ export interface SessionListItem {
   projections?: ProjectionBlock
 }
 
-/** sessionController.modelCatalog 返回的模型目录形状。 */
+/**
+ * `modelController.catalog()` 返回的模型目录形状（DSH 0.3）。
+ * 0.2 的 `sessionController.modelCatalog()` 旧形状已移除（运行时不再支持）；
+ * 0.3 的目录无 `current`/`routable` 布尔，当前默认在 `default`、可路由在
+ * `routableProviders`、不可路由失败在 `failures`。
+ */
 export interface ModelCatalogShape {
+  /** 部署全局默认选择（读取时刻）。 */
   default?: { provider: string; model: string; reasoningEffort?: string }
+  /** 可路由的 provider id 列表。 */
   routableProviders?: string[]
+  /** 按 provider 分组的模型候选。 */
   groups?: Array<{
     id: string
     name: string
     models: Array<{
       id: string
       name: string
-      reasoning?: { efforts?: Array<{ id: string; name: string }> }
+      description?: string
+      reasoning?: {
+        efforts?: Array<{ id: string; name: string; description?: string }>
+        defaultEffort?: string
+      }
+      badge?: string
     }>
   }>
+  /** 不可路由 provider 的失败原因（目录枚举部分失败时非空）。 */
+  failures?: Array<{ id: string; name: string; message: string }>
+}
+
+/** `sessionController.resolveAgent` 的结果（公开远程方法；含 error 分支）。 */
+export type ApiSessionAgentResult =
+  | { readonly agent?: unknown }
+  | { readonly error?: { code?: string; message?: string } }
+
+/** `Agent.model`（AgentModel）的结构镜像：仅会话写原语，无全局副作用。 */
+export interface AgentModelHandle {
+  current?: () => Readonly<{ provider: string; model: string; reasoningEffort?: string }> | undefined
+  select?: (selection: Readonly<{ provider: string; model: string; reasoningEffort?: string }>) => void
+}
+
+/** `modelController`：模型目录服务（DSH 0.3 起；inject llm/agentDefaultModel）。 */
+export interface ModelControllerHost {
+  catalog?: () => Promise<ModelCatalogShape>
+}
+
+/** `llm`：模型校验/能力服务（DSH 0.3 起含 isModelInCatalog/resolveCallConfig）。 */
+export interface LlmHost {
+  isModelInCatalog?: (provider: string, model: string) => Promise<boolean>
+  resolveCallConfig?: (
+    config: { provider: string; model: string; reasoningEffort?: string },
+    signal?: AbortSignal,
+  ) => Promise<{ provider: string; model: string; reasoningEffort?: string } & Record<string, unknown>>
+  listProviders?: () => Array<{ id: string; name: string }>
+  listModels?: (provider: string) => Promise<Array<{ id: string; name: string }>>
+  resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<Record<string, unknown>>
+}
+
+/** `configEditor`：部署配置编辑服务（全局默认持久化的唯一官方写入路径）。 */
+export interface ConfigEditorHost {
+  edit?: (
+    request: { edits: Array<{ path: string; value: unknown; reason?: string }> },
+    signal?: AbortSignal,
+  ) => Promise<unknown>
+}
+
+/** `agentDefaultModel`：部署全局默认模型服务（currentSelection/saveSelection）。 */
+export interface AgentDefaultModelHost {
+  currentSelection?: () => Promise<Readonly<{ provider: string; model: string; reasoningEffort?: string }> | undefined>
+  saveSelection?: (selection: { provider: string; model: string; reasoningEffort?: string }) => Promise<unknown>
 }
 
 // ── 宿主服务类型化接口（替换各处的内联 hostService<{...}>）──────────────────
@@ -204,15 +280,14 @@ export interface SessionControllerHost {
   list?: (signal?: AbortSignal) => Promise<SessionListItem[]>
   /** 单会话投影块（命名冷会话）。 */
   projections?: (request: { sessionId: string }, signal?: AbortSignal) => Promise<ProjectionBlock | null>
-  /** 模型目录（DSH >= 0.2 替代旧 apiProxy 路由）。 */
-  modelCatalog?: () => Promise<ModelCatalogShape>
-  /** 安装一次模型选择。 */
-  selectModel?: (request: {
-    sessionId: string
-    provider: string
-    model: string
-    reasoningEffort?: string
-  }) => Promise<{ selected: { provider: string; model: string; reasoningEffort?: string } }>
+  /**
+   * 公开会话解析（DSH 0.3）：热会话返回 live agent，冷会话 resume，子代理归属拒绝。
+   * 返回 `{agent}` 或 `{error}`（不 throw 业务错）。`/model` 仅会话路径的解析入口。
+   * 注意：**不调用** `sessionController.selectModel`（官方会后台保存全局默认）。
+   */
+  resolveAgent?: (
+    sessionId: string,
+  ) => Promise<ApiSessionAgentResult>
 }
 
 /**

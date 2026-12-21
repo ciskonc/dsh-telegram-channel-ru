@@ -61,6 +61,32 @@ export declare const MSG: {
     readonly REASONING_STATE: (on: boolean) => string;
     readonly REASONING_SET: (on: boolean) => string;
     readonly MODEL_FAILED: (detail?: string) => string;
+    readonly MODEL_SESSION_ONLY_UNSUPPORTED: "当前 DSH 版本不支持仅会话模型切换，请升级到 0.3。\n未做任何修改。";
+    readonly MODEL_CURRENT_UNAVAILABLE_HINT: "注意：当前模型不在可用目录中（provider 可能已移除或凭据未配置）；仍可选择下列模型。";
+    readonly MODEL_PARTIAL_FAILURES: (n: number) => string;
+    readonly MODEL_UNCHANGED: (selected: string) => string;
+    readonly MODEL_FAILED_NOT_FOUND: "会话不存在或已被删除，无法切换模型。请重新发送 /sessions 选择可用会话。";
+    readonly MODEL_FAILED_IN_USE: "该会话正被其他 DSH 实例占用，暂时无法切换模型。请退出占用该实例后重试。";
+    readonly MODEL_FAILED_SUBAGENT: "该会话当前不可切换模型（可能由子代理托管）。请稍后重试或在 Web 中更换模型。";
+    readonly MODEL_FAILED_UNAVAILABLE: (detail?: string) => string;
+    readonly MODEL_FAILED_APPEND: (detail?: string) => string;
+    readonly MODEL_SELECT_UNAVAILABLE: (detail?: string) => string;
+    readonly GLOBAL_USAGE: "用法：/model_global（不带参数——按提示选择并确认新的部署全局默认模型）";
+    readonly GLOBAL_DISABLED_OPEN_MODE: "当前机器人处于开放模式（allowAllUsers=true），为避免任何用户修改部署全局默认模型，/model_global 已停用。请在配置中关闭 allowAllUsers 并仅保留白名单成员后重试。未做任何修改。";
+    readonly GLOBAL_MODEL_NOT_SUPPORTED: (missing?: string) => string;
+    readonly GLOBAL_NO_PERSIST: "当前部署无法持久化修改全局默认模型（未加载 configEditor）。未做任何修改。";
+    readonly GLOBAL_PICKER_STALE: "选择列表已过期——请重新发送 /model_global。";
+    readonly GLOBAL_ALREADY: (current: string) => string;
+    /** 精确影响范围（D19）：确认页与成功页共用。 */
+    readonly GLOBAL_SCOPE: "影响范围：\n· 已有 model/selection 或有 request/header（含 lastUsed）的会话不受影响。\n· 尚未记录模型选择或任何请求的全新空白会话下一次请求起跟随新默认（其后新建的会话同理）。\n· 本次操作未更改任何已有会话当前的模型选择。";
+    readonly GLOBAL_CONFIRM: (currentText: string, targetText: string, effortLine: string | undefined, readAt: string) => string;
+    readonly GLOBAL_CANCELLED: "已取消，全局默认模型未更改。";
+    readonly GLOBAL_TIMEOUT: "未在预期时间内确认（保存可能仍在进行），请稍后用 /model_global 查看当前全局默认。";
+    readonly GLOBAL_DRIFT: (actual: string) => string;
+    readonly GLOBAL_FAILED_VALIDATION: (detail?: string) => string;
+    readonly GLOBAL_FAILED_SAVE: (detail?: string) => string;
+    readonly GLOBAL_FAILED_NOT_CONFIRMED: "宿主未确认全局默认模型已保存；请稍后在 Web 设置中核对后再试。\n可再次点「设为全局默认」重试；或点「取消」后重新发送 /model_global 重选。";
+    readonly GLOBAL_SET: (afterText: string, beforeText: string) => string;
     readonly ASK_HEADER: "❓ 会话提问，等待回答";
     readonly ASK_HINT: "请点下方按钮选择选项、按「✏️ 自定义回答」，或直接输入回答；/cancel 可在 TG 中关闭回答。";
     readonly ASK_OPEN: "(开放问题——直接输入回答即可)";
@@ -127,6 +153,9 @@ export type ParsedCommand = {
     text: string;
 } | {
     type: 'model';
+    text: string;
+} | {
+    type: 'model_global';
     text: string;
 } | {
     type: 'status';

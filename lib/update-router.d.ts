@@ -28,6 +28,7 @@ import { type SessionOps } from './session-ops.js';
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from './client.js';
 import { type ChatRef } from './topic-key.js';
 import type { TopicsWorkbench } from './topics.js';
+import { type GlobalModelBoard } from './global-model.js';
 export interface UpdateRouterDeps {
     client: TelegramClientLike;
     ctx: Context;
@@ -64,6 +65,8 @@ export interface UpdateRouterDeps {
     sessionOps: SessionOps;
     /** 私聊话题工作台（阶段 3）：tb: 回调分发、D4/D11/D12 绑定规则、/board。 */
     topics: TopicsWorkbench;
+    /** 部署全局默认模型工作台（/model_global）：gmd:/geff:/gmb/gok:/gx: 回调与命令。 */
+    globalModels: GlobalModelBoard;
     isStopped: () => boolean;
     rememberChat: (chatId: number) => void;
     rememberPerson: (from: {
