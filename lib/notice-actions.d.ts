@@ -33,6 +33,11 @@ export interface NoticeActionsDeps {
     completionNoticeDelayMs: number;
     /** 是否子代理会话（bridge subagentSessions/catalog；子代理不广播）。 */
     isSubagentSession: (sessionId: string) => boolean;
+    /**
+     * 总览话题 id（阶段 3 / D14）：/notify every 观察者的生命周期通知目标。
+     * 可选——未注入（旧测试/未激活）时观察者退到主线程（threadId undefined）。
+     */
+    getOverviewThreadId?: () => number | undefined;
     /** 串行通知链（bridge DeliveryLayer.enqueueNotice）；thread-aware。 */
     enqueueNotice: (ref: ChatRef, text: string, keyboard?: InlineKeyboardMarkup) => Promise<void>;
 }

@@ -26,10 +26,10 @@
 
 - **`src/` 是唯一事实来源，`lib/` 是构建产物。** DSH 执行 `lib/index.js`，因此改完 `src/` 必须执行 `npm run build`（或完整执行 `npm run check`）。
 - `lib/` **要提交** —— 克隆后不做构建也能运行。构建产物可复现（已实测：删库重建 30/30 文件 hash 与入库版本字节级一致）。
-- `npm test` —— 针对 `src/` 的测试；`npm run test:lib` 检查 `lib/` 是否由当前 `src/` 构建；`npm run check` = typecheck → build → 测试 → test:lib（typecheck 串接 `tsconfig.json` 与 `tsconfig.test.json`，tests 也纳入 strict 校验）。当前基线（0.15.0 发版准备，main @ `a10bb63`）：**331 个测试 = 330 通过 + 1 跳过**（zstd 回退用例 + 0.15.0 新增 peer 范围断言）；`npm run test:browser` 38 项（需 `CHROME_PATH`）。
+- `npm test` —— 针对 `src/` 的测试；`npm run test:lib` 检查 `lib/` 是否由当前 `src/` 构建；`npm run check` = typecheck → build → 测试 → test:lib（typecheck 串接 `tsconfig.json` 与 `tsconfig.test.json`，tests 也纳入 strict 校验）。当前基线（feat/topics-mode 阶段 3）：**400 个测试 = 399 通过 + 1 跳过**（含私聊话题模式工作台 `topics.ts` 单测与 bridge 接线集成测）；`npm run test:browser` 38 项（需 `CHROME_PATH`）。
 - **`client/client.js` —— 浏览器端一半（设置页面），不经构建。** 它是面向 `window.__ModuleLoader__` 的传统脚本，`tsc` 不处理它；直接修改、按原样提交。`npm run test:browser` 用真实 React 在 headless Chrome 中渲染它（**不在** `npm run check` 之内）。
   - **Windows 上必须设 `CHROME_PATH`** 才会真正执行，否则会静默跳过：上游的探测逻辑用 `sh -c 'command -v …'`，Windows 没有 `sh`。
-- **模块结构（Track R 拆分后）**：`bridge.ts`（1100 行，其中非空行 980）只保留公开 API 与装配；命令分发在 `update-router.ts`、选择器在 `pickers.ts`、通知动作在 `notice-actions.ts`、提问/审批镜像在 `questions.ts`/`approvals.ts`、发送层在 `render.ts`、长轮询在 `polling.ts`、绑定持久化在 `bindings-store.ts`、路径校验在 `workspace-path.ts` 等。各模块职责见 README「代码结构」一节。**新模块不得反向 import `bridge`**；公共导出键集合保持稳定（`tests/lib/consistency.test.ts` 守护）。
+- **模块结构（Track R 拆分后）**：`bridge.ts`（1100 行，其中非空行 980）只保留公开 API 与装配；命令分发在 `update-router.ts`、选择器在 `pickers.ts`、通知动作在 `notice-actions.ts`、提问/审批镜像在 `questions.ts`/`approvals.ts`、发送层在 `render.ts`、长轮询在 `polling.ts`、绑定持久化在 `bindings-store.ts`、路径校验在 `workspace-path.ts`、私聊话题工作台（Bot API 10.5）在 `topics.ts`（convKey/ChatRef 纯函数在 `topic-key.ts`）等。各模块职责见 README「代码结构」一节。**新模块不得反向 import `bridge`**；公共导出键集合保持稳定（`tests/lib/consistency.test.ts` 守护）。
 - **DSH 版本兼容（0.15.0 起）**：peer 依赖 `@deepseek-ai/dsh-agent|dsh-llm|dsh-session` 范围为 `^0.2.1-alpha.2 || ^0.3.0-rc.1`（0.2.x 为当前部署基线；0.3 运行时冒烟待部署验证）；cordis / schemastery 范围不变。详见 README「兼容性」与 [BUILD.md](BUILD.md)。
 - 详见 [BUILD.md](BUILD.md)。
 
@@ -62,7 +62,7 @@
 
 - ~~H1 安装源、H2 长轮询毒丸~~（早前已修）；
 - **H3 设置路由无门禁 + DNS rebinding** → 已修：Host 白名单 + 完整 origin 比较 + 自定义头 + 限速 + 响应投影（`settings-api.ts`）；
-- **H4 通知回调无归属校验** → 已修：`notifyScope` 默认 `bound`、不透明 nonce 按钮、广播收敛（`notice-actions.ts` 等）；
+- **H4 通知回调无归属校验** → 已修：`notifyScope` 默认 `bound`、不透明 nonce 按钮、广播收敛（`notice-actions.ts` 等）；话题模式下 nonce 条目携带 threadId，点击校验须 chatId 与 threadId 双匹配（跨话题回放按过期处理，`update-router.ts` routeCallback）；
 - **H5 不拒绝群聊** → 已修：仅应答私聊（`update-router.ts` 入口）；
 - M1–M7、M10、M11 亦已修复（热重载/超时/绑定文件/选择器 token/分块/路径预检/allowAllUsers/resolve 状态码）。
 

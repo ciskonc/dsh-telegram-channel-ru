@@ -45,9 +45,16 @@ export interface TopicsState {
   chatId: number
   /** 「📌 DSH 总览」话题的 message_thread_id（阶段 3 创建后写入）。 */
   overviewThreadId?: number
+  /** 状态板消息 id（阶段 3）：重启后继续编辑同一条板消息，而非重建。 */
+  boardMessageId?: number
   /** D8 迁移完成时间（ISO），幂等标记；未迁移为 undefined。 */
   migratedAt?: string
-  /** sessionId → 该会话的话题（threadId 必填；name/icon 为展示缓存）。 */
+  /**
+   * 我们开过私聊话题模式（阶段 3）：供回退判断——topicsMode 改回 false 时
+   * bridge 据此调一次 deactivate（setMySettings has_topics_enabled:false）。
+   */
+  enabled?: boolean
+  /** sessionId → 该会话的话题（threadId 必填；name=标题、icon=状态 emoji 为展示缓存）。 */
   bySession: Record<string, { threadId: number; name?: string; icon?: string }>
 }
 
@@ -141,7 +148,9 @@ function parseTopicsState(value: unknown): TopicsState | undefined {
     version?: unknown
     chatId?: unknown
     overviewThreadId?: unknown
+    boardMessageId?: unknown
     migratedAt?: unknown
+    enabled?: unknown
     bySession?: unknown
   }
   if (t.version !== 1) return undefined
@@ -165,11 +174,14 @@ function parseTopicsState(value: unknown): TopicsState | undefined {
     }
   }
   const overviewThreadId = positiveThreadId(t.overviewThreadId)
+  const boardMessageId = positiveThreadId(t.boardMessageId)
   return {
     version: 1,
     chatId,
     ...(overviewThreadId === undefined ? {} : { overviewThreadId }),
+    ...(boardMessageId === undefined ? {} : { boardMessageId }),
     ...(typeof t.migratedAt === 'string' && t.migratedAt.length > 0 ? { migratedAt: t.migratedAt } : {}),
+    ...(t.enabled === true ? { enabled: true } : {}),
     bySession,
   }
 }

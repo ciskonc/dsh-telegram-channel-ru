@@ -217,6 +217,21 @@ export const MSG = {
   FIND_HEADER(q: string, n: number): string {
     return `🔎 找到 ${n} 个与「${q}」匹配的会话。点击即可绑定：`
   },
+  // ── 私聊话题模式（阶段 3，Bot API 10.5）──
+  TOPICS_OVERVIEW_TITLE: '📌 DSH 会话板',
+  TOPICS_OVERVIEW_HINT:
+    '这是总览话题：请点上方「打开话题」进入会话话题，或点「➕ 新话题」为某个会话新建话题。',
+  TOPICS_OVERVIEW_REFUSED:
+    '总览话题里不能绑定会话——请进入某个会话话题再发送 /sessions，或点总览板的「➕ 新话题」。',
+  TOPICS_BOARD_HINT: '状态板在「📌 DSH 总览」话题里。',
+  TOPICS_SESSION_HAS_TOPIC: '该会话已有话题——请到那个话题继续（点下方按钮打开）。',
+  TOPICS_NO_NEW_SESSIONS: '没有可新建话题的会话（都已有话题，或宿主暂无会话）。',
+  TOPICS_TOPIC_CREATED(title: string): string {
+    return `已为「${title}」新建话题。`
+  },
+  TOPICS_NEW_TOPIC_BUTTON: '➕ 新话题',
+  TOPICS_OPEN_TOPIC_BUTTON: '打开话题',
+  TOPICS_PICK_PROMPT: '选择会话以新建话题：',
   FILE_UNSUPPORTED: '该文件不是文本文件，无法读取。文本类内容 (txt/md/json/代码) 可作为文档发送；其余请通过 Web。',
   FILE_TOO_LARGE(limitKb: number): string {
     return `文件过大，无法在聊天中读取 (上限 ${limitKb} KB)。请发送更小的文件，或在 Web 中附加。`
@@ -257,6 +272,7 @@ export type ParsedCommand =
   | { type: 'history'; text: string; arg?: string }
   | { type: 'retry'; text: string }
   | { type: 'find'; text: string; arg?: string }
+  | { type: 'board'; text: string }
   | { type: 'unknown'; command: string; text: string }
   | { type: 'plain'; text: string }
 
@@ -333,6 +349,9 @@ export function parseCommand(text: string): ParsedCommand {
     case '/find':
     case '/search':
       return { type: 'find', text, arg: text.split(/\s+/).slice(1).join(' ') }
+    case '/board':
+    case '/topics':
+      return { type: 'board', text }
     default:
       return { type: 'unknown', command, text }
   }
@@ -366,3 +385,12 @@ export const NTF_HIST_CB = 'nt:hist:'
  * a button leaked to another chat cannot act on a session it does not own.
  */
 export const NOTICE_ACT_CB = 'nt:act:'
+
+/**
+ * 私聊话题工作台按钮前缀（阶段 3）：`tb:new:<token>`（总览板「➕ 新话题」）、
+ * `tb:pick:<token>:<idx>`（会话选择器）。token 为 8 位 hex 快照（M6 风格），
+ * 过期失效；H4：只接受总览话题内的点击。
+ */
+export const TOPICS_CB = 'tb:'
+export const TB_NEW_CB = 'tb:new:'
+export const TB_PICK_CB = 'tb:pick:'

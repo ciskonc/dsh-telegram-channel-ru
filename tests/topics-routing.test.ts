@@ -99,7 +99,7 @@ function topicCallback(chatId: number, threadId: number | undefined, data: strin
 }
 
 const cbButtons = (message: SentMessage): string[] =>
-  (message.replyMarkup?.inline_keyboard ?? []).flat().map((button) => button.callback_data)
+  (message.replyMarkup?.inline_keyboard ?? []).flat().map((button) => button.callback_data ?? '')
 
 function topicAgent(id: string, followups: UserMessage[]) {
   const cwd = `/proj/${id}`
@@ -360,6 +360,9 @@ test('④ H4 nonce 跨话题拒绝、同话题放行（chatId+threadId 双匹配
   const s = topicScenario({ topicsActive: true, sessionIds: ['sess-A'] })
   try {
     bindTopic(s.bridge, 10, 100, 'sess-A')
+    // D14：topicsActive 下 completed 默认不推（默认 errors）；显式 /notify all 让
+    // 完成通知推送，本测试借它拿到 hist nonce 按钮做 H4 跨话题校验。
+    await s.bridge.processUpdate(topicMessage(10, 100, '/notify all', 900))
     await s.emit('sess-A', { type: 'turn/end', data: { reason: { kind: 'completed' } } })
     // 完成通知落在话题 100，带 hist nonce 按钮（owns：bindings.get("10:100")）。
     const notice = s.sent.find((m) => m.chatId === 10 && m.text.includes('会话已完成'))

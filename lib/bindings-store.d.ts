@@ -20,9 +20,16 @@ export interface TopicsState {
     chatId: number;
     /** 「📌 DSH 总览」话题的 message_thread_id（阶段 3 创建后写入）。 */
     overviewThreadId?: number;
+    /** 状态板消息 id（阶段 3）：重启后继续编辑同一条板消息，而非重建。 */
+    boardMessageId?: number;
     /** D8 迁移完成时间（ISO），幂等标记；未迁移为 undefined。 */
     migratedAt?: string;
-    /** sessionId → 该会话的话题（threadId 必填；name/icon 为展示缓存）。 */
+    /**
+     * 我们开过私聊话题模式（阶段 3）：供回退判断——topicsMode 改回 false 时
+     * bridge 据此调一次 deactivate（setMySettings has_topics_enabled:false）。
+     */
+    enabled?: boolean;
+    /** sessionId → 该会话的话题（threadId 必填；name=标题、icon=状态 emoji 为展示缓存）。 */
     bySession: Record<string, {
         threadId: number;
         name?: string;

@@ -27,6 +27,7 @@ import { type NoticeActions } from './notice-actions.js';
 import { type SessionOps } from './session-ops.js';
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramUpdate } from './client.js';
 import { type ChatRef } from './topic-key.js';
+import type { TopicsWorkbench } from './topics.js';
 export interface UpdateRouterDeps {
     client: TelegramClientLike;
     ctx: Context;
@@ -61,6 +62,8 @@ export interface UpdateRouterDeps {
     media: MediaHandler;
     notice: NoticeActions;
     sessionOps: SessionOps;
+    /** 私聊话题工作台（阶段 3）：tb: 回调分发、D4/D11/D12 绑定规则、/board。 */
+    topics: TopicsWorkbench;
     isStopped: () => boolean;
     rememberChat: (chatId: number) => void;
     rememberPerson: (from: {
@@ -146,6 +149,10 @@ export declare class UpdateRouter {
      * `apiProxy.sessions.create` on 0.1.x.
      */
     private createSessionInTarget;
+    /** 经宿主建会话（apiProxy 或 sessionController）；返回 id 或错误文案（阶段 3 提取，/new 与总览 /new 共用）。 */
+    private createSessionRaw;
+    /** D4：总览话题里 /new —— 新建会话 + 建新话题（ensureTopicForSession）+ 回带「打开话题」链接的消息。 */
+    private newSessionInOverview;
     /** /newproject: add a directory to the workspace registry (DSH 0.2). */
     private createWorkspaceFromText;
     /** /archive: move the bound session to the archive and unbind the chat. */

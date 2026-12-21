@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { TelegramUserEntry } from './config.js';
 import { type PushMode } from './config.js';
 import { type KnownPerson } from './bindings-store.js';
+import { TopicsWorkbench } from './topics.js';
 export { PEOPLE_MAX, PEOPLE_TTL_MS } from './bindings-store.js';
 export type { KnownPerson } from './bindings-store.js';
 export { CACHE_LIMIT } from './bounded.js';
@@ -90,10 +91,18 @@ export declare class TelegramBridge {
      */
     private topics?;
     /**
-     * 私聊话题运行时是否激活（D2）。阶段 2 默认 false；阶段 3 激活成功置 true。
-     * false 时入站 thread 归一为 undefined、出站强制不带 thread（normalizeRef）。
+     * 私聊话题运行时是否激活（D2）。默认 false；阶段 3 由 topics.activate() 成功
+     * 置 true、回滚/降级置 false。false 时入站 thread 归一为 undefined、出站强制
+     * 不带 thread（normalizeRef）。可变：经 TopicsWorkbench 的 setActive 回调写入。
      */
-    private readonly topicsActive;
+    private topicsActive;
+    /**
+     * 私聊话题工作台（阶段 3）：激活/总览话题/状态板/D8 迁移/改名节流/tb: 回调。
+     * 编排器不 import bridge（注入回调）；公开供 UpdateRouter 分发 tb: 与测试访问。
+     */
+    readonly topicsRuntime: TopicsWorkbench;
+    /** topics 懒激活重试标记：首个私聊更新触发一次（start 时 chatId 未知的情形）。 */
+    private topicsActivateTried;
     /** chatId → какие события присылать: всё, только ошибки или ничего. */
     private readonly notifyPrefs;
     /** chatId → за какими сессиями следить: только за привязанной или за всеми. */
@@ -272,6 +281,10 @@ export declare class TelegramBridge {
     /** Serialized per-chat notice chain — bursts can't race into Telegram 429s.（实现已迁至 render.ts。） */
     private enqueueNotice;
     private notificationMode;
+    /** 话题模式激活用的 chatId：topics 状态 → 首个绑定 → 首个 knownChat（阶段 3）。 */
+    private resolveTopicsChatId;
+    /** tb:new 候选会话（D4 ③）：未映射话题、非归档、非空；按目录序最多 max 个。 */
+    private topicSessionOptions;
     /** Send pre-built HTML; if Telegram rejects the markup, fall back to plain. */
     private sendHtml;
     /** Whether this chat wants the model's reasoning as a spoiler (default: yes). */

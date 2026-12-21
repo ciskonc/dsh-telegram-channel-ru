@@ -55,7 +55,7 @@ import { isImageDocument, type MediaHandler } from './media.js'
 import { type NoticeActions } from './notice-actions.js'
 import { type SessionOps } from './session-ops.js'
 import {
-  MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, BIND_CB_PREFIX, parseCommand,
+  MSG, LAST_CB, ASK_CB, APPROVAL_CB, RETRY_CB, CONTINUE_CB, NTF_HIST_CB, NOTICE_ACT_CB, BIND_CB_PREFIX, TOPICS_CB, parseCommand,
 } from './commands.js'
 import { formatLastTurn, loadLastTurn } from './history.js'
 import { describeAgent, displayLabel } from './label.js'
@@ -64,6 +64,7 @@ import { formatStatusText, type StatusInfo } from './status.js'
 import { validateWorkspacePathSyntax, checkWorkspaceDir } from './workspace-path.js'
 import type { InlineKeyboardMarkup, TelegramClientLike, TelegramMessage, TelegramUpdate } from './client.js'
 import { convKey, normalizeThread, threadOf, type ChatRef } from './topic-key.js'
+import type { TopicsWorkbench } from './topics.js'
 
 /** command-compact 的 CommandResult.kind 值。 */
 type CompactCommandKind = 'success' | 'error'
@@ -134,6 +135,8 @@ export interface UpdateRouterDeps {
   media: MediaHandler
   notice: NoticeActions
   sessionOps: SessionOps
+  /** 私聊话题工作台（阶段 3）：tb: 回调分发、D4/D11/D12 绑定规则、/board。 */
+  topics: TopicsWorkbench
   // ── 方法回调 ──
   isStopped: () => boolean
   rememberChat: (chatId: number) => void
@@ -237,6 +240,26 @@ export class UpdateRouter {
     this.deps.rememberChat(chatId)
     this.deps.rememberPerson(message.from)
 
+    // D11：总览话题只读——纯文本/等待路径输入 → 总览提示；/sessions → 拒绝；
+    // /board /help /start 放行到正常分发；/new 走 D4 总览建话题路径；其余命令 →
+    // 总览提示。媒体消息（无 text）不在此拦截（走原 media 路径，总览无绑定 → NEED_BIND）。
+    if (this.deps.topics.isOverviewThread(threadId) && message.text !== undefined) {
+      const probe = parseCommand(message.text)
+      if (probe.type === 'sessions') {
+        await this.say(ref, MSG.TOPICS_OVERVIEW_REFUSED)
+        return
+      }
+      if (probe.type === 'new') {
+        // D4：总览里 /new → 新建会话 + 建新话题 + 回带「打开话题」链接的消息。
+        await this.newSessionInOverview(chatId)
+        return
+      }
+      if (probe.type !== 'board' && probe.type !== 'help' && probe.type !== 'start') {
+        await this.deps.topics.handleOverviewText(chatId)
+        return
+      }
+    }
+
     // Text documents (md/json/code…) are inlined into the prompt instead of
     // being rejected as "unsupported media"; photos keep the image path.
     if (message.document && !isImageDocument(message.document)) {
@@ -305,13 +328,17 @@ export class UpdateRouter {
       case 'reasoning':
         await this.handleReasoningCommand(ref, parsed.arg)
         return
-      case 'unbind':
+      case 'unbind': {
+        // D12：解绑前取 sessionId，移除该会话的话题映射 + 刷新状态板。
+        const binding = this.deps.bindings.get(ck)
         this.deps.bindings.delete(ck)
         this.deps.pickers.deletePicker(ref)
         this.deps.questions.dropForChat(ref)
+        if (binding !== undefined) this.deps.topics.onSessionUnbound(binding.sessionId)
         this.deps.saveBindings()
         await this.say(ref, MSG.UNBOUND)
         return
+      }
       case 'stop':
         await this.stopBound(ref)
         return
@@ -348,6 +375,10 @@ export class UpdateRouter {
         return
       case 'find':
         await this.deps.pickers.sendFindResults(ref, parsed.arg)
+        return
+      case 'board':
+        // 阶段 3：状态板——总览话题内刷新板子；会话话题回提示（带总览深链）。
+        await this.deps.topics.handleBoardCommand(chatId, threadId)
         return
       case 'cancel': {
         // /cancel closes the TG-side answer/approval channel; the UI side stays open.
@@ -419,6 +450,12 @@ export class UpdateRouter {
     const data = cq.data ?? ''
     const picker = this.deps.pickers.get(ref)
 
+    // 阶段 3：私聊话题工作台按钮（tb:new / tb:pick）。H4：工作台内部校验总览
+    // 话题归属 + token 快照；未处理的 tb: 变体落到末尾的 answerCallbackQuery。
+    if (data.startsWith(TOPICS_CB)) {
+      const handled = await this.deps.topics.handleCallback(chatId, threadId, data, cq.id)
+      if (handled) return
+    }
     if (data.startsWith(ASK_CB)) {
       // 提问回调处理委托 QuestionsBoard（Track R 阶段 3）。
       await this.deps.questions.handleCallback(ref, cq.id, data)
@@ -701,6 +738,18 @@ export class UpdateRouter {
     const label = row.title && row.title !== row.sessionId
       ? displayLabel({ ...parts, title: row.title })
       : displayLabel(parts)
+    // D4：所选会话已映射到别的话题（非当前 thread）→ 拒绝绑定，回「该会话已有
+    // 话题」+ 深链按钮（不绑定，防同会话双绑）。未激活/无映射时无冲突。
+    const conflict = this.deps.topics.findTopicConflict(ref.threadId, String(agent.id))
+    if (conflict !== undefined) {
+      const link = this.deps.topics.deepLink(conflict.threadId)
+      const conflictKeyboard: InlineKeyboardMarkup | undefined = link === undefined
+        ? undefined
+        : { inline_keyboard: [[{ text: '打开话题', url: link }]] }
+      await this.deps.client.answerCallbackQuery(callbackId, '该会话已有话题')
+      await this.say(ref, MSG.TOPICS_SESSION_HAS_TOPIC, undefined, conflictKeyboard)
+      return
+    }
     // 阶段 2 话题化：绑定写入当前对话 convKey，Binding 携带 threadId（主线程
     // 不写该字段，与旧文件兼容）。
     const ck = convKey(ref.chatId, ref.threadId)
@@ -710,6 +759,9 @@ export class UpdateRouter {
       sessionId: String(agent.id),
       label,
     })
+    // D4：当前话题绑定到所选会话——更新 bySession（旧会话若占着当前话题则移除
+    // 其映射）+ 刷新状态板。主线程绑定（threadId undefined）不动 bySession。
+    this.deps.topics.onSessionBound(ref.chatId, ref.threadId, String(agent.id))
     // Drop stale pending asks when rebinding to another session; persist bindings.
     this.deps.questions.dropIfStaleForChat(ref, String(agent.id))
     this.deps.saveBindings()
@@ -1092,44 +1144,12 @@ export class UpdateRouter {
     ref: ChatRef,
     target: { workspaceId?: string; cwd?: string },
   ): Promise<void> {
-    const proxy = resolveApiProxy(this.deps.ctx)
-    const payload = target.workspaceId !== undefined
-      ? { workspaceId: target.workspaceId }
-      : (target.cwd ? { cwd: target.cwd } : {})
-    let newId: string | undefined
-    if (!proxy?.sessions?.create) {
-      // dsh 0.2: no apiProxy — `sessionController.create` is the host's own route.
-      const controller = hostService<SessionControllerHost>(this.deps.ctx, 'sessionController')
-      if (typeof controller?.create !== 'function') {
-        await this.say(ref, '宿主不支持创建会话')
-        return
-      }
-      try {
-        const created = await controller.create.call(controller, payload)
-        newId = created?.sessionId
-        if (!newId) throw new Error('宿主未返回会话标识')
-      } catch (err) {
-        await this.say(ref, `创建失败：${this.deps.redact(err)}`)
-        return
-      }
-    } else {
-      let res: { result?: { ok?: boolean; value?: { sessionId?: string }; error?: { message?: string } } } | undefined
-      try {
-        res = await proxy.sessions.create({
-          rpcId: `tg-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          payload,
-      }) as typeof res
-      } catch (err) {
-        await this.say(ref, `创建失败：${this.deps.redact(err)}`)
-        return
-      }
-      newId = res?.result?.ok ? res.result.value?.sessionId : undefined
-      if (!newId) {
-        const detail = res?.result?.error?.message ?? JSON.stringify(res?.result ?? res)
-        await this.say(ref, `创建失败：${String(detail).slice(0, 200)}`)
-        return
-      }
+    const { id, error } = await this.createSessionRaw(target)
+    if (id === undefined) {
+      await this.say(ref, String(error))
+      return
     }
+    const newId = id
     this.deps.questions.dropIfStaleForChat(ref, String(newId))
     const label = target.workspaceId !== undefined
       ? (this.deps.pickers.get(ref)?.workspaces.find((w) => w.id === target.workspaceId)?.title ?? '新会话')
@@ -1141,11 +1161,79 @@ export class UpdateRouter {
       sessionId: String(newId),
       label,
     })
+    // 阶段 3 / D4：会话话题里 /new —— 新会话绑定到当前话题，更新 bySession
+    // （旧会话若占着当前话题则移除其映射）+ 刷新状态板。
+    this.deps.topics.onSessionBound(ref.chatId, ref.threadId, String(newId))
     this.deps.saveBindings()
     const where = target.workspaceId !== undefined
       ? `工作区 ${label}`
       : (target.cwd ? `项目目录 ${target.cwd}` : '默认工作区')
     await this.say(ref, `新对话已创建并绑定（${where}）：\n${String(newId)}\n直接发送消息即可`)
+  }
+
+  /** 经宿主建会话（apiProxy 或 sessionController）；返回 id 或错误文案（阶段 3 提取，/new 与总览 /new 共用）。 */
+  private async createSessionRaw(
+    target: { workspaceId?: string; cwd?: string },
+  ): Promise<{ id?: string; error?: string }> {
+    const proxy = resolveApiProxy(this.deps.ctx)
+    const payload = target.workspaceId !== undefined
+      ? { workspaceId: target.workspaceId }
+      : (target.cwd ? { cwd: target.cwd } : {})
+    if (!proxy?.sessions?.create) {
+      // dsh 0.2: no apiProxy — `sessionController.create` is the host's own route.
+      const controller = hostService<SessionControllerHost>(this.deps.ctx, 'sessionController')
+      if (typeof controller?.create !== 'function') return { error: '宿主不支持创建会话' }
+      try {
+        const created = await controller.create.call(controller, payload)
+        const createdId = created?.sessionId
+        if (!createdId) return { error: '创建失败：宿主未返回会话标识' }
+        return { id: createdId }
+      } catch (err) {
+        return { error: `创建失败：${this.deps.redact(err)}` }
+      }
+    }
+    let res: { result?: { ok?: boolean; value?: { sessionId?: string }; error?: { message?: string } } } | undefined
+    try {
+      res = await proxy.sessions.create({
+        rpcId: `tg-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        payload,
+      }) as typeof res
+    } catch (err) {
+      return { error: `创建失败：${this.deps.redact(err)}` }
+    }
+    const createdId = res?.result?.ok ? res.result.value?.sessionId : undefined
+    if (!createdId) {
+      const detail = res?.result?.error?.message ?? JSON.stringify(res?.result ?? res)
+      return { error: `创建失败：${String(detail).slice(0, 200)}` }
+    }
+    return { id: createdId }
+  }
+
+  /** D4：总览话题里 /new —— 新建会话 + 建新话题（ensureTopicForSession）+ 回带「打开话题」链接的消息。 */
+  private async newSessionInOverview(chatId: number): Promise<void> {
+    const overview = this.deps.topics.getOverviewThreadId()
+    const { id, error } = await this.createSessionRaw({})
+    if (id === undefined) {
+      await this.deps.client.sendMessage(chatId, String(error), undefined, undefined, undefined, overview)
+      return
+    }
+    const result = await this.deps.topics.ensureTopicForSession(id)
+    if (result === undefined) {
+      await this.deps.client.sendMessage(chatId, '新建话题失败，请稍后重试。', undefined, undefined, undefined, overview)
+      return
+    }
+    const link = this.deps.topics.deepLink(result.threadId)
+    const keyboard: InlineKeyboardMarkup | undefined = link === undefined
+      ? undefined
+      : { inline_keyboard: [[{ text: '打开话题', url: link }]] }
+    await this.deps.client.sendMessage(
+      chatId,
+      `新对话已创建：\n${String(id)}\n点下方按钮进入它的话题。`,
+      undefined,
+      keyboard,
+      undefined,
+      overview,
+    )
   }
 
   /** /newproject: add a directory to the workspace registry (DSH 0.2). */
@@ -1234,6 +1322,9 @@ export class UpdateRouter {
       this.deps.bindings.delete(convKey(ref.chatId, ref.threadId))
       this.deps.questions.dropForChat(ref)
       this.deps.saveBindings()
+      // D12：该会话若有话题——话题改名「📁 已归档 · title」+ 移除 bySession 映射
+      // + 刷新状态板（best-effort，异步；不阻塞归档回执）。
+      void this.deps.topics.onSessionArchived(sessionId)
     }
     await this.say(ref, MSG.ARCHIVE_DONE(label ?? sessionId))
     return true

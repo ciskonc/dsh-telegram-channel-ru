@@ -228,6 +228,7 @@ systemctl restart dsh
 | `pollingTimeoutSec` | — | long-poll 超时，默认 30 |
 | `rendering` | — | `html`（默认，任何客户端可用）或 `rich`（Telegram 原生富消息） |
 | `pushMode` | — | `result` / `edit`（默认）/ `stream`——见「推送方式」 |
+| `topicsMode` | — | `false`（默认）/ `true`——私聊话题模式（Bot API 10.5）：每个会话一个话题 + 「📌 DSH 总览」话题；见「话题模式」 |
 | `baseUrl` | — | Bot API 反向代理地址（如 `https://tg.tan0.me`）；留空走官方 `api.telegram.org` |
 | `users` | — | 在 GUI 中维护的人员列表：`id`、可选 `name`、`enabled`；优先于平铺列表 |
 
@@ -316,6 +317,7 @@ systemctl restart dsh
 | `/projects` | 项目与会话列表（同 `/sessions`） |
 | `/unbind` | 解绑手机（电脑上的会话继续运行） |
 | `/cancel` | 关闭 Telegram 侧的回答/确认（Web 界面中仍可回答） |
+| `/board` | 会话状态板（话题模式：总览话题里的「📌 DSH 会话板」；别名 `/topics`） |
 | `/help` | 帮助 |
 
 > 多数命令有别名（`/sessions`=`/list`、`/last`=`/context`、`/rich`=`/render`/`/setting`、
@@ -478,6 +480,34 @@ HTML 回复采用「先渲染后分块」（`renderHtmlChunks`）：按保守预
 活动卡/spoiler 沿用既有的分段缓冲与截断策略，不在本轮改造范围内——已知
 残余：单条历史消息本身超过 4096 字符时仍可能发送失败。
 
+## 话题模式（私聊 Topics）
+
+`topicsMode: true`（配置文件或 Web 设置页开关）开启 **Bot API 10.5 私聊话题**：
+机器人把整个私聊切换为话题式工作台——每个会话对应一个话题，另有一个固定的
+「📌 DSH 总览」话题作为状态板。默认 `false`，行为与普通私聊完全一致。
+
+- **开启**：`topicsMode: true` 后重启或保存设置即生效。插件启动时调用
+  `setMySettings({ has_topics_enabled: true, … })` 并建总览话题。这是 **bot 级
+  全局**开关——一旦开启，该机器人的所有私聊都变为话题式，无法按用户单独关闭。
+- **总览话题**：「📌 DSH 总览」里是一条状态板消息（最多列 8 个会话话题，每行
+  一个「打开话题」深链按钮，末尾「➕ 新话题」可为未映射会话建话题）。总览话题
+  是只读控制台：发普通文本会提示去会话话题，`/sessions` 被拒绝，`/board` 刷新
+  状态板。
+- **会话话题**：每个绑定会话对应一个话题，话题名带状态 emoji（🟢 运行中 /
+  ✅ 已完成 / ⚪ 空闲 / ⚠️ 出错 / 📁 已归档）。话题里发的消息只进该话题绑定的
+  会话，回复也只回该话题。`/sessions` 在会话话题里把当前话题绑定到所选会话；
+  同一会话不会有两个话题（重复绑定会给已有话题的链接）。
+- **深链**：状态板的「打开话题」按钮是 `https://t.me/<bot>/<threadId>` 深链
+  （`<bot>` 来自 `getMe().username`）。
+- **迁移**：开启时若已有旧绑定（主线程槽位 `chatId:0`），插件会为每个旧绑定
+  会话新建话题并把绑定迁过去（幂等；失败保留旧绑定、下次重试）。
+- **回退**：`topicsMode` 改回 `false` 后，插件尽力调用
+  `setMySettings({ has_topics_enabled: false })` 恢复普通私聊；已建话题不会自动
+  删除（可在 Telegram 侧栏手动删）。开启失败（方法不被反代支持、`getMe` 无
+  username 等）会自动降级回普通私聊并告警，不影响既有功能。
+- **限制**：需要 Telegram Bot API 10.5+ 与较新客户端；手机端表现可能因客户端
+  版本而异；`setMySettings` 是 bot 级，影响该机器人所有私聊。
+
 ## 代码结构
 
 `src/` 是唯一事实来源，`lib/` 是构建产物（随提交入库）。2026-12 的
@@ -509,6 +539,8 @@ Track R 重构把原先 4300+ 行的 `bridge.ts` 拆成了职责单一的模块�
 | `catalog.ts` / `models.ts` / `status.ts` / `history.ts` / `label.ts` / `apiproxy.ts` | 会话目录、模型、状态、历史读取、名称标签、旧版 apiProxy 回退 |
 | `config.ts` / `auth.ts` / `bounded.ts` / `content.ts` | 配置与签名、白名单校验、有界缓存、内容块工具 |
 | `commands.ts` | 命令解析（`parseCommand`）与 Telegram 侧文案（`MSG`） |
+| `topics.ts` | 私聊话题工作台（Bot API 10.5）：激活/回退、总览话题与状态板、D8 迁移、话题改名节流、`tb:` 回调 |
+| `topic-key.ts` | 话题键纯函数：`convKey`/`ChatRef`/`normalizeThread`/`truncateTopicName`（不依赖 bridge） |
 
 维护约定：新模块不得反向 import `bridge`（避免循环依赖）；公共导出键集合
 保持稳定（`tests/lib/consistency.test.ts` 守护）；改 `src/` 后必须重建

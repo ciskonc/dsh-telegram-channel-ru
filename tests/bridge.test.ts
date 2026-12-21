@@ -1680,10 +1680,10 @@ test('turn/end error offers a retry button, and /retry resends the last prompt',
     // H4: the retry button carries an opaque nonce, never the raw sessionId.
     const notice = sent.find((message) =>
       message.replyMarkup?.inline_keyboard?.some((row) =>
-        row.some((button) => button.callback_data.startsWith('nt:act:'))))
+        row.some((button) => (button.callback_data ?? '').startsWith('nt:act:'))))
     assert.ok(notice, 'error notice carries the retry button')
     const retryData = notice!.replyMarkup!.inline_keyboard!.flat()
-      .map((button) => button.callback_data)
+      .map((button) => button.callback_data ?? '')
       .find((data) => data.startsWith('nt:act:'))!
     assert.ok(!retryData.includes(sessionId), 'the nonce button must not embed the raw sessionId')
     assert.ok(sent.some((message) => message.text.includes('boom')))
@@ -2992,7 +2992,7 @@ function h4Scenario(): H4Scenario {
 }
 
 const cbButtons = (message: SentMessage): string[] =>
-  (message.replyMarkup?.inline_keyboard ?? []).flat().map((button) => button.callback_data)
+  (message.replyMarkup?.inline_keyboard ?? []).flat().map((button) => button.callback_data ?? '')
 
 test('H4: default scope is bound — only the bound chat is notified', async () => {
   const s = h4Scenario()

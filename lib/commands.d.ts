@@ -97,6 +97,16 @@ export declare const MSG: {
     readonly FIND_USAGE: "用法：/find <文本> — 按标题或文件夹搜索会话";
     readonly FIND_NONE: (q: string) => string;
     readonly FIND_HEADER: (q: string, n: number) => string;
+    readonly TOPICS_OVERVIEW_TITLE: "📌 DSH 会话板";
+    readonly TOPICS_OVERVIEW_HINT: "这是总览话题：请点上方「打开话题」进入会话话题，或点「➕ 新话题」为某个会话新建话题。";
+    readonly TOPICS_OVERVIEW_REFUSED: "总览话题里不能绑定会话——请进入某个会话话题再发送 /sessions，或点总览板的「➕ 新话题」。";
+    readonly TOPICS_BOARD_HINT: "状态板在「📌 DSH 总览」话题里。";
+    readonly TOPICS_SESSION_HAS_TOPIC: "该会话已有话题——请到那个话题继续（点下方按钮打开）。";
+    readonly TOPICS_NO_NEW_SESSIONS: "没有可新建话题的会话（都已有话题，或宿主暂无会话）。";
+    readonly TOPICS_TOPIC_CREATED: (title: string) => string;
+    readonly TOPICS_NEW_TOPIC_BUTTON: "➕ 新话题";
+    readonly TOPICS_OPEN_TOPIC_BUTTON: "打开话题";
+    readonly TOPICS_PICK_PROMPT: "选择会话以新建话题：";
     readonly FILE_UNSUPPORTED: "该文件不是文本文件，无法读取。文本类内容 (txt/md/json/代码) 可作为文档发送；其余请通过 Web。";
     readonly FILE_TOO_LARGE: (limitKb: number) => string;
     readonly FILE_FAILED: (detail?: string) => string;
@@ -176,6 +186,9 @@ export type ParsedCommand = {
     text: string;
     arg?: string;
 } | {
+    type: 'board';
+    text: string;
+} | {
     type: 'unknown';
     command: string;
     text: string;
@@ -205,3 +218,11 @@ export declare const NTF_HIST_CB = "nt:hist:";
  * a button leaked to another chat cannot act on a session it does not own.
  */
 export declare const NOTICE_ACT_CB = "nt:act:";
+/**
+ * 私聊话题工作台按钮前缀（阶段 3）：`tb:new:<token>`（总览板「➕ 新话题」）、
+ * `tb:pick:<token>:<idx>`（会话选择器）。token 为 8 位 hex 快照（M6 风格），
+ * 过期失效；H4：只接受总览话题内的点击。
+ */
+export declare const TOPICS_CB = "tb:";
+export declare const TB_NEW_CB = "tb:new:";
+export declare const TB_PICK_CB = "tb:pick:";

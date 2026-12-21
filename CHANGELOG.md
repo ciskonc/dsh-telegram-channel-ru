@@ -4,6 +4,17 @@
 
 ## 未发布
 
+### 新增
+
+- **私聊话题模式（`topicsMode`，Bot API 10.5）**：开启后私聊变为话题式工作台——
+  每个会话一个话题（状态 emoji 话题名 🟢/✅/⚪/⚠️/📁）+ 固定「📌 DSH 总览」话题
+  （状态板：最多 8 行会话 + 「打开话题」深链按钮 + 「➕ 新话题」）。新模块
+  `src/topics.ts`（工作台编排：激活/回退、D8 旧绑定迁移、改名节流、`tb:` 回调）
+  与 `src/topic-key.ts`（convKey/ChatRef 纯函数）；所有「会话级」状态键从
+  `String(chatId)` 升级为 `chatId:threadId`（convKey），出站发送携带
+  `message_thread_id`；H4 nonce 校验升级为 chatId+threadId 双匹配；新增 `/board`
+  命令与 `topicsMode` 配置（Web 设置页三语开关）。默认关闭，行为与普通私聊一致。
+
 ### 修复
 
 - **`/history` 陈旧游标**：同一会话第二次及以后发送 `/history`（不带 beforeSeq，

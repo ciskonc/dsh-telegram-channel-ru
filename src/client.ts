@@ -76,7 +76,10 @@ export interface TelegramUpdate {
 
 export interface InlineKeyboardButton {
   text: string
-  callback_data: string
+  /** 回调按钮数据；与 `url` 二选一（Telegram 限制：每个按钮只能有一种动作）。 */
+  callback_data?: string
+  /** URL 按钮（阶段 3 话题深链「打开话题」等）。 */
+  url?: string
 }
 
 export interface InlineKeyboardMarkup {
