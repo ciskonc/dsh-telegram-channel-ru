@@ -79,6 +79,7 @@ type Harness = {
   calls: Calls
   sent: Sent[]
   edited: Edited[]
+  warns: string[]
 }
 
 function makeWorkbench(
@@ -86,11 +87,14 @@ function makeWorkbench(
     sessionOptions?: (mapped: Set<string>, max: number) => Promise<Array<{ sessionId: string; title: string }>>
     setMySettingsImpl?: (settings: Record<string, unknown>) => Promise<boolean>
     getMeUsername?: string | undefined
+    /** 注入 editMessageText 行为（默认记录并成功）；测试 edit 失败/降级路径用。 */
+    editMessageTextImpl?: NonNullable<TelegramClientLike['editMessageText']>
   } = {},
 ): Harness {
   const calls: Calls = { setMySettings: [], createForumTopic: [], editForumTopic: [], pinChatMessage: [], getMeCount: 0, answered: [] }
   const sent: Sent[] = []
   const edited: Edited[] = []
+  const warns: string[] = []
   const bindings = new Map<string, Binding>()
   let topics: TopicsState | undefined
   let active = false
@@ -111,6 +115,9 @@ function makeWorkbench(
           return overrides.setMySettingsImpl!({ ...settings })
         },
       }),
+    ...(overrides.editMessageTextImpl === undefined
+      ? {}
+      : { editMessageText: overrides.editMessageTextImpl }),
   }
   const deps: TopicsWorkbenchDeps = {
     client,
@@ -122,7 +129,7 @@ function makeWorkbench(
     setActive: (a) => { active = a },
     sessionTitle: (sessionId) => `标题-${sessionId}`,
     sessionOptions: overrides.sessionOptions ?? (async () => []),
-    warn: () => {},
+    warn: (message) => { warns.push(message) },
     redact: (value) => String(value),
     renameThrottleMs: 20,
     boardThrottleMs: 20,
@@ -135,6 +142,7 @@ function makeWorkbench(
     calls,
     sent,
     edited,
+    warns,
   }
 }
 
@@ -331,7 +339,7 @@ function makeWorkbenchWithFailingTopic(): Harness {
     renameThrottleMs: 20,
     boardThrottleMs: 20,
   }
-  return { wb: new TopicsWorkbench(deps), bindings, getTopics: () => topics, isActive: () => active, calls, sent, edited }
+  return { wb: new TopicsWorkbench(deps), bindings, getTopics: () => topics, isActive: () => active, calls, sent, edited, warns: [] }
 }
 
 // ── 状态改名（D9，节流）──────────────────────────────────────────────────────
@@ -556,6 +564,77 @@ test('handleBoardCommand：总览话题刷新板子；会话话题回提示（�
   assert.equal(hint!.threadId, 123)
 })
 
+test('/board 即时刷新：总览 /board 立即 edit，且清除待执行的节流定时器（不重复 flush）', async () => {
+  const h = makeWorkbench()
+  await h_activate(h)
+  await sleep(40) // 让 activate 末尾的 scheduleBoardEdit flush 完成。
+  const state = h.getTopics()!
+  h.edited.length = 0
+  h.sent.length = 0
+  // 先排一个节流刷新（boardTimer 待执行），随即显式 /board。
+  h.wb.scheduleBoardEdit()
+  await h.wb.handleBoardCommand(10, state.overviewThreadId!)
+  await sleep(60) // 超过 boardThrottleMs(20)：若定时器未被清除，会再 flush 一次。
+  assert.equal(h.edited.length, 1, 'refreshBoardNow 立即刷新一次，待执行定时器被清除')
+  assert.equal(h.sent.filter((m) => m.text.includes('DSH 会话板')).length, 0, 'edit 成功不重发板子消息')
+})
+
+test('/board 容错：edit 报「message is not modified」→ 静默（不重发、不记降级 warn）', async () => {
+  const h = makeWorkbench({
+    editMessageTextImpl: async () => {
+      throw new Error('Bad Request: message is not modified: specified new message content is the same')
+    },
+  })
+  await h_activate(h)
+  await sleep(40) // activate 的 flush 同样走 not-modified → 静默。
+  h.sent.length = 0
+  h.warns.length = 0
+  await h.wb.handleBoardCommand(10, h.getTopics()!.overviewThreadId!)
+  await sleep(40)
+  assert.equal(h.sent.length, 0, 'not-modified 不重发板子消息')
+  assert.ok(!h.warns.some((w) => w.includes('board edit failed')), 'not-modified 不记降级 warn')
+})
+
+test('/board 降级：edit 报 not-found 等错误 → 重发板子消息并更新 boardMessageId', async () => {
+  let failEdit = false
+  const h = makeWorkbench({
+    editMessageTextImpl: async () => {
+      if (failEdit) throw new Error('Bad Request: message to edit not found')
+      return true
+    },
+  })
+  await h_activate(h)
+  await sleep(40) // 激活阶段 failEdit=false，flush 成功。
+  const state = h.getTopics()!
+  const overview = state.overviewThreadId!
+  const oldBoardId = state.boardMessageId
+  failEdit = true
+  h.sent.length = 0
+  h.warns.length = 0
+  await h.wb.handleBoardCommand(10, overview)
+  await sleep(40)
+  const resend = h.sent.find((m) => m.text.includes('DSH 会话板'))
+  assert.ok(resend, 'edit 失败 → 降级重发板子消息')
+  assert.equal(resend!.threadId, overview, '重发落在总览话题')
+  assert.ok(state.boardMessageId !== undefined && state.boardMessageId !== oldBoardId, 'boardMessageId 更新为新消息')
+  assert.ok(h.warns.some((w) => w.includes('board edit failed')), '降级记 warn')
+})
+
+test('/board 降级：板消息丢失（boardMessageId 缺失）→ 总览 /board 直接重发板子', async () => {
+  const h = makeWorkbench()
+  await h_activate(h)
+  await sleep(40)
+  const state = h.getTopics()!
+  state.boardMessageId = undefined // 模拟板消息被删 / 旧状态无 id。
+  h.sent.length = 0
+  await h.wb.handleBoardCommand(10, state.overviewThreadId!)
+  await sleep(40)
+  const resend = h.sent.find((m) => m.text.includes('DSH 会话板'))
+  assert.ok(resend, '板消息缺失 → 重发')
+  assert.equal(resend!.threadId, state.overviewThreadId)
+  assert.ok(state.boardMessageId !== undefined, '重发后 boardMessageId 恢复')
+})
+
 test('handleOverviewText：总览话题纯文本 → 提示（落在总览话题）', async () => {
   const h = makeWorkbench()
   await h_activate(h)
@@ -582,5 +661,3 @@ test('isOverviewThread / topicForSession 语义', async () => {
   assert.deepEqual(h.wb.topicForSession('sZ'), { threadId: 970 })
   assert.equal(h.wb.topicForSession('nope'), undefined)
 })
-
-

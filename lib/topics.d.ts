@@ -111,6 +111,17 @@ export declare class TopicsWorkbench {
     private scheduleRename;
     /** 排一次板子刷新：节流窗口内合并多次请求为一次 editMessageText。 */
     scheduleBoardEdit(): void;
+    /**
+     * 立即刷新状态板（用户在总览话题里显式 /board 用）：清掉待执行的节流定时器，
+     * 马上 flushBoard——显式请求不应再等一个节流窗口。容错与降级同 flushBoard。
+     */
+    refreshBoardNow(): void;
+    /**
+     * 把状态板写回 Telegram：优先 edit 已有的板消息（boardMessageId）。
+     * - 板消息缺失（被删 / 旧状态无 id）→ 降级重发一条并更新 boardMessageId；
+     * - edit 报「message is not modified」→ 内容已是最新，静默返回（非错误）；
+     * - edit 其他失败（消息被删 / 不可编辑等）→ warn + 清 boardMessageId + 降级重发。
+     */
     private flushBoard;
     private sendBoardMessage;
     /**
@@ -144,7 +155,8 @@ export declare class TopicsWorkbench {
     /** D12：/archive 后话题改名「📁 已归档 · title」+ 移除映射 + 刷新板子。 */
     onSessionArchived(sessionId: string): Promise<void>;
     /**
-     * /board：在总览话题刷新板子；在会话话题回一句提示（带总览深链按钮）并刷新。
+     * /board：在总览话题立即刷新/重绘板子（edit 原地更新，板消息丢失则降级重发）；
+     * 在会话话题/主线程回一句提示（带总览深链按钮）并顺带刷新板子。
      */
     handleBoardCommand(chatId: number, threadId: number | undefined): Promise<void>;
     /** D11：总览话题里发纯文本 → 提示（不路由到任何会话）。 */

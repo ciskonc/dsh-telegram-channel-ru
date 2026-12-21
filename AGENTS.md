@@ -26,7 +26,7 @@
 
 - **`src/` 是唯一事实来源，`lib/` 是构建产物。** DSH 执行 `lib/index.js`，因此改完 `src/` 必须执行 `npm run build`（或完整执行 `npm run check`）。
 - `lib/` **要提交** —— 克隆后不做构建也能运行。构建产物可复现（已实测：删库重建 30/30 文件 hash 与入库版本字节级一致）。
-- `npm test` —— 针对 `src/` 的测试；`npm run test:lib` 检查 `lib/` 是否由当前 `src/` 构建；`npm run check` = typecheck → build → 测试 → test:lib（typecheck 串接 `tsconfig.json` 与 `tsconfig.test.json`，tests 也纳入 strict 校验）。当前基线（feat/topics-mode 阶段 3）：**400 个测试 = 399 通过 + 1 跳过**（含私聊话题模式工作台 `topics.ts` 单测与 bridge 接线集成测）；`npm run test:browser` 38 项（需 `CHROME_PATH`）。
+- `npm test` —— 针对 `src/` 的测试；`npm run test:lib` 检查 `lib/` 是否由当前 `src/` 构建；`npm run check` = typecheck → build → 测试 → test:lib（typecheck 串接 `tsconfig.json` 与 `tsconfig.test.json`，tests 也纳入 strict 校验）。当前基线（fix/topics-followups）：**406 个测试 = 405 通过 + 1 跳过**（含私聊话题模式工作台 `topics.ts` 单测、bridge 接线集成测，及 `/board` 容错降级与 `/sessions` 冲突绑定集成测）；`npm run test:browser` 38 项（需 `CHROME_PATH`）。
 - **`client/client.js` —— 浏览器端一半（设置页面），不经构建。** 它是面向 `window.__ModuleLoader__` 的传统脚本，`tsc` 不处理它；直接修改、按原样提交。`npm run test:browser` 用真实 React 在 headless Chrome 中渲染它（**不在** `npm run check` 之内）。
   - **Windows 上必须设 `CHROME_PATH`** 才会真正执行，否则会静默跳过：上游的探测逻辑用 `sh -c 'command -v …'`，Windows 没有 `sh`。
 - **模块结构（Track R 拆分后）**：`bridge.ts`（1100 行，其中非空行 980）只保留公开 API 与装配；命令分发在 `update-router.ts`、选择器在 `pickers.ts`、通知动作在 `notice-actions.ts`、提问/审批镜像在 `questions.ts`/`approvals.ts`、发送层在 `render.ts`、长轮询在 `polling.ts`、绑定持久化在 `bindings-store.ts`、路径校验在 `workspace-path.ts`、私聊话题工作台（Bot API 10.5）在 `topics.ts`（convKey/ChatRef 纯函数在 `topic-key.ts`）等。各模块职责见 README「代码结构」一节。**新模块不得反向 import `bridge`**；公共导出键集合保持稳定（`tests/lib/consistency.test.ts` 守护）。

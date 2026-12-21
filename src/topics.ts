@@ -369,12 +369,42 @@ export class TopicsWorkbench {
     }
   }
 
+  /**
+   * 立即刷新状态板（用户在总览话题里显式 /board 用）：清掉待执行的节流定时器，
+   * 马上 flushBoard——显式请求不应再等一个节流窗口。容错与降级同 flushBoard。
+   */
+  refreshBoardNow(): void {
+    if (!this.active) return
+    if (this.boardTimer !== undefined) {
+      clearTimeout(this.boardTimer)
+      this.boardTimer = undefined
+    }
+    void this.flushBoard().catch((err) => this.deps.warn(`dsh-telegram-channel: board edit failed (${this.deps.redact(err)})`))
+  }
+
+  /**
+   * 把状态板写回 Telegram：优先 edit 已有的板消息（boardMessageId）。
+   * - 板消息缺失（被删 / 旧状态无 id）→ 降级重发一条并更新 boardMessageId；
+   * - edit 报「message is not modified」→ 内容已是最新，静默返回（非错误）；
+   * - edit 其他失败（消息被删 / 不可编辑等）→ warn + 清 boardMessageId + 降级重发。
+   */
   private async flushBoard(): Promise<void> {
     const state = this.deps.getTopics()
-    if (state === undefined || state.overviewThreadId === undefined || state.boardMessageId === undefined) return
+    if (state === undefined || state.overviewThreadId === undefined) return
+    if (state.boardMessageId === undefined) {
+      await this.sendBoardMessage(state.chatId, state.overviewThreadId)
+      return
+    }
     const { text, keyboard } = this.buildBoard(state)
-    // R2：edit 用 chatId+messageId 定位（板消息本就在总览话题内），不带 thread。
-    await this.deps.client.editMessageText?.(state.chatId, state.boardMessageId, text, 'HTML', keyboard)
+    try {
+      // R2：edit 用 chatId+messageId 定位（板消息本就在总览话题内），不带 thread。
+      await this.deps.client.editMessageText?.(state.chatId, state.boardMessageId, text, 'HTML', keyboard)
+    } catch (err) {
+      if (/not modified/i.test(String(err))) return
+      this.deps.warn(`dsh-telegram-channel: board edit failed (${this.deps.redact(err)}); resending board`)
+      state.boardMessageId = undefined
+      await this.sendBoardMessage(state.chatId, state.overviewThreadId)
+    }
   }
 
   private async sendBoardMessage(chatId: number, overviewThreadId: number): Promise<void> {
@@ -533,13 +563,14 @@ export class TopicsWorkbench {
   // ── /board 与总览话题文本（D11）────────────────────────────────────────────
 
   /**
-   * /board：在总览话题刷新板子；在会话话题回一句提示（带总览深链按钮）并刷新。
+   * /board：在总览话题立即刷新/重绘板子（edit 原地更新，板消息丢失则降级重发）；
+   * 在会话话题/主线程回一句提示（带总览深链按钮）并顺带刷新板子。
    */
   async handleBoardCommand(chatId: number, threadId: number | undefined): Promise<void> {
     const state = this.deps.getTopics()
     if (state === undefined || state.overviewThreadId === undefined) return
     if (this.isOverviewThread(threadId)) {
-      this.scheduleBoardEdit()
+      this.refreshBoardNow()
       return
     }
     const link = this.deepLink(state.overviewThreadId)
