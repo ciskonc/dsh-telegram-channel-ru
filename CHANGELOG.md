@@ -15,6 +15,14 @@
   `String(chatId)` 升级为 `chatId:threadId`（convKey），出站发送携带
   `message_thread_id`；H4 nonce 校验升级为 chatId+threadId 双匹配；新增 `/board`
   命令与 `topicsMode` 配置（Web 设置页三语开关）。默认关闭，行为与普通私聊一致。
+- **`/model` 仅会话切换适配 DSH 0.3 + 新增 `/model_global`**：`/model` 改走仅会话
+  写原语（公开 `sessionController.resolveAgent` + `llm` 校验 + `agent.model.select`），
+  仅改当前会话模型、绝不触碰部署全局默认；移除旧 `apiProxy.sessions.models/selectModel`
+  与 `sessionController.modelCatalog/selectModel` 路径（旧宿主回「不支持，请升级 0.3」
+  提示，零写入、不解绑）。新增 `/model_global`（独立 `src/global-default.ts` /
+  `src/global-model.ts`）：二次确认修改部署全局默认模型，含部署级串行队列（超时覆盖
+  校验+保存+回读、超时后冻结防倒序覆盖）、基线漂移检测、回读确认、结构化审计；
+  `allowAllUsers=true` 时停用。新模块 `src/models.ts`（仅会话写原语 + 错误文案映射）。
 
 ### 修复
 
