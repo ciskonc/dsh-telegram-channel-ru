@@ -2,6 +2,20 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 SemVer。
 
+## 未发布
+
+### 修复
+
+- **`/history` 陈旧游标**：同一会话第二次及以后发送 `/history`（不带 beforeSeq，
+  即要最新页）时，复用首次翻页留下的旧日志游标，导致永远只显示最初那一页旧历史，
+  看不到最近回合。现仅「⬅ 更早」翻页（beforeSeq 已知）才复用快照游标，最新页一律
+  经 `sessionQuery.observeSession()` 现取当前游标（`src/history-page.ts`）。
+- **edit 模式保留推理过程**：`pushMode: edit`（打字机过程卡）下，过程卡在 `turn/end`
+  被删除，快回合（无工具调用）的推理块节流编辑来不及显示即随卡消失，用户完全看不到
+  思考文字。现过程卡在每回合收集推理折叠块副本，`turn/end` 删卡后先把「🧠 推理过程」
+  折叠块作为持久消息逐条发出、再发最终回答（`src/activity-card.ts`、`src/event-mirror.ts`）；
+  `stream` 模式与 `result` 模式行为不变，`/reasoning off` 时不发。
+
 ## 0.15.0 — 2026-12-21
 
 > 基线：`main` @ `a10bb63`（v0.14.0 之后的全部提交）。版本号经用户决策取

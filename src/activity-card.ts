@@ -11,8 +11,8 @@
  *   调用方在 turn/end 经 deliver 发出；编辑失败（消息被删）回落为新建卡。
  *
  * 约束：本模块不得 import bridge（避免循环依赖）；client / pushMode / logger /
- * redact 经构造显式注入。卡片字段（stream/toolCount/reasoningCount/messageId）
- * 供 event-mirror 读取，经 get(chatId) 暴露。
+ * redact 经构造显式注入。卡片字段（stream/toolCount/reasoningCount/
+ * reasoningBlocks/messageId）供 event-mirror 读取，经 get(chatId) 暴露。
  */
 import { escapeHtml } from './format.js'
 import { spoilerBlock } from './render.js'
@@ -55,6 +55,12 @@ export interface ActivityCard {
   toolCount: number
   /** Reasoning blocks seen in this turn. */
   reasoningCount: number
+  /**
+   * Reasoning HTML collected in this turn, in arrival order. `edit` mode keeps
+   * them here so turn/end can re-send them as durable messages before the
+   * silent progress card (and its throttled edits) are removed.
+   */
+  reasoningBlocks: string[]
 }
 
 /** Minimum gap between two writes to the same Telegram message. */
@@ -114,6 +120,7 @@ export class ActivityCardBoard {
       startedAt: Date.now(),
       toolCount: 0,
       reasoningCount: 0,
+      reasoningBlocks: [],
     }
     this.cards.set(chatId, card)
     return card

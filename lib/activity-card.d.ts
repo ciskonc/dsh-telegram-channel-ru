@@ -39,6 +39,12 @@ export interface ActivityCard {
     toolCount: number;
     /** Reasoning blocks seen in this turn. */
     reasoningCount: number;
+    /**
+     * Reasoning HTML collected in this turn, in arrival order. `edit` mode keeps
+     * them here so turn/end can re-send them as durable messages before the
+     * silent progress card (and its throttled edits) are removed.
+     */
+    reasoningBlocks: string[];
 }
 /** Elapsed time, compact: `13s`, `2m14s`, `1h05m`. */
 export declare function formatElapsed(seconds: number): string;

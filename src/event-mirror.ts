@@ -201,7 +201,17 @@ export class EventMirror {
           const card = this.deps.activity.get(chatId)
           if (card !== undefined) {
             const finalText = card.stream
+            // Snapshot the collected reasoning BEFORE disposeCard drops the
+            // card object. In `edit` mode the reasoning spoilers are re-sent
+            // as durable messages here: fast turns (no tool calls) end almost
+            // together with assistant/message, so the card's throttled edits
+            // never became visible before the card was deleted — without this
+            // the user never sees the thought at all.
+            const reasoningBlocks = card.reasoningBlocks.slice()
             await this.deps.activity.disposeCard(chatId)
+            if (this.deps.pushMode === 'edit') {
+              for (const html of reasoningBlocks) await this.deps.sendHtml(chatId, html)
+            }
             if (finalText.trim().length > 0) await this.deps.deliver(chatId, finalText)
           }
         }
@@ -279,8 +289,12 @@ export class EventMirror {
           if (this.deps.pushMode === 'stream') {
             await this.deps.sendHtml(b.chatId, spoilerBlock(MSG.REASONING_TITLE, reasoning))
           } else if (this.deps.pushMode === 'edit') {
-            await this.deps.activity.addActivityBlock(b.chatId, spoilerBlock(MSG.REASONING_TITLE, reasoning))
+            const html = spoilerBlock(MSG.REASONING_TITLE, reasoning)
+            await this.deps.activity.addActivityBlock(b.chatId, html)
             this.deps.activity.activityFor(b.chatId).reasoningCount += 1
+            // Keep a copy: turn/end re-sends these as durable messages in edit
+            // mode (the silent card and its throttled edits are removed there).
+            this.deps.activity.activityFor(b.chatId).reasoningBlocks.push(html)
           } else {
             const card = this.deps.activity.get(b.chatId)
             if (card !== undefined) card.reasoningCount += 1
@@ -389,7 +403,12 @@ export class EventMirror {
       if (!this.deps.showReasoning(b.chatId)) continue
       const html = spoilerBlock(MSG.REASONING_TITLE, buffered.trim())
       if (this.deps.pushMode === 'stream') await this.deps.sendHtml(b.chatId, html)
-      else if (this.deps.pushMode === 'edit') await this.deps.activity.addActivityBlock(b.chatId, html)
+      else if (this.deps.pushMode === 'edit') {
+        await this.deps.activity.addActivityBlock(b.chatId, html)
+        // Same durable copy as the assistant/message path: turn/end re-sends
+        // the collected reasoning in edit mode after the card is removed.
+        this.deps.activity.activityFor(b.chatId).reasoningBlocks.push(html)
+      }
       // result mode does not surface reasoning during the turn.
     }
   }
